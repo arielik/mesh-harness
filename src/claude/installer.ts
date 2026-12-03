@@ -1,4 +1,4 @@
-// Installs mesh's five hooks into the user's Claude Code settings (plan §5.1, §6.2).
+// Installs mesh's hooks into the user's Claude Code settings (plan §5.1, §6.2).
 // Four async command hooks post to the daemon with curl; Stop is a synchronous HTTP hook
 // (timeout 3 s) whose reply may carry a message (spike S1). Uninstall restores the original
 // file byte for byte when nothing else changed meanwhile.
@@ -6,6 +6,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { HOOK_KINDS, HOOK_SLUGS, HOOKS_VERSION, writeFileAtomic, type HookKind } from "../protocol/index.ts";
+import { compareVersions } from "./version.ts";
 
 export interface HookTarget {
   port: number;
@@ -44,7 +45,18 @@ export function meshHookGroup(t: HookTarget, kind: HookKind): Obj {
   if (kind === "Stop") {
     return { hooks: [{ type: "http", url: hookUrl(t, kind), timeout: 3, headers: { "X-Mesh-Key": t.key, "X-Mesh-Hooks": String(HOOKS_VERSION) } }] };
   }
-  return { hooks: [{ type: "command", async: true, command: hookCommand(t, kind) }] };
+  const group: Obj = { hooks: [{ type: "command", async: true, command: hookCommand(t, kind) }] };
+  // RL-30: without the matcher the hook would run a curl on every tool call.
+  return kind === "PostToolUse" ? { matcher: "Skill", ...group } : group;
+}
+
+/** RL-30: the first Claude Code version the UserPromptExpansion hook was checked on (spike S10). */
+export const PROMPT_EXPANSION_SINCE = "2.1.322";
+
+/** RL-30 REQ-SKILL-2: the hook kinds for a Claude Code version (undefined: not detected, all of them). */
+export function expectedHookKinds(claudeVersion?: string): HookKind[] {
+  const old = claudeVersion !== undefined && compareVersions(claudeVersion, PROMPT_EXPANSION_SINCE) < 0;
+  return HOOK_KINDS.filter((k) => !(old && k === "UserPromptExpansion"));
 }
 
 function isObj(v: Json | undefined): v is Obj {
@@ -77,10 +89,10 @@ export function uninstallFrom(settings: Obj): Obj {
   return out;
 }
 
-export function installInto(settings: Obj, t: HookTarget): Obj {
+export function installInto(settings: Obj, t: HookTarget, claudeVersion?: string): Obj {
   const out = uninstallFrom(settings);
   const hooks: Obj = isObj(out.hooks) ? out.hooks : {};
-  for (const kind of HOOK_KINDS) {
+  for (const kind of expectedHookKinds(claudeVersion)) {
     const existing = hooks[kind];
     hooks[kind] = [...(Array.isArray(existing) ? existing : []), meshHookGroup(t, kind)];
   }
@@ -114,12 +126,16 @@ export function inspect(settings: Obj, t: HookTarget): HookStatus {
   for (const kind of HOOK_KINDS) {
     const groups = hooks[kind];
     if (!Array.isArray(groups)) continue;
-    const mine = groups.flatMap((g) => (isObj(g) && Array.isArray(g.hooks) ? g.hooks.filter(isMeshHandler) : []));
+    const meshGroups = groups.filter((g) => isObj(g) && Array.isArray(g.hooks) && g.hooks.some(isMeshHandler)) as Obj[];
+    const mine = meshGroups.flatMap((g) => (g.hooks as Json[]).filter(isMeshHandler));
     if (mine.length === 0) continue;
     status.installed.push(kind);
     for (const h of mine) status.version = Math.min(status.version ?? Number.MAX_SAFE_INTEGER, handlerVersion(h));
-    const want = JSON.stringify(meshHookGroup(t, kind).hooks);
-    if (mine.length !== 1 || JSON.stringify(mine) !== want) status.stale.push(kind);
+    const wantGroup = meshHookGroup(t, kind);
+    const want = JSON.stringify(wantGroup.hooks);
+    // RL-30: the matcher counts too (a PostToolUse group without matcher Skill runs on every tool call).
+    const matcherOk = meshGroups.every((g) => g.matcher === wantGroup.matcher);
+    if (mine.length !== 1 || JSON.stringify(mine) !== want || !matcherOk) status.stale.push(kind);
   }
   return status;
 }
@@ -142,18 +158,22 @@ const writeAtomic = (path: string, text: string): void => writeFileAtomic(path, 
 
 const format = (j: Obj) => `${JSON.stringify(j, null, 2)}\n`;
 
-/** Install hooks into a settings file. Keeps a backup of the original for an exact uninstall. */
-export function installSettingsFile(path: string, t: HookTarget): { changed: boolean } {
+/**
+ * Install hooks into a settings file. Keeps a backup of the original for an exact uninstall.
+ * `kinds`: the hook kinds written (RL-30: by Claude Code version, all of them when undefined).
+ */
+export function installSettingsFile(path: string, t: HookTarget, claudeVersion?: string): { changed: boolean; kinds: HookKind[] } {
   const { text, json } = readSettings(path);
-  const next = installInto(json, t);
-  if (text !== undefined && JSON.stringify(next) === JSON.stringify(json)) return { changed: false };
+  const kinds = expectedHookKinds(claudeVersion);
+  const next = installInto(json, t, claudeVersion);
+  if (text !== undefined && JSON.stringify(next) === JSON.stringify(json)) return { changed: false, kinds };
   mkdirSync(dirname(path), { recursive: true });
   if (!existsSync(backupPath(path)) && !existsSync(absentPath(path))) {
     if (text === undefined) writeFileSync(absentPath(path), "");
     else writeFileSync(backupPath(path), text);
   }
   writeAtomic(path, format(next));
-  return { changed: true };
+  return { changed: true, kinds };
 }
 
 /** Remove mesh hooks from a settings file, restoring the original bytes when possible. */

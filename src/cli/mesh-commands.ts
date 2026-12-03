@@ -8,6 +8,7 @@ import {
   folderTrusted,
   claudeVersion,
   compareVersions,
+  expectedHookKinds,
   inspectSettingsFile,
   installMcp,
   installSkill,
@@ -16,6 +17,7 @@ import {
   installSettingsFile,
   mcpInstalled,
   MIN_CLAUDE_VERSION,
+  PROMPT_EXPANSION_SINCE,
   run as runProgram,
   type Runner,
   uninstallClaudeMd,
@@ -25,7 +27,7 @@ import {
 import { findSession, needsLabel, sessionLabel } from "../core/index.ts";
 import { installPlugin, opencodeSupported, opencodeVersion, pluginStatus, uninstallPlugin, type PluginOptions } from "../opencode/index.ts";
 import { bindReturnKey, hasSession, newSession, newWindow, paneSocket, serverFromEnv, type TmuxServer } from "../mux/index.ts";
-import { HOOK_KINDS, HOOKS_VERSION, MESH_DEBRIEF_SKILL, MESH_SKILL, MIN_OPENCODE_VERSION, OPENCODE_PLUGIN_VERSION, parseAccept, parseLabels, ShareLevel, type DaemonConfig, type NotifyMode, type GoalDetail, type MessageResult, type Session, type Step } from "../protocol/index.ts";
+import { HOOKS_VERSION, MESH_DEBRIEF_SKILL, MESH_SKILL, MIN_OPENCODE_VERSION, OPENCODE_PLUGIN_VERSION, parseAccept, parseLabels, ShareLevel, type DaemonConfig, type NotifyMode, type GoalDetail, type MessageResult, type Session, type Step } from "../protocol/index.ts";
 import { DaemonClient } from "./client.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, newConfig, parseArgs, saveConfig, type CliEnv } from "./context.ts";
@@ -237,7 +239,9 @@ export function setupCommand(c: CliEnv): Command {
         );
         return 0;
       }
-      const r = installSettingsFile(c.paths.claudeSettings, config);
+      // RL-30: UserPromptExpansion only where Claude Code has it (all hooks when the version is unknown).
+      const claudeV = await claudeVersion(runner);
+      const r = installSettingsFile(c.paths.claudeSettings, config, claudeV);
       const mcp = a.has("no-mcp") ? { ok: true, skipped: true } : await installMcp([...c.self, "mcp"], runner);
       // The skill replaces the CLAUDE.md block older versions wrote: remove that block if present.
       const legacy = uninstallClaudeMd(c.paths.claudeMd);
@@ -250,7 +254,8 @@ export function setupCommand(c: CliEnv): Command {
           acceptLine,
           maxLine,
           ...consentLines,
-          r.changed ? `Installed ${HOOK_KINDS.length} hooks (v${HOOKS_VERSION}) into ${c.paths.claudeSettings}.` : `Hooks (v${HOOKS_VERSION}) already installed in ${c.paths.claudeSettings}.`,
+          r.changed ? `Installed ${r.kinds.length} hooks (v${HOOKS_VERSION}) into ${c.paths.claudeSettings}.` : `Hooks (v${HOOKS_VERSION}) already installed in ${c.paths.claudeSettings}.`,
+          claudeV === undefined ? `Claude Code version not detected: installed UserPromptExpansion, which needs Claude Code ${PROMPT_EXPANSION_SINCE} or later.` : "",
           "skipped" in mcp ? "Skipped the MCP server and the skill (--no-mcp)." : mcp.ok ? "Registered the mesh MCP server." : `Could not register the MCP server: ${"error" in mcp ? mcp.error : ""}`,
           skill?.foreign
             ? `Left ${c.paths.claudeSkill} alone: mesh did not write it. Move it away and run mesh setup again to get the mesh skill.`
@@ -315,8 +320,9 @@ export function doctorCommand(c: CliEnv): Command {
       const st = config ? inspectSettingsFile(c.paths.claudeSettings, config) : undefined;
       const ps = pluginStatus(c.paths.opencodePlugin, pluginOptions(c));
       const claudeWanted = !st || st.installed.length > 0 || ps.state === "missing";
+      let v: string | undefined;
       if (claudeWanted) {
-        const v = await claudeVersion(runner);
+        v = await claudeVersion(runner);
         if (!v) bad("claude not found on PATH");
         else if (compareVersions(v, MIN_CLAUDE_VERSION) < 0) bad(`claude ${v} is older than ${MIN_CLAUDE_VERSION}; run: claude update`);
         else ok(`claude ${v}`);
@@ -328,8 +334,11 @@ export function doctorCommand(c: CliEnv): Command {
       if (config && st) {
         if (!claudeWanted) warn("mesh is set up for OpenCode only (Claude Code too: mesh setup --agent all)");
         else {
-          if (st.installed.length === HOOK_KINDS.length && st.stale.length === 0) ok(`hooks v${HOOKS_VERSION} installed in ${c.paths.claudeSettings}`);
+          // RL-30: the kinds this Claude Code needs (below 2.1.322 no UserPromptExpansion).
+          const missing = expectedHookKinds(v).filter((k) => !st.installed.includes(k));
+          if (missing.length === 0 && st.stale.length === 0) ok(`hooks v${HOOKS_VERSION} installed in ${c.paths.claudeSettings}`);
           else if (st.installed.length === 0) bad("hooks not installed; run: mesh setup");
+          else if (v !== undefined && missing.length === 1 && missing[0] === "UserPromptExpansion" && st.stale.length === 0 && (st.version ?? HOOKS_VERSION) >= HOOKS_VERSION) bad(`hooks miss UserPromptExpansion (Claude Code ${v}); run: mesh setup`);
           else if ((st.version ?? HOOKS_VERSION) < HOOKS_VERSION) bad(`hooks are from an older mesh (v${st.version}, this mesh writes v${HOOKS_VERSION}); run: mesh setup`);
           else bad(`hooks out of date (${[...new Set([...st.stale])].join(", ") || "incomplete"}); run: mesh setup`);
           if (await mcpInstalled(runner)) ok("mesh MCP server registered");

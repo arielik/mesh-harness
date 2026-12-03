@@ -1489,6 +1489,8 @@ export class Daemon {
       }
       return {};
     }
+    // RL-30 REQ-SKILL-4: the skill hooks never change a session's state or counters.
+    if (kind === "PostToolUse" || kind === "UserPromptExpansion") return {};
     if (kind === "UserPromptSubmit" && input.prompt !== undefined) {
       this.typed = this.typed.filter((t) => now - t.at < 120_000);
       const i = this.typed.findIndex((t) => t.text.trim() === input.prompt?.trim());

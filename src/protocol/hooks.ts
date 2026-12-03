@@ -1,15 +1,19 @@
 import { z } from "zod";
 
-/** The hooks mesh installs (plan §5.1): five for sessions, two for subagents (workflow capture, M4). */
-export const HOOK_KINDS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd", "SubagentStart", "SubagentStop"] as const;
+/**
+ * The hooks mesh installs (plan §5.1): five for sessions, two for subagents (workflow capture, M4),
+ * two for skill names (RL-30: PostToolUse with matcher Skill, UserPromptExpansion).
+ */
+export const HOOK_KINDS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd", "SubagentStart", "SubagentStop", "PostToolUse", "UserPromptExpansion"] as const;
 export type HookKind = (typeof HOOK_KINDS)[number];
 
 /**
  * Version of the hook commands `mesh setup` writes. Bump it whenever the installed commands change,
  * so `mesh doctor` can tell hooks written by an older mesh from current ones. v1 had no version
- * header; v2 adds X-Mesh-Hooks and X-Mesh-At (the moment the hook ran, to order async hooks).
+ * header; v2 adds X-Mesh-Hooks and X-Mesh-At (the moment the hook ran, to order async hooks); v3
+ * adds the two skill hooks (RL-30).
  */
-export const HOOKS_VERSION = 2;
+export const HOOKS_VERSION = 3;
 
 /** URL path segment per hook, as used in the installed hook commands: /mesh/hook/<slug>. */
 export const HOOK_SLUGS: Record<HookKind, string> = {
@@ -20,7 +24,12 @@ export const HOOK_SLUGS: Record<HookKind, string> = {
   SessionEnd: "session-end",
   SubagentStart: "subagent-start",
   SubagentStop: "subagent-stop",
+  PostToolUse: "post-tool-use",
+  UserPromptExpansion: "prompt-expansion",
 };
+
+/** RL-30 REQ-SKILL-3: a skill name mesh keeps (a plugin skill has a `plugin:` prefix). */
+export const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9:_./-]{0,199}$/;
 
 export function hookKindFromSlug(slug: string): HookKind | undefined {
   return HOOK_KINDS.find((k) => HOOK_SLUGS[k] === slug);
@@ -49,6 +58,12 @@ export const HookInput = z.looseObject({
   agent_id: z.string().optional(),
   agent_type: z.string().optional(),
   agent_transcript_path: z.string().optional(),
+  // RL-30: PostToolUse (matcher Skill) and UserPromptExpansion. Arguments are never read.
+  tool_name: z.string().optional(),
+  tool_use_id: z.string().optional(),
+  tool_input: z.looseObject({ skill: z.unknown().optional() }).optional(),
+  command_name: z.string().optional(),
+  expansion_type: z.string().optional(),
 });
 export type HookInput = z.infer<typeof HookInput>;
 
@@ -115,6 +130,12 @@ export interface HookEvent {
   agentId?: string;
   agentType?: string;
   agentTranscriptPath?: string;
+  /** RL-30: PostToolUse and UserPromptExpansion; `skill` is the valid name only, never arguments. */
+  toolName?: string;
+  toolUseId?: string;
+  skill?: string;
+  commandName?: string;
+  expansionType?: string;
 }
 
 /** How far X-Mesh-At may be from the receive time before it is ignored (clock or parsing trouble). */
@@ -167,6 +188,12 @@ export function toHookEvent(kind: HookKind, input: HookInput, headers: HookHeade
   if (input.agent_id !== undefined) ev.agentId = input.agent_id;
   if (input.agent_type !== undefined) ev.agentType = input.agent_type;
   if (input.agent_transcript_path !== undefined) ev.agentTranscriptPath = input.agent_transcript_path;
+  if (input.tool_name !== undefined) ev.toolName = input.tool_name;
+  if (input.tool_use_id !== undefined) ev.toolUseId = input.tool_use_id;
+  const skill = input.tool_input?.skill;
+  if (typeof skill === "string" && SKILL_NAME.test(skill)) ev.skill = skill;
+  if (input.command_name !== undefined) ev.commandName = input.command_name;
+  if (input.expansion_type !== undefined) ev.expansionType = input.expansion_type;
   return ev;
 }
 

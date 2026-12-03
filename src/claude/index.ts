@@ -3,6 +3,7 @@ export { listAgents } from "./agents.ts";
 export { attachCommand, stopBackground, wakeBackground, type WakeResult } from "./background.ts";
 export { run, type RunOptions, type RunResult, type Runner } from "./exec.ts";
 export {
+  expectedHookKinds,
   hookCommand,
   hookUrl,
   inspect,
@@ -11,6 +12,7 @@ export {
   installSettingsFile,
   MESH_HOOK_PATH,
   meshHookGroup,
+  PROMPT_EXPANSION_SINCE,
   uninstallFrom,
   uninstallSettingsFile,
   type HookStatus,

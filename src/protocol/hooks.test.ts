@@ -30,3 +30,30 @@ describe("X-Mesh-At", () => {
     expect(toHookEvent("UserPromptSubmit", input, { hooks: "2", sentAt: `${NOW - 5}000000` }, NOW)).toMatchObject({ hooksVersion: 2, sentWindow: [NOW - 5, NOW - 4] });
   });
 });
+
+describe("RL-30 skill hooks", () => {
+  it("has nine hook kinds at version 3, with slugs for the two skill hooks", async () => {
+    const { HOOK_KINDS, HOOKS_VERSION, HOOK_SLUGS, hookKindFromSlug } = await import("./hooks.ts");
+    expect(HOOK_KINDS).toEqual(["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd", "SubagentStart", "SubagentStop", "PostToolUse", "UserPromptExpansion"]);
+    expect(HOOKS_VERSION).toBe(3);
+    expect(HOOK_SLUGS.PostToolUse).toBe("post-tool-use");
+    expect(HOOK_SLUGS.UserPromptExpansion).toBe("prompt-expansion");
+    expect(hookKindFromSlug("prompt-expansion")).toBe("UserPromptExpansion");
+  });
+
+  it("keeps the skill name and ids, never the arguments, the response or the prompt", () => {
+    const post = { session_id: "c1", cwd: "/w", hook_event_name: "PostToolUse", tool_name: "Skill", tool_use_id: "toolu_1", tool_input: { skill: "mesh", args: "secret" }, tool_response: "secret" };
+    const ev = toHookEvent("PostToolUse", post, {}, NOW);
+    expect(ev).toMatchObject({ toolName: "Skill", toolUseId: "toolu_1", skill: "mesh" });
+    expect(JSON.stringify(ev)).not.toContain("secret");
+    const exp = { session_id: "c1", cwd: "/w", hook_event_name: "UserPromptExpansion", expansion_type: "slash_command", command_name: "/tldr", command_args: "secret", prompt: "/tldr secret", prompt_id: "p1" };
+    const ev2 = toHookEvent("UserPromptExpansion", exp, {}, NOW);
+    expect(ev2).toMatchObject({ commandName: "/tldr", expansionType: "slash_command", promptId: "p1" });
+    expect(JSON.stringify(ev2)).not.toContain("secret");
+  });
+
+  it("drops a skill name that is not valid", () => {
+    const post = { session_id: "c1", cwd: "/w", hook_event_name: "PostToolUse", tool_name: "Skill", tool_input: { skill: "../../x y" } };
+    expect(toHookEvent("PostToolUse", post, {}, NOW).skill).toBeUndefined();
+  });
+});

@@ -2,9 +2,11 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { HOOKS_VERSION } from "../protocol/index.ts";
+import { HOOK_KINDS, HOOKS_VERSION } from "../protocol/index.ts";
 import {
+  expectedHookKinds,
   hookCommand,
+  installInto,
   inspectSettingsFile,
   installSettingsFile,
   uninstallSettingsFile,
@@ -37,7 +39,7 @@ describe("hook installer", () => {
     expect(installSettingsFile(p, T).changed).toBe(true);
     golden("existing.installed.json", readFileSync(p, "utf8"));
     expect(inspectSettingsFile(p, T)).toEqual({
-      installed: ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd", "SubagentStart", "SubagentStop"],
+      installed: ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd", "SubagentStart", "SubagentStop", "PostToolUse", "UserPromptExpansion"],
       stale: [],
       version: HOOKS_VERSION,
     });
@@ -86,7 +88,7 @@ describe("hook installer", () => {
   it("detects stale hooks after the port or key changes", () => {
     const p = tmpFile("existing.json");
     installSettingsFile(p, T);
-    expect(inspectSettingsFile(p, { ...T, port: 1234 }).stale).toHaveLength(7);
+    expect(inspectSettingsFile(p, { ...T, port: 1234 }).stale).toHaveLength(9);
   });
 
   it("hook commands carry the pid and tmux headers and never block", () => {
@@ -109,7 +111,7 @@ describe("hook versions", () => {
     writeFileSync(p, text);
     const st = inspectSettingsFile(p, T);
     expect(st.version).toBe(1);
-    expect(st.stale).toHaveLength(7);
+    expect(st.stale).toHaveLength(9);
     installSettingsFile(p, T);
     expect(inspectSettingsFile(p, T)).toMatchObject({ version: HOOKS_VERSION, stale: [] });
   });
@@ -118,5 +120,60 @@ describe("hook versions", () => {
     const cmd = hookCommand(T, "UserPromptSubmit");
     expect(cmd).toContain(`-H 'X-Mesh-Hooks: ${HOOKS_VERSION}'`);
     expect(cmd).toContain('-H "X-Mesh-At: $(date +%s%N)"');
+  });
+});
+
+describe("RL-30 skill hooks (AC-13)", () => {
+  const groupsOf = (p: string) => JSON.parse(readFileSync(p, "utf8")).hooks as Record<string, { matcher?: string; hooks: { command?: string; headers?: Record<string, string> }[] }[]>;
+
+  it("installs nine groups at v3, PostToolUse with matcher Skill, and restores the file byte for byte", () => {
+    const p = tmpFile("existing.json");
+    const original = readFileSync(p, "utf8");
+    expect(installSettingsFile(p, T)).toEqual({ changed: true, kinds: [...HOOK_KINDS] });
+    const hooks = groupsOf(p);
+    const mesh = Object.entries(hooks).flatMap(([k, gs]) => gs.filter((g) => JSON.stringify(g).includes("/mesh/hook/")).map((g) => [k, g] as const));
+    expect(mesh).toHaveLength(9);
+    expect(hooks.PostToolUse?.find((g) => JSON.stringify(g).includes("/mesh/hook/"))?.matcher).toBe("Skill");
+    expect(hooks.UserPromptExpansion?.[0]?.matcher).toBeUndefined();
+    for (const [, g] of mesh) expect(g.hooks[0]?.command ?? "").toSatisfy((c: string) => c === "" || c.includes("X-Mesh-Hooks: 3"));
+    expect(inspectSettingsFile(p, T)).toMatchObject({ installed: expect.arrayContaining(["PostToolUse", "UserPromptExpansion"]), stale: [], version: 3 });
+    uninstallSettingsFile(p);
+    expect(readFileSync(p, "utf8")).toBe(original);
+  });
+
+  it("reports settings written by 0.1.46 as version 2", () => {
+    const p = tmpFile();
+    installSettingsFile(p, T);
+    const j = JSON.parse(readFileSync(p, "utf8"));
+    delete j.hooks.PostToolUse;
+    delete j.hooks.UserPromptExpansion;
+    writeFileSync(p, JSON.stringify(j).replace(/X-Mesh-Hooks: 3/g, "X-Mesh-Hooks: 2").replace(/"X-Mesh-Hooks":"3"/g, '"X-Mesh-Hooks":"2"'));
+    expect(inspectSettingsFile(p, T).version).toBe(2);
+  });
+
+  it("leaves out UserPromptExpansion below Claude Code 2.1.322, and writes all nine when the version is unknown", () => {
+    expect(expectedHookKinds("2.1.314")).not.toContain("UserPromptExpansion");
+    expect(expectedHookKinds("2.1.314")).toHaveLength(8);
+    expect(expectedHookKinds("2.1.322")).toHaveLength(9);
+    expect(expectedHookKinds(undefined)).toHaveLength(9);
+    expect(Object.keys((installInto({}, T, "2.1.314").hooks ?? {}) as object)).not.toContain("UserPromptExpansion");
+    expect(Object.keys((installInto({}, T).hooks ?? {}) as object)).toHaveLength(9);
+    const p = tmpFile();
+    expect(installSettingsFile(p, T, "2.1.314").kinds).toHaveLength(8);
+  });
+
+  it("reports a PostToolUse group without matcher Skill as stale, and setup rewrites it", () => {
+    for (const matcher of [undefined, "Bash"]) {
+      const p = tmpFile();
+      installSettingsFile(p, T);
+      const j = JSON.parse(readFileSync(p, "utf8"));
+      if (matcher === undefined) delete j.hooks.PostToolUse[0].matcher;
+      else j.hooks.PostToolUse[0].matcher = matcher;
+      writeFileSync(p, JSON.stringify(j));
+      expect(inspectSettingsFile(p, T).stale).toEqual(["PostToolUse"]);
+      installSettingsFile(p, T);
+      expect(groupsOf(p).PostToolUse).toEqual([expect.objectContaining({ matcher: "Skill" })]);
+      expect(inspectSettingsFile(p, T).stale).toEqual([]);
+    }
   });
 });
