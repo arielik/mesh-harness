@@ -105,6 +105,8 @@ export class World {
   hubConfig!: HubConfig;
   hubStore!: HubStore;
   clock = 2_000_000_000;
+  /** RL-30: the daemons' timer (`DaemonDeps.after`), e.g. a fake queue on `clock`; undefined: real timers. */
+  after: ((ms: number, fn: () => void) => void) | undefined;
   /** The latest machine started for each name. */
   people: Record<string, Person> = {};
   /** Every machine started, in order (one name may have several). */
@@ -346,6 +348,7 @@ export class World {
         },
         notify: async (t, b) => p.notes.push(`${t}: ${b}`),
         now: () => this.clock,
+        ...(this.after ? { after: this.after } : {}),
         // Sessions in the person's own checkout belong to its repo; any other folder is read from git.
         repoForCwd: (cwd) => (cwd === p.repoDir || cwd.startsWith(`${p.repoDir}/`) ? { id: repoId, name: p.repo } : repoForCwd(cwd)),
         mtime: () => undefined,

@@ -1,0 +1,25 @@
+{
+  "claudeCodeVersion": "2.1.335",
+  "mode": "print",
+  "claudePidHeaderPresent": true,
+  "input": {
+    "session_id": "c5e35342-a718-4a84-95bf-4f9239b99f36",
+    "transcript_path": "/home/dev/.claude/projects/-work-skills-2-1-335/c5e35342-a718-4a84-95bf-4f9239b99f36.jsonl",
+    "cwd": "/work/skills-2.1.335",
+    "prompt_id": "754db1bb-bf44-40f1-81f7-1bdd65be47ca",
+    "permission_mode": "default",
+    "agent_id": "a5d7600043ed93d0a",
+    "agent_type": "general-purpose",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "PostToolUse",
+    "tool_name": "Skill",
+    "tool_input": {
+      "skill": "hello"
+    },
+    "tool_response": "<tool response>",
+    "tool_use_id": "toolu_013fqioUuCTKj7GPxXTVvQC6",
+    "duration_ms": 17
+  }
+}

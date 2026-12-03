@@ -293,6 +293,16 @@ export class DaemonStore {
       });
   }
 
+  /** RL-30: the runs saved at or after `since` (a run is saved when it finishes, so this holds every run finished since). */
+  agentRunsSavedSince(since: number): AgentRun[] {
+    return this.db
+      .all<{ value: string }>("SELECT value FROM agent_run WHERE at >= ? ORDER BY at, rowid", since)
+      .flatMap((r) => {
+        const p = AgentRun.safeParse(JSON.parse(r.value));
+        return p.success ? [p.data] : [];
+      });
+  }
+
   pruneAgentRuns(before: number): number {
     return this.db.run("DELETE FROM agent_run WHERE at < ?", before).changes;
   }

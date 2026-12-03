@@ -143,8 +143,9 @@ async function rig(repos: string[], opts: { realGit?: boolean; world?: World; cr
   mkdirSync(bin);
   const record = join(root, "calls.txt");
   const fake = join(bin, "claude");
-  // `--bg` returns at once; an interactive start keeps running like Claude would.
-  writeFileSync(fake, `#!/bin/sh\necho "$PWD|$*" >> '${record}'\ncase "$*" in *--bg*) exit 0;; esac\nexec sleep 30\n`);
+  // `--bg` returns at once; an interactive start keeps running like Claude would. `--version`
+  // answers like Claude Code (RL-30: `mesh setup` reads it) and is not a start.
+  writeFileSync(fake, `#!/bin/sh\ncase "$*" in --version) echo "2.1.335 (Claude Code)"; exit 0;; esac\necho "$PWD|$*" >> '${record}'\ncase "$*" in *--bg*) exit 0;; esac\nexec sleep 30\n`);
   chmodSync(fake, 0o755);
   process.env.PATH = `${bin}:${oldPath}`;
   const paths = resolvePaths({ MESH_CONFIG_DIR: join(root, "cfg"), MESH_STATE_DIR: join(root, "state"), CLAUDE_CONFIG_DIR: join(root, "claude") }, root);

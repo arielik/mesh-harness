@@ -49,10 +49,12 @@ import {
   parseAccept,
   parseLabels,
   SayRequest,
+  SKILL_NAME,
   stopReply,
   toHookEvent,
   ToolCall,
   TOOL_NAMES,
+  type AgentOutcome,
   type AgentRun,
   type Credentials,
   type DoneResult,
@@ -149,6 +151,8 @@ export interface DaemonDeps {
   signal?(pid: number, signal: "SIGTERM"): boolean;
   /** RL-26: `claude stop <bgId>`: stop a background session's process. */
   stopBackground?(bgId: string): Promise<{ ok: boolean; error?: string }>;
+  /** RL-30: run `fn` in `ms` (default: an unref'd setTimeout; tests use a fake queue). */
+  after?(ms: number, fn: () => void): void;
 }
 
 /** `kill -0`: EPERM means the process exists but belongs to someone else. */
@@ -223,6 +227,53 @@ function scalars(v: unknown): Record<string, unknown> | undefined {
   return out;
 }
 
+/** RL-30: a subagent run is due this long after it finished, whatever its state (REQ-AGRUN-11). */
+const AGENT_DUE_MS = 15_000;
+/** RL-30: most skill names kept per run (REQ-AGRUN-8). */
+const RUN_SKILLS_MAX = 50;
+
+/** RL-30 REQ-AGRUN-6: how a run ended, from Claude Code's workflow state; undefined without a state. */
+export function outcomeOf(state: string | undefined): AgentOutcome | undefined {
+  if (state === undefined) return undefined;
+  if (state === "done") return "ok";
+  if (state === "error") return "failed";
+  if (state === "start" || state === "progress") return "cancelled";
+  return "unknown";
+}
+
+const intAtLeast = (v: number | undefined, min: number) => (v !== undefined && Number.isInteger(v) && v >= min ? v : undefined);
+
+/** RL-30 REQ-AGRUN-3 to -8: the `agent.finished` payload; `key` and `label` only for a keyed run. */
+export function agentFinishedPayload(run: AgentRun, key: string | undefined, repo: string | undefined): Record<string, unknown> {
+  const result = scalars(run.result);
+  const span = run.startedAt !== undefined && run.finishedAt !== undefined ? run.finishedAt - run.startedAt : undefined;
+  const duration = run.durationMs ?? (span !== undefined && span >= 0 ? span : undefined);
+  const attempt = intAtLeast(run.attempt, 1);
+  const toolCalls = intAtLeast(run.toolCalls, 0);
+  const outcome = outcomeOf(run.state);
+  return {
+    ...(key ? { key, ...(run.label ? { label: run.label } : {}) } : {}),
+    role: run.role,
+    ...(run.model ? { model: run.model } : {}),
+    ...(run.workflowName ? { workflow: run.workflowName } : {}),
+    ...(run.workflowRun ? { workflow_run: run.workflowRun } : {}),
+    ...(run.startedAt !== undefined ? { started: run.startedAt } : {}),
+    finished: run.finishedAt,
+    ...(duration !== undefined && duration >= 0 ? { duration_ms: Math.round(duration) } : {}),
+    ...(attempt !== undefined ? { attempt } : {}),
+    ...(outcome ? { outcome } : {}),
+    ...(toolCalls !== undefined ? { tool_calls: toolCalls } : {}),
+    ...(run.skills?.length ? { skills: run.skills.slice(0, RUN_SKILLS_MAX) } : {}),
+    ...(result ? { result } : {}),
+    ...(repo ? { repo } : {}),
+  };
+}
+
+/** RL-30: a stable event id for one skill use, so a repeated hook call adds no second event. */
+function skillEventId(...parts: string[]): string {
+  return agentEventId(`skill:${parts.join(":")}`);
+}
+
 export interface Intervals {
   reconcileMs: number;
   transcriptMs: number;
@@ -285,7 +336,6 @@ export class Daemon {
   readonly version: string;
   private claudeCode: string | undefined;
   private provenanceSent = new Set<string>();
-  private agentEvents = new Set<string>();
   /** session:step pairs already bound at the hub after a SessionStart. */
   private boundSteps = new Set<string>();
   /** MM-3: machine-wide offer messages being handled now, and how handled ones were acked. */
@@ -533,6 +583,10 @@ export class Daemon {
 
   async start(port = this.config.port): Promise<void> {
     this.sessions = this.store.loadSessions();
+    // RL-30: the window of runs this daemon sends starts with the first 0.1.47 daemon; then the
+    // finished runs a restart left unsent are sent or get their timer.
+    this.agentRunsSince();
+    this.sweepAgentRuns();
     // RL-1: adopt live runs, reap ended ones, queue queued ones again (runs outlive the daemon).
     this.runs?.load();
     // RL-8: run sessions left live by a finished run (also by v0.1.21) end now.
@@ -673,12 +727,147 @@ export class Daemon {
       return;
     }
     run.finishedAt = ev.at;
+    // RL-30 REQ-AGRUN-9: the step the session holds now goes with the run's event.
+    if (s?.step) run.step = s.step;
     this.store.saveAgentRun(run, parseLabel(run.label, run.role)?.key, ev.at);
     const path = ev.agentTranscriptPath;
-    if (!path) return;
+    if (!path) {
+      // RL-30 REQ-AGRUN-11: a Task subagent has no workflow state; it is due 15 s after it finished.
+      this.after(AGENT_DUE_MS, () => this.sendRunIfDue(id, true));
+      return;
+    }
     this.enrichAgent(id, path);
-    // Claude Code may write the journal's result line just after the hook; look again shortly.
-    for (const ms of [2_000, 15_000]) setTimeout(() => this.enrichAgent(id, path), ms).unref();
+    // Claude Code may write the journal's result line just after the hook; look again shortly. At
+    // 15 s the run is due whatever its state (RL-30).
+    this.after(2_000, () => this.enrichAgent(id, path));
+    this.after(AGENT_DUE_MS, () => {
+      this.enrichAgent(id, path);
+      this.sendRunIfDue(id, true);
+    });
+  }
+
+  private after(ms: number, fn: () => void): void {
+    const run = () => {
+      try {
+        fn();
+      } catch (e) {
+        this.deps.log(`error: ${String(e)}`);
+      }
+    };
+    if (this.deps.after) this.deps.after(ms, run);
+    else setTimeout(run, ms).unref();
+  }
+
+  /** RL-30: when the first 0.1.47 daemon on this machine started; earlier runs are never sent (REQ-AGRUN-1). */
+  private agentRunsSince(): number {
+    const v = this.store.getKv("agent_runs_since");
+    if (v !== undefined && Number.isFinite(Number(v))) return Number(v);
+    const now = this.deps.now();
+    this.store.setKv("agent_runs_since", String(now));
+    return now;
+  }
+
+  /** RL-30: keyless runs (and skill uses) leave the machine only from a step holder, or under level `all`. */
+  private shared(step: string | undefined): boolean {
+    return step !== undefined || this.config.shareSessions === "all";
+  }
+
+  private sendRunIfDue(id: string, force = false): void {
+    const run = this.store.agentRun(id);
+    if (run) this.sendIfDue(run, force);
+  }
+
+  /**
+   * RL-30 REQ-AGRUN-1, -11, -12: enqueue a finished run's `agent.finished` once it is due (a final
+   * state, or `force` at 15 s), keyed or shared; mark it `sent` in the same store write. A run that
+   * is not shared, or due while there are no hub credentials, is marked `sent` and dropped.
+   */
+  sendIfDue(run: AgentRun, force = false): void {
+    if (run.sent || run.finishedAt === undefined || run.finishedAt < this.agentRunsSince()) return;
+    const due = force || run.state === "done" || run.state === "error" || this.deps.now() >= run.finishedAt + AGENT_DUE_MS;
+    if (!due) return;
+    const key = parseLabel(run.label, run.role)?.key;
+    const sent: AgentRun = { ...run, sent: true };
+    this.store.db.transaction(() => {
+      if (key || this.shared(run.step)) {
+        this.link?.enqueue({
+          id: agentEventId(run.agentId),
+          at: run.finishedAt as number,
+          type: "agent.finished",
+          ...(run.sid ? { sid: run.sid } : {}),
+          ...(run.step ? { step: run.step } : {}),
+          payload: agentFinishedPayload(run, key, this.deps.repoForCwd(run.cwd)?.name),
+        });
+      }
+      this.store.saveAgentRun(sent, key, this.deps.now());
+    });
+  }
+
+  /** RL-30 REQ-AGRUN-11: send every due, unsent run of the window; a timer for each one not due yet. */
+  sweepAgentRuns(): void {
+    const since = this.agentRunsSince();
+    const now = this.deps.now();
+    for (const run of this.store.agentRunsSavedSince(since)) {
+      if (run.sent || run.finishedAt === undefined || run.finishedAt < since) continue;
+      if (now >= run.finishedAt + AGENT_DUE_MS || run.state === "done" || run.state === "error") this.sendIfDue(run, true);
+      else if (!this.sweepTimers.has(run.agentId)) {
+        this.sweepTimers.add(run.agentId);
+        this.after(run.finishedAt + AGENT_DUE_MS - now, () => {
+          this.sweepTimers.delete(run.agentId);
+          this.sendRunIfDue(run.agentId, true);
+        });
+      }
+    }
+  }
+
+  private sweepTimers = new Set<string>();
+
+  // ---------- skills (RL-30, EA4) ----------
+
+  /**
+   * RL-30 REQ-SKILL-3 to -8: a Skill tool call (PostToolUse) or a typed `/<name>` (UserPromptExpansion)
+   * is one skill use: `session.skill_used` when shared, and the name on its subagent run. Only the
+   * name is kept, never arguments, the tool response or the prompt.
+   */
+  private captureSkill(kind: "PostToolUse" | "UserPromptExpansion", ev: HookEvent): void {
+    let skill: string | undefined;
+    let source: "tool" | "command";
+    let id: string;
+    if (kind === "PostToolUse") {
+      if (ev.toolName !== "Skill" || !ev.skill) return;
+      skill = ev.skill;
+      source = "tool";
+      id = ev.toolUseId ? skillEventId(ev.claudeSessionId, ev.toolUseId) : randomUUID();
+    } else {
+      if (ev.expansionType !== "slash_command" || ev.commandName === undefined) return;
+      const name = ev.commandName.replace(/^\//, "");
+      if (!SKILL_NAME.test(name)) return;
+      skill = name;
+      source = "command";
+      id = ev.promptId ? skillEventId(ev.claudeSessionId, "prompt", ev.promptId) : randomUUID();
+    }
+    const s = this.sessions.find((x) => x.claudeSessionIds.includes(ev.claudeSessionId));
+    let run: AgentRun | undefined;
+    if (ev.agentId) {
+      const prev = this.store.agentRun(ev.agentId);
+      run = prev ?? { agentId: ev.agentId, claudeSessionId: ev.claudeSessionId, cwd: ev.cwd, role: "agent", ...(s ? { sid: s.sid } : {}) };
+      // A name after the run's event is its own skill use only (REQ-SKILL-6).
+      if (!run.sent && !(run.skills ?? []).includes(skill) && (run.skills?.length ?? 0) < RUN_SKILLS_MAX) {
+        run = { ...run, skills: [...(run.skills ?? []), skill] };
+        this.store.saveAgentRun(run, parseLabel(run.label, run.role)?.key, this.deps.now());
+      }
+    }
+    if (!this.shared(s?.step)) return;
+    const model = ev.model ?? run?.model ?? s?.model;
+    const repo = this.deps.repoForCwd(ev.cwd)?.name;
+    this.link?.enqueue({
+      id,
+      at: ev.at,
+      type: "session.skill_used",
+      ...(s ? { sid: s.sid } : {}),
+      ...(s?.step ? { step: s.step } : {}),
+      payload: { skill, source, ...(repo ? { repo } : {}), ...(model ? { model } : {}), ...(ev.agentId ? { agent: ev.agentId } : {}) },
+    });
   }
 
   enrichAgent(id: string, transcriptPath: string): void {
@@ -703,30 +892,9 @@ export class Daemon {
   private saveAndRender(run: AgentRun, changed: boolean): void {
     const key = parseLabel(run.label, run.role)?.key;
     this.store.saveAgentRun(run, key, this.deps.now());
-    if (!key) return;
-    if (changed) this.renderAgentKey(key, run.cwd);
-    if (!this.agentEvents.has(run.agentId) && run.finishedAt !== undefined) {
-      this.agentEvents.add(run.agentId);
-      const result = scalars(run.result);
-      this.link?.enqueue({
-        id: agentEventId(run.agentId),
-        at: run.finishedAt,
-        type: "agent.finished",
-        ...(run.sid ? { sid: run.sid } : {}),
-        payload: {
-          key,
-          role: run.role,
-          label: run.label,
-          ...(run.model ? { model: run.model } : {}),
-          ...(run.workflowName ? { workflow: run.workflowName } : {}),
-          ...(run.workflowRun ? { workflow_run: run.workflowRun } : {}),
-          ...(run.startedAt !== undefined ? { started: run.startedAt } : {}),
-          finished: run.finishedAt,
-          ...(result ? { result } : {}),
-          repo: this.deps.repoForCwd(run.cwd)?.name,
-        },
-      });
-    }
+    if (key && changed) this.renderAgentKey(key, run.cwd);
+    // RL-30 REQ-AGRUN-11: sent once due (a final state here; else the 15 s timer or a sweep).
+    if (run.state === "done" || run.state === "error") this.sendIfDue(run);
   }
 
   /** Re-render the pending records of one key for the repo `cwd` belongs to. */
@@ -768,6 +936,7 @@ export class Daemon {
     if (runs.length) this.deps.log(`backfill: ${runs.length} workflow agent(s) checked, ${keys.size} record set(s) updated`);
     // Overlap two hours: runs still writing their files are looked at again.
     this.store.setKv("backfill_at", String(Math.max(since, now - 2 * 3_600_000)));
+    this.sweepAgentRuns();
   }
 
   /** Change a session outside the reducers (tool calls, autopilot). */
@@ -1490,7 +1659,14 @@ export class Daemon {
       return {};
     }
     // RL-30 REQ-SKILL-4: the skill hooks never change a session's state or counters.
-    if (kind === "PostToolUse" || kind === "UserPromptExpansion") return {};
+    if (kind === "PostToolUse" || kind === "UserPromptExpansion") {
+      try {
+        this.captureSkill(kind, ev);
+      } catch (e) {
+        this.deps.log(`skill capture failed: ${String(e)}`);
+      }
+      return {};
+    }
     if (kind === "UserPromptSubmit" && input.prompt !== undefined) {
       this.typed = this.typed.filter((t) => now - t.at < 120_000);
       const i = this.typed.findIndex((t) => t.text.trim() === input.prompt?.trim());

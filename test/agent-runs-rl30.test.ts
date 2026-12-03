@@ -3,9 +3,14 @@
 // hub reads that show events keep their 0.1.46 content (REQ-EFFHUB-5).
 
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { scanWorkflowRuns } from "../src/claude/index.ts";
 import { stepFacts } from "../src/core/trail.ts";
 import type { Step } from "../src/protocol/index.ts";
+import { Timers, writeWorkflow, type WfAgent } from "./helpers/runs-kit.ts";
 import { World, type Json, type Person } from "./helpers/world.ts";
 
 // =============================================================================================
@@ -101,5 +106,235 @@ describe("RL-30 AC-19 stepFacts ignores runs and skill uses", () => {
     const withRuns = stepFacts(step, [...base, ...extra]);
     expect(withRuns.models).toEqual(["opus"]);
     expect(withRuns).toStrictEqual(without);
+  });
+});
+
+// =============================================================================================
+// Daemon (REQ-AGRUN-1 to -12): AC-01 to AC-05, AC-18, AC-19 offline path
+// =============================================================================================
+
+describe("RL-30 daemon: every finished run", { timeout: 60_000 }, () => {
+  let w: World;
+  let alice: Person;
+  let t: Timers;
+  let home: string;
+  let G: string;
+  beforeEach(async () => {
+    w = new World();
+    t = new Timers(w);
+    w.after = t.after;
+    await w.start(["alice", "bob"]);
+    alice = await w.person("alice", "r");
+    home = mkdtempSync(join(tmpdir(), "mesh-rl30-home-"));
+    const g = await w.api(alice, "POST", "/v1/goals", { title: "runs", primaryRepo: "r" });
+    G = g.json.id as string;
+    expect((await w.api(alice, "POST", `/v1/goals/${G}/plan`, { approve: true, steps: [{ id: "a", repo: "r", kind: "implement", title: "a", brief: "do a" }] })).status).toBe(201);
+    w.hook(alice, "SessionStart", 100, { model: "claude-opus-5-5" });
+    await w.tool(alice, 100, "mesh_claim", { step: `${G}.a` });
+    w.hook(alice, "SessionStart", 200);
+  });
+  afterEach(async () => {
+    await w.stop();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const sub = (kind: "SubagentStart" | "SubagentStop", pid: number, id: string, type: string, transcript?: string) =>
+    alice.daemon.handleHook(kind, { session_id: `claude-${pid}`, cwd: alice.repoDir, hook_event_name: kind, agent_id: id, agent_type: type, ...(kind === "SubagentStop" && transcript ? { agent_transcript_path: transcript } : {}) }, {});
+  const outboxRuns = () => alice.store.outboxPeek(1000).map((r) => r.value as Json).filter((v) => v.type === "agent.finished");
+  const hubRuns = async () => {
+    await w.flush();
+    return (await w.hub.svc.events(0, 10_000)).filter((e) => e.type === "agent.finished");
+  };
+  /** Every agent.finished enqueued so far: at the hub after a flush, plus what is still queued. */
+  const sent = async () => (await hubRuns()).length + outboxRuns().length;
+  const runOf = (id: string) => alice.store.agentRun(id);
+  const one = (agents: WfAgent[]) => writeWorkflow(home, agents);
+
+  it("test_AC01_keyless_run_of_a_step_holder", async () => {
+    const path = one([{ id: "ak1", label: "explore auth", type: "Explore", state: "done", durationMs: 1178, toolCalls: 3 }]);
+    sub("SubagentStart", 100, "ak1", "Explore");
+    w.clock += 5_000;
+    sub("SubagentStop", 100, "ak1", "Explore", path("ak1"));
+    const runs = await hubRuns();
+    expect(runs).toHaveLength(1);
+    const e = runs[0] as Json;
+    expect(e.step).toBe(`${G}.a`);
+    expect(e.sid).toBe(w.session(alice, 100).sid);
+    expect("key" in e.payload).toBe(false);
+    expect("label" in e.payload).toBe(false);
+    expect(e.payload).toMatchObject({ role: "Explore", workflow: "sdd-programme", workflow_run: "wf_rl30", model: "claude-opus-5-5", started: expect.any(Number), finished: expect.any(Number) });
+    expect(runOf("ak1")?.sent).toBe(true);
+  });
+
+  for (const share of ["steps", "me", "all"] as const) {
+    it(`test_AC01_keyless_run_without_a_step_under_${share}`, async () => {
+      if (share !== "steps") await w.restart(alice, { shareSessions: share });
+      const path = one([{ id: "ak2", label: "explore auth", type: "Explore", state: "done" }]);
+      sub("SubagentStart", 200, "ak2", "Explore");
+      sub("SubagentStop", 200, "ak2", "Explore", path("ak2"));
+      // Before and after the hub confirmed the level: the same answer.
+      expect((await sent())).toBe(share === "all" ? 1 : 0);
+      expect(runOf("ak2")?.sent).toBe(true);
+      // A run of a Claude session mesh does not track (no sid).
+      const p3 = one([{ id: "ak3", label: "explore more", type: "Explore", state: "done" }]);
+      alice.daemon.handleHook("SubagentStop", { session_id: "claude-untracked", cwd: alice.repoDir, hook_event_name: "SubagentStop", agent_id: "ak3", agent_type: "Explore", agent_transcript_path: p3("ak3") }, {});
+      expect((await hubRuns()).filter((e) => e.payload.finished !== undefined && e.sid === undefined)).toHaveLength(share === "all" ? 1 : 0);
+    });
+  }
+
+  it("test_AC02_keyed_run_and_pending_records", async () => {
+    const path = one([
+      { id: "kk1", label: "reviewer:ROW-42:r1", type: "reviewer", state: "done", result: { verdict: "APPROVED" } },
+      { id: "kk2", label: "explore auth", type: "Explore", state: "done" },
+    ]);
+    for (const id of ["kk1", "kk2"]) {
+      sub("SubagentStart", 200, id, id === "kk1" ? "reviewer" : "Explore");
+      sub("SubagentStop", 200, id, id === "kk1" ? "reviewer" : "Explore", path(id));
+    }
+    const runs = await hubRuns();
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.payload).toMatchObject({ key: "ROW-42", label: "reviewer:ROW-42:r1", role: "reviewer", outcome: "ok", result: { verdict: "APPROVED" } });
+    const pending = join(alice.repoDir, ".git", "mesh", "pending");
+    expect(readdirSync(pending)).toEqual(["ROW-42"]);
+  });
+
+  it("test_AC03_once_across_reenrichment_backfill_restart", async () => {
+    const path = writeWorkflow(home, [{ id: "ak4", label: "explore auth", type: "Explore", state: "done" }], "wf_rl30", alice.repoDir);
+    sub("SubagentStart", 100, "ak4", "Explore");
+    sub("SubagentStop", 100, "ak4", "Explore", path("ak4"));
+    t.advance(16_000);
+    (alice.daemon.deps as { scanRuns?: (since: number) => unknown }).scanRuns = (since: number) => scanWorkflowRuns(home, since);
+    alice.daemon.backfill();
+    expect((await sent())).toBe(1);
+    await w.restart(alice);
+    (alice.daemon.deps as { scanRuns?: (since: number) => unknown }).scanRuns = (since: number) => scanWorkflowRuns(home, since);
+    alice.daemon.backfill();
+    t.advance(16_000);
+    expect(outboxRuns()).toHaveLength(0);
+    expect(await hubRuns()).toHaveLength(1);
+  });
+
+  it("test_AC03_runs_before_the_window_are_never_sent", async () => {
+    // A 0.1.46 store: a run captured before agent_runs_since, found again by backfill.
+    alice.store.saveAgentRun({ agentId: "old1", claudeSessionId: "claude-100", cwd: alice.repoDir, role: "Explore", label: "explore", startedAt: 1_000, finishedAt: 2_000, state: "done" }, undefined, 2_000);
+    alice.daemon.backfill();
+    t.advance(20_000);
+    expect((await sent())).toBe(0);
+  });
+
+  it("test_AC03_no_credentials_drops_the_run", async () => {
+    const creds = readFileSync(alice.credentialsPath, "utf8");
+    rmSync(alice.credentialsPath);
+    await w.restart(alice);
+    const path = one([{ id: "ak5", label: "explore auth", type: "Explore", state: "done" }]);
+    sub("SubagentStop", 100, "ak5", "Explore", path("ak5"));
+    expect(outboxRuns()).toHaveLength(0);
+    expect(runOf("ak5")?.sent).toBe(true);
+    writeFileSync(alice.credentialsPath, creds);
+    t.advance(20_000);
+    expect(outboxRuns()).toHaveLength(0);
+    await w.restart(alice);
+    t.advance(20_000);
+    expect(outboxRuns()).toHaveLength(0);
+  });
+
+  it("test_AC04_task_subagent_at_15s", async () => {
+    sub("SubagentStart", 100, "task1", "general-purpose");
+    w.clock += 4_000;
+    sub("SubagentStop", 100, "task1", "general-purpose");
+    expect((await sent())).toBe(0);
+    t.advance(14_000);
+    expect((await sent())).toBe(0);
+    t.advance(1_000);
+    const runs = await hubRuns();
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.payload.duration_ms).toBe(4_000);
+    for (const k of ["attempt", "outcome", "tool_calls"]) expect(k in (runs[0]?.payload as object)).toBe(false);
+  });
+
+  it("test_AC05_fields_and_outcomes", async () => {
+    const path = one([
+      { id: "f1", label: "explore a", type: "Explore", state: "done", durationMs: 1178, toolCalls: 3, attempt: 1, result: { verdict: "APPROVED" } },
+      { id: "f2", label: "explore b", type: "Explore", state: "error" },
+      { id: "f3", label: "explore c", type: "Explore", state: "progress" },
+      { id: "f4", label: "explore d", type: "Explore", state: "paused" },
+    ]);
+    for (const id of ["f1", "f2", "f3", "f4"]) {
+      sub("SubagentStart", 100, id, "Explore");
+      sub("SubagentStop", 100, id, "Explore", path(id));
+    }
+    t.advance(15_000);
+    const by = new Map((await hubRuns()).map((e) => [e.payload.workflow_run && e.payload.finished && e.id, e.payload as Json]));
+    const payloads = [...by.values()];
+    expect(payloads).toHaveLength(4);
+    const f1 = payloads.find((p) => p.tool_calls === 3) as Json;
+    expect(f1).toMatchObject({ outcome: "ok", duration_ms: 1178, attempt: 1, tool_calls: 3, result: { verdict: "APPROVED" } });
+    expect(payloads.map((p) => p.outcome).sort()).toEqual(["cancelled", "failed", "ok", "unknown"]);
+    for (const p of payloads) for (const v of Object.values(p)) expect(v).not.toBeNull();
+  });
+
+  it("test_AC18_waits_for_a_final_state", async () => {
+    one([{ id: "w1", label: "explore a", type: "Explore", state: "progress" }]);
+    sub("SubagentStart", 100, "w1", "Explore");
+    const path = one([{ id: "w1", label: "explore a", type: "Explore", state: "progress" }]);
+    sub("SubagentStop", 100, "w1", "Explore", path("w1"));
+    expect((await sent())).toBe(0);
+    one([{ id: "w1", label: "explore a", type: "Explore", state: "done", durationMs: 2222, toolCalls: 7 }]);
+    t.advance(2_000);
+    let runs = await hubRuns();
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.payload).toMatchObject({ outcome: "ok", duration_ms: 2222, tool_calls: 7 });
+    t.advance(13_000);
+    expect(await hubRuns()).toHaveLength(1);
+
+    // progress at 0, 2 and 15 s: cancelled at 15 s.
+    const p2 = one([{ id: "w2", label: "explore b", type: "Explore", state: "progress" }]);
+    sub("SubagentStop", 100, "w2", "Explore", p2("w2"));
+    t.advance(14_999);
+    expect(await hubRuns()).toHaveLength(1);
+    t.advance(1);
+    runs = await hubRuns();
+    expect(runs).toHaveLength(2);
+    expect(runs[1]?.payload.outcome).toBe("cancelled");
+
+    // A keyed run in done at SubagentStop: at once.
+    const p3 = one([{ id: "w3", label: "reviewer:ROW-42:r1", type: "reviewer", state: "done" }]);
+    sub("SubagentStop", 100, "w3", "reviewer", p3("w3"));
+    expect(await hubRuns()).toHaveLength(3);
+
+    // Restarted at 5 s with a run still in progress: the start sweep sends it at 15 s, once.
+    const p4 = one([{ id: "w4", label: "explore d", type: "Explore", state: "progress" }]);
+    sub("SubagentStop", 100, "w4", "Explore", p4("w4"));
+    t.advance(5_000);
+    await w.restart(alice);
+    t.advance(9_999);
+    expect(await hubRuns()).toHaveLength(3);
+    t.advance(1);
+    expect(await hubRuns()).toHaveLength(4);
+    t.advance(30_000);
+    expect(await hubRuns()).toHaveLength(4);
+  });
+
+  it("test_AC19_offline_step_record_ignores_runs_and_skills", async () => {
+    w.turn(alice, 100, "working");
+    await w.flush();
+    await w.stopHub();
+    w.clock += 1_000;
+    const lastSessionEvent = w.clock;
+    w.clock += 60_000;
+    const path = one([
+      { id: "o1", label: "reviewer:ROW-42:r1", type: "reviewer", state: "done" },
+      { id: "o2", label: "explore a", type: "Explore", state: "done" },
+    ]);
+    for (const id of ["o1", "o2"]) sub("SubagentStop", 100, id, id === "o1" ? "reviewer" : "Explore", path(id));
+    alice.daemon.handleHook("PostToolUse", { session_id: "claude-100", cwd: alice.repoDir, hook_event_name: "PostToolUse", tool_name: "Skill", tool_use_id: "toolu_o", tool_input: { skill: "mesh" }, model: "haiku" }, {});
+    const logged = alice.store.eventLogFor(`${G}.a`).map((e) => (e as Json).type);
+    expect(logged).toEqual(expect.arrayContaining(["agent.finished", "session.skill_used"]));
+    const done = await w.tool(alice, 100, "mesh_done", { summary: "offline", model: "claude-opus-5-5" });
+    expect(done.text).toContain("locally");
+    const rec = readFileSync(join(alice.repoDir, `.mesh/goals/${G}/steps/a.md`), "utf8");
+    expect(rec).toContain("recorded_offline: true");
+    expect(rec).not.toContain("haiku");
+    void lastSessionEvent;
   });
 });

@@ -1,0 +1,18 @@
+{
+  "claudeCodeVersion": "2.1.335",
+  "mode": "print",
+  "claudePidHeaderPresent": true,
+  "input": {
+    "session_id": "6397659d-ee80-4381-af21-026b34d50442",
+    "transcript_path": "/home/dev/.claude/projects/-work-skills-2-1-335/6397659d-ee80-4381-af21-026b34d50442.jsonl",
+    "cwd": "/work/skills-2.1.335",
+    "prompt_id": "689d0a42-915b-45e3-b0bf-1068eac89b33",
+    "permission_mode": "default",
+    "hook_event_name": "UserPromptExpansion",
+    "expansion_type": "slash_command",
+    "command_name": "hello",
+    "command_args": "",
+    "command_source": "projectSettings",
+    "prompt": "<prompt text>"
+  }
+}

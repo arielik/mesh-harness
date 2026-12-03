@@ -13,12 +13,13 @@ const load = (sub: string) =>
     .filter((f) => f.endsWith(".json"))
     .map((f) => ({ file: f, data: JSON.parse(readFileSync(join(dir, sub, f), "utf8")) as Json }));
 
-const EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"];
+// RL-30: PostToolUse (matcher Skill) and UserPromptExpansion from spike S10.
+const EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd", "PostToolUse", "UserPromptExpansion"];
 
 describe("hook fixtures", () => {
   const hooks = load("hooks");
 
-  it("cover all five hooks", () => {
+  it("cover the five session hooks and the two skill hooks", () => {
     const seen = new Set(hooks.map((h) => h.data.input.hook_event_name));
     expect([...seen].sort()).toEqual([...EVENTS].sort());
   });
@@ -33,6 +34,8 @@ describe("hook fixtures", () => {
     if (input.hook_event_name === "SessionStart") expect(["startup", "resume", "clear", "compact"]).toContain(input.source);
     if (input.hook_event_name === "SessionEnd") expect(typeof input.reason).toBe("string");
     if (input.hook_event_name === "Notification") expect(typeof input.notification_type).toBe("string");
+    if (input.hook_event_name === "PostToolUse") expect(input).toMatchObject({ tool_name: "Skill", tool_input: { skill: expect.any(String) }, tool_use_id: expect.any(String) });
+    if (input.hook_event_name === "UserPromptExpansion") expect(input).toMatchObject({ expansion_type: "slash_command", command_name: expect.any(String) });
     if (input.hook_event_name === "Stop") {
       expect(typeof input.stop_hook_active).toBe("boolean");
       expect(typeof input.last_assistant_message).toBe("string");

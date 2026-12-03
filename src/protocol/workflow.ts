@@ -25,5 +25,11 @@ export const AgentRun = z.object({
   toolCalls: z.number().int().optional(),
   /** The agent's typed result (a workflow schema: result), when it had one. */
   result: z.unknown().optional(),
+  /** RL-30: the step its mesh session held at SubagentStop. */
+  step: z.string().optional(),
+  /** RL-30: the distinct skills it invoked, in first-use order. */
+  skills: z.array(z.string()).max(50).optional(),
+  /** RL-30: its agent.finished was enqueued, or it was decided not to send it (REQ-AGRUN-12). */
+  sent: z.literal(true).optional(),
 });
 export type AgentRun = z.infer<typeof AgentRun>;
