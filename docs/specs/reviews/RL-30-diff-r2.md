@@ -65,3 +65,7 @@ The round 1 list ("What I checked and found correct" in `RL-30-diff-r1.md`) stil
 `d6df4f0`. That commit changes only the files listed above, plus the spec Status line. It adds no route, field or
 event, and no dependency. It touches no unrelated file. It adds no secret: the new test data uses placeholder
 ids and models only.
+
+## Follow-up
+
+- 2026-12-03 (follow-up, RELEASE gate-advisor condition 4): N7 is closed by the v0.1.47 annotated tag message at c2a3cf7, which holds the REQ-EFFHUB-6 sample sentence, the S10 spike result, the REQ-SKILL-1 untested note for 2.1.314-2.1.321 and the §Docs names; the release commit 35af380 body is left unrewritten, and the tag message is the complete release note.
