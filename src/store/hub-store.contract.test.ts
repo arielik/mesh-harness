@@ -350,6 +350,11 @@ function contract(d: Driver) {
       expect((await s.eventsFor({ step: "G1.a" })).map((e) => e.seq)).toEqual([b]);
       expect((await s.eventsFor({ goal: "G1" })).map((e) => e.seq)).toEqual([a, b, c]);
       expect((await s.recentEvents(2)).map((e) => e.seq)).toEqual([b, c]);
+      // RL-30: the filter runs before the limit; a keyed agent.finished stays.
+      const k1 = await s.appendEvent({ at: T0 + 3, type: "agent.finished", payload: { key: "K", role: "r" } });
+      const k2 = await s.appendEvent({ at: T0 + 4, type: "agent.finished", payload: { role: "Explore" } });
+      const k3 = await s.appendEvent({ at: T0 + 5, type: "session.skill_used", payload: { skill: "mesh" } });
+      expect((await s.recentEvents(2, { excludeKeylessAgents: true, excludeTypes: ["session.skill_used"] })).map((e) => e.seq)).toEqual([c, k1]);
       // RL-17: by type, and by type about a goal or a step.
       expect((await s.eventsOfTypes(["session.stop", "goal.created"])).map((e) => e.seq)).toEqual([a, c]);
       expect(await s.eventsOfTypes([])).toEqual([]);
@@ -357,7 +362,7 @@ function contract(d: Driver) {
       expect((await s.eventsOf({ type: "step.claimed", step: "G1.a" })).map((e) => e.seq)).toEqual([b]);
       expect(await s.eventsOf({ type: "step.claimed", step: "G1.b" })).toEqual([]);
       expect(await s.pruneEvents(T0 + 1)).toBe(1);
-      expect((await s.events(0, 10)).map((e) => e.seq)).toEqual([b, c]);
+      expect((await s.events(0, 10)).map((e) => e.seq)).toEqual([b, c, k1, k2, k3]);
     });
 
     it("keeps the event cursor gap-free: concurrent writers never commit a seq behind a reader's cursor", async () => {

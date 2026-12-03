@@ -20,6 +20,7 @@ export const iso = (ms: number | undefined) => (ms === undefined ? undefined : n
 export const isoSec = (ms: number | undefined) => (ms === undefined ? undefined : new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"));
 const minutes = (ms: number) => Math.round(ms / 6_000) / 10;
 const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+const NOT_FACTS = new Set(["agent.finished", "session.skill_used"]);
 
 interface SegAcc {
   seg: Segment;
@@ -31,7 +32,8 @@ interface SegAcc {
 
 /** Compute a step's facts from the events that mention it (sorted by time). */
 export function stepFacts(step: Step, events: readonly FactEvent[]): StepFacts {
-  const evs = [...events].filter((e) => e.step === step.id).sort((a, b) => a.at - b.at);
+  // RL-30 REQ-EFFHUB-5: subagent runs and skill uses carry the step but are not the step's facts.
+  const evs = [...events].filter((e) => e.step === step.id && !NOT_FACTS.has(e.type)).sort((a, b) => a.at - b.at);
   const holders: StepFacts["holders"] = [];
   const models = new Set<string>();
   const segs = new Map<string, SegAcc>();

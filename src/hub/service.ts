@@ -605,8 +605,18 @@ export class HubService {
   // Views that read several rows run in a transaction too, so a concurrent write never tears them.
 
   private async emit(e: Omit<NewEvent, "at"> & { at?: number }): Promise<void> {
+    // RL-30 REQ-STRIAL-1: step and run events of a trial goal carry `trial: true`.
+    if (/^(step|run)\./.test(e.type) && (await this.trialGoal(e.goal, e.step))) e = { ...e, payload: { ...e.payload, trial: true } };
     const seq = await this.store.appendEvent({ ...e, at: e.at ?? this.now() });
     if (seq !== undefined) this.store.afterCommit(() => this.bus.publish({ type: "changed", seq }));
+  }
+
+  /** RL-30: whether the goal (`goal`, else the goal of `step`) is a trial goal (REQ-STRIAL-1, -2). */
+  private async trialGoal(goal: string | undefined, step: string | undefined): Promise<boolean> {
+    let id = goal;
+    if (id === undefined && step !== undefined) id = (await this.store.getStep(step))?.goal;
+    if (id === undefined) return false;
+    return (await this.store.getGoal(id))?.trial === true;
   }
 
   private provider(id: string): AuthProvider {
@@ -3161,8 +3171,8 @@ export class HubService {
     return this.store.tx(async () => {
       const goal = await this.goalOr404(goalId);
       return (await this.store.eventsFor({ goal: goal.id }))
-        .filter((e) => !e.type.startsWith("session.turn") && e.type !== "message.delivered")
-        .map((e) => ({ seq: e.seq, at: e.at, type: e.type, user: e.user, step: e.step, text: describe(e.type, e.step ?? e.goal, e.payload) }));
+        .filter((e) => !e.type.startsWith("session.turn") && e.type !== "message.delivered" && e.type !== "session.skill_used")
+        .map((e) => ({ seq: e.seq, at: e.at, type: e.type, user: e.user, step: e.step, text: describeEvent(e.type, e.step ?? e.goal, e.payload) }));
     });
   }
 
@@ -3966,7 +3976,13 @@ export class HubService {
       const now = this.now();
       let accepted = 0;
       for (const e of req.events) {
-        const seq = await this.store.appendEvent({ id: e.id, at: e.at, type: e.type, user: actor.userId, sid: e.sid, step: e.step, payload: { ...e.payload, machine } });
+        const payload: Record<string, unknown> = { ...e.payload, machine };
+        // RL-30 REQ-STRIAL-2: the hub, not the daemon, says whether a run or skill use is trial work.
+        if (e.type === "agent.finished" || e.type === "session.skill_used") {
+          delete payload.trial;
+          if (await this.trialGoal(undefined, e.step)) payload.trial = true;
+        }
+        const seq = await this.store.appendEvent({ id: e.id, at: e.at, type: e.type, user: actor.userId, sid: e.sid, step: e.step, payload });
         if (seq !== undefined) {
           accepted++;
           this.store.afterCommit(() => this.bus.publish({ type: "changed", seq }));
@@ -4249,10 +4265,11 @@ export class HubService {
         });
       }
       const hostnames = new Map(machines.map((m) => [m.id, m.hostname]));
-      const activity = (await this.store.recentEvents(40))
+      // RL-30 REQ-EFFHUB-5: keyless runs and skill uses would push every other event out.
+      const activity = (await this.store.recentEvents(40, { excludeKeylessAgents: true, excludeTypes: ["session.skill_used"] }))
         .filter((e) => !e.type.startsWith("session.turn"))
         .reverse()
-        .map((e) => ({ seq: e.seq, at: e.at, type: e.type, user: e.user, goal: e.goal, step: e.step, text: describe(e.type, e.step ?? e.goal, e.payload, hostnames) }));
+        .map((e) => ({ seq: e.seq, at: e.at, type: e.type, user: e.user, goal: e.goal, step: e.step, text: describeEvent(e.type, e.step ?? e.goal, e.payload, hostnames) }));
       return { now, me: this.userView(await this.store.getUser(viewer.userId) as UserRow), people, goals, attention: await this.attentionFor(viewer), activity };
     });
   }
@@ -8344,7 +8361,7 @@ function liveSession(hs: HubSession): LiveSession {
 }
 
 /** `hostnames`: machine id → hostname, for events about a machine (Live's activity). */
-function describe(type: string, subject: string | undefined, payload: Record<string, unknown>, hostnames?: ReadonlyMap<string, string>): string {
+export function describeEvent(type: string, subject: string | undefined, payload: Record<string, unknown>, hostnames?: ReadonlyMap<string, string>): string {
   const s = subject ?? "";
   switch (type) {
     case "machine.named": {
@@ -8383,6 +8400,8 @@ function describe(type: string, subject: string | undefined, payload: Record<str
       return `asked for changes to ${s}`;
     case "agent.finished":
       return `${String(payload.role ?? "agent")} finished ${String(payload.label ?? "")}`.trim();
+    case "session.skill_used":
+      return `used skill ${String(payload.skill ?? "")}`.trim();
     case "step.claimed":
       return `claimed ${s}`;
     case "step.offered":

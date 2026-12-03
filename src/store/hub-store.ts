@@ -1741,11 +1741,23 @@ export class HubStore {
     await this.db.run("VACUUM INTO ?", path);
   }
 
-  recentEvents(limit: number): Promise<EventRow[]> {
-    return this.tx(async () => {
-      const max = (await this.db.get<{ m: number | null }>("SELECT MAX(seq) AS m FROM event"))?.m ?? 0;
-      return this.events(Math.max(0, max - limit), limit);
-    });
+  /**
+   * The newest `limit` events, oldest first. RL-30: `excludeTypes` and `excludeKeylessAgents`
+   * (`agent.finished` without `payload.key`) are left out before the `limit` are taken.
+   */
+  recentEvents(limit: number, filter: { excludeTypes?: readonly string[]; excludeKeylessAgents?: boolean } = {}): Promise<EventRow[]> {
+    const types = filter.excludeTypes ?? [];
+    if (!types.length && !filter.excludeKeylessAgents) {
+      return this.tx(async () => {
+        const max = (await this.db.get<{ m: number | null }>("SELECT MAX(seq) AS m FROM event"))?.m ?? 0;
+        return this.events(Math.max(0, max - limit), limit);
+      });
+    }
+    const where = [
+      ...(types.length ? [`type NOT IN (${types.map(() => "?").join(", ")})`] : []),
+      ...(filter.excludeKeylessAgents ? [`NOT (type = 'agent.finished' AND ${this.db.dialect.jsonText("payload", "key")} IS NULL)`] : []),
+    ];
+    return this.db.all<EventDbRow>(`SELECT * FROM event WHERE ${where.join(" AND ")} ORDER BY seq DESC LIMIT ?`, ...types, limit).then((rows) => rows.reverse().map(eventFrom));
   }
 
   /** RL-24: the fleet pause, or undefined when the fleet is not paused. */
