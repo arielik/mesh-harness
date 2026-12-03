@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fakeCheckout, fakeWorktree } from "../../test/helpers/git-tree.ts";
-import type { AgentEntry, DaemonConfig } from "../protocol/index.ts";
+import { HOOKS_VERSION, type AgentEntry, type DaemonConfig } from "../protocol/index.ts";
 import { DaemonStore } from "../store/index.ts";
 import { Daemon, defaultDeps, transcriptGuess, type DaemonDeps } from "./daemon.ts";
 
@@ -142,7 +142,7 @@ describe("hooks → sessions", () => {
   it("counts open sessions still on hooks from an older mesh", async () => {
     await post("session-start", fixture("interactive.SessionStart.startup"));
     expect((await http("GET", "/local/status")).json.oldHooks).toBe(1);
-    await post("prompt", fixture("interactive.UserPromptSubmit"), { "x-claude-pid": "4242", "x-mesh-hooks": "2", "x-mesh-at": `${Date.now()}000000` });
+    await post("prompt", fixture("interactive.UserPromptSubmit"), { "x-claude-pid": "4242", "x-mesh-hooks": String(HOOKS_VERSION), "x-mesh-at": `${Date.now()}000000` });
     expect((await http("GET", "/local/status")).json.oldHooks).toBe(0);
   });
 
