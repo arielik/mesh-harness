@@ -2,7 +2,7 @@
 
 Spikes run real Claude Code on a subscription login (`claude auth status`: `claude.ai`, Max) with model `haiku`. They never modify `~/.claude/settings.json`: hooks and MCP are passed per session with `--settings` and `--mcp-config`, and tmux uses a private server (`tmux -L meshspike`).
 
-Run them with `pnpm spike print|interactive|background` (set `MESH_SPIKE_TMP` to choose the scratch folder). Raw output goes to `spikes/out/` (gitignored). `node spikes/fixtures.ts <ver> <ver-bg>` refreshes `test/fixtures/claude/`.
+Run them with `pnpm spike print|interactive|background|skills` (set `MESH_SPIKE_TMP` to choose the scratch folder). Raw output goes to `spikes/out/` (gitignored). `node spikes/fixtures.ts <ver> <ver-bg>` refreshes `test/fixtures/claude/`; it clears the folder, so run `MESH_SPIKE_FIXTURES=1 pnpm spike skills` after it for the `rl30.*` hook fixtures.
 
 | Spike | Question | Outcome | Doc |
 |---|---|---|---|
@@ -13,6 +13,7 @@ Run them with `pnpm spike print|interactive|background` (set `MESH_SPIKE_TMP` to
 | S7 | `agents --json` lists interactive sessions with status | ✅ yes (`busy`/`waiting`/`idle`, `waitingFor`), about 0.12 s per call | [s7](s7-agents-json.md) |
 | S8 | Bracketed paste vs an open dialog and an idle prompt | ✅ guard kept; paste + Enter submits at idle | [s8](s8-paste.md) |
 | S9 | Session ids across `/clear`, `/compact`, resume and startup | ✅ rebind by pid; ids can change at startup without SessionEnd | [s9](s9-session-ids.md) |
+| S10 | Skill hooks: `PostToolUse` matcher `Skill` and `UserPromptExpansion` on 2.1.322 and 2.1.335 (RL-30) | ✅ S1 to S4 and S6 hold on both; S5 false (a typed `/<name>` fires no `PostToolUse`); no model on `PostToolUse`; `prompt_id` on `UserPromptExpansion` | [s10](s10-skill-hooks.md) |
 
 The Kanidm/OIDC spike (old S5) is no longer in M0. It is part of task 2.8 (plan v2).
 

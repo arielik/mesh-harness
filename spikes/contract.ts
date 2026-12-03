@@ -7,12 +7,15 @@
 //   files:     workflow journal (label, phase, typed result) · agent meta (model) · run json (timing)
 //   backfill:  scanWorkflowRuns finds every agent with its cwd
 //   status:    `claude agents --json` still answers
+//   skills:    S10 (RL-30): PostToolUse matcher Skill in main sessions and subagents, its skill name,
+//              UserPromptExpansion for a typed /<name>, and a settings file holding both loads cleanly
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { agentPaths, compareVersions, claudeVersion, MIN_CLAUDE_VERSION, readAgentFiles, scanWorkflowRuns } from "../src/claude/index.ts";
 import { parseLabel } from "../src/core/index.ts";
+import { skillHookResults } from "./skills.ts";
 import { MODEL, Recorder, claudeAgents, claudePrint, forgetProject, hookSettings, note, outdir, sh, sleep, workdir, writeProgramme } from "./lib.ts";
 
 export async function runContract(): Promise<void> {
@@ -77,6 +80,17 @@ export async function runContract(): Promise<void> {
     await rec.stop();
     forgetProject(dir);
   }
+
+  // RL-30 REQ-SKILL-1: spike S10's checks S1 to S4 and S6 (S5 is recorded, not required).
+  const sk = await skillHookResults("contract-skills");
+  check("S1 PostToolUse (matcher Skill) fires for a Skill call in a main session", sk.s1);
+  check("S2 tool_input.skill is the name, with the plugin prefix", sk.s2);
+  check("S3 inside a Task subagent PostToolUse carries agent_id and agent_type", sk.s3Task);
+  check("S3 inside a workflow agent() PostToolUse carries agent_id and agent_type", sk.s3Workflow);
+  check("S4 UserPromptExpansion fires for a typed /<name> (command_name, slash_command)", sk.s4);
+  check("S6 a settings file with both skill hooks loads without a hook warning", sk.s6);
+  // S5 was false on 2.1.322 and 2.1.335, so mesh counts the two paths independently (REQ-SKILL-7).
+  check("S5 a typed /<name> fires no PostToolUse Skill too", !sk.s5, sk.s5 ? "it does now: drop the second use (REQ-SKILL-7)" : "");
   note(log, failures.length ? `\n${failures.length} check(s) failed: Claude Code changed something mesh relies on.` : "\nAll checks passed.");
   if (failures.length) {
     process.exitCode = 1;

@@ -1,4 +1,4 @@
-// Usage: pnpm spike <print|interactive|background|contract|e2e…|all>; pnpm test:claude = contract
+// Usage: pnpm spike <print|interactive|background|contract|skills|e2e…|all>; pnpm test:claude = contract
 import { runBackground } from "./background.ts";
 import { runContract } from "./contract.ts";
 import { runE2e } from "./e2e.ts";
@@ -10,6 +10,7 @@ import { runE2eOffline } from "./e2e-offline.ts";
 import { runE2eScale } from "./e2e-scale.ts";
 import { runInteractive } from "./interactive.ts";
 import { runPrint } from "./print.ts";
+import { runSkills } from "./skills.ts";
 
 const which = process.argv[2] ?? "all";
 const spikes: Record<string, () => Promise<void>> = {
@@ -24,6 +25,7 @@ const spikes: Record<string, () => Promise<void>> = {
   "e2e-kit": runE2eKit,
   "e2e-scale": runE2eScale,
   contract: runContract,
+  skills: runSkills,
 };
 
 for (const [name, fn] of Object.entries(spikes)) {
