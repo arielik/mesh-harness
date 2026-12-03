@@ -34,6 +34,8 @@ export interface Db {
   transaction<T>(fn: () => Promise<T>): Promise<T>;
   /** Run `fn` once the current transaction commits (dropped on rollback); outside one, soon. */
   afterCommit(fn: () => void): void;
+  /** A map that lives as long as the current transaction; undefined outside one. */
+  txMemo(): Map<string, unknown> | undefined;
   /**
    * A notification channel shared by every process on this database (Postgres LISTEN/NOTIFY).
    * Absent where one process owns the database (SQLite): in-process fan-out is all there is.
@@ -131,6 +133,7 @@ export class SyncDb {
 
 interface Tx {
   after: (() => void)[];
+  memo: Map<string, unknown>;
 }
 
 /** The turn queue of one database, shared by every handle this process opened on the same file. */
@@ -230,7 +233,7 @@ export class SqliteDb implements Db {
 
   async transaction<T>(fn: () => Promise<T>): Promise<T> {
     if (this.inTx()) return fn();
-    const tx: Tx = { after: [] };
+    const tx: Tx = { after: [], memo: new Map() };
     const out = await this.turn(async () => {
       this.current = tx;
       this.sync.exec(SQLITE.begin);
@@ -254,6 +257,10 @@ export class SqliteDb implements Db {
     const tx = this.inTx() ? this.scope.getStore() : undefined;
     if (tx) tx.after.push(fn);
     else queueMicrotask(fn);
+  }
+
+  txMemo(): Map<string, unknown> | undefined {
+    return this.inTx() ? this.scope.getStore()?.memo : undefined;
   }
 
   async close(): Promise<void> {

@@ -611,12 +611,21 @@ export class HubService {
     if (seq !== undefined) this.store.afterCommit(() => this.bus.publish({ type: "changed", seq }));
   }
 
-  /** RL-30: whether the goal (`goal`, else the goal of `step`) is a trial goal (REQ-STRIAL-1, -2). */
+  /**
+   * RL-30: whether the goal (`goal`, else the goal of `step`) is a trial goal (REQ-STRIAL-1, -2). A
+   * goal's `trial` never changes, so a transaction reads each goal once.
+   */
   private async trialGoal(goal: string | undefined, step: string | undefined): Promise<boolean> {
     let id = goal;
     if (id === undefined && step !== undefined) id = (await this.store.getStep(step))?.goal;
     if (id === undefined) return false;
-    return (await this.store.getGoal(id))?.trial === true;
+    const memo = this.store.txMemo();
+    const key = `trial:${id}`;
+    const known = memo?.get(key);
+    if (known !== undefined) return known as boolean;
+    const g = await this.store.getGoal(id);
+    if (g && memo) memo.set(key, g.trial === true);
+    return g?.trial === true;
   }
 
   private provider(id: string): AuthProvider {

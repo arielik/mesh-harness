@@ -169,12 +169,20 @@ describe("RL-30 daemon: every finished run", { timeout: 60_000 }, () => {
   for (const share of ["steps", "me", "all"] as const) {
     it(`test_AC01_keyless_run_without_a_step_under_${share}`, async () => {
       if (share !== "steps") await w.restart(alice, { shareSessions: share });
-      const path = one([{ id: "ak2", label: "explore auth", type: "Explore", state: "done" }]);
+      const path = one([
+        { id: "ak2", label: "explore auth", type: "Explore", state: "done" },
+        { id: "ak2b", label: "explore more", type: "Explore", state: "done" },
+      ]);
+      // Before and after the hub confirmed the level: the same answer.
       sub("SubagentStart", 200, "ak2", "Explore");
       sub("SubagentStop", 200, "ak2", "Explore", path("ak2"));
-      // Before and after the hub confirmed the level: the same answer.
-      expect((await sent())).toBe(share === "all" ? 1 : 0);
+      expect(outboxRuns()).toHaveLength(share === "all" ? 1 : 0);
+      await w.flush();
+      sub("SubagentStart", 200, "ak2b", "Explore");
+      sub("SubagentStop", 200, "ak2b", "Explore", path("ak2b"));
+      expect((await sent())).toBe(share === "all" ? 2 : 0);
       expect(runOf("ak2")?.sent).toBe(true);
+      expect(runOf("ak2b")?.sent).toBe(true);
       // A run of a Claude session mesh does not track (no sid).
       const p3 = one([{ id: "ak3", label: "explore more", type: "Explore", state: "done" }]);
       alice.daemon.handleHook("SubagentStop", { session_id: "claude-untracked", cwd: alice.repoDir, hook_event_name: "SubagentStop", agent_id: "ak3", agent_type: "Explore", agent_transcript_path: p3("ak3") }, {});
@@ -215,11 +223,25 @@ describe("RL-30 daemon: every finished run", { timeout: 60_000 }, () => {
   });
 
   it("test_AC03_runs_before_the_window_are_never_sent", async () => {
-    // A 0.1.46 store: a run captured before agent_runs_since, found again by backfill.
-    alice.store.saveAgentRun({ agentId: "old1", claudeSessionId: "claude-100", cwd: alice.repoDir, role: "Explore", label: "explore", startedAt: 1_000, finishedAt: 2_000, state: "done" }, undefined, 2_000);
+    // A run that finished before agent_runs_since, found by backfill; the same scan brings a run of the window.
+    const since = w.clock - 1;
+    alice.store.setKv("agent_runs_since", String(since));
+    const sid = w.session(alice, 100).sid;
+    const step = `${G}.a`;
+    const base = { claudeSessionId: "claude-100", cwd: alice.repoDir, role: "Explore", sid, step, state: "done" as const };
+    const scanned = [
+      { ...base, agentId: "old1", startedAt: since - 5_000, finishedAt: since - 1_000 },
+      { ...base, agentId: "new1", startedAt: since, finishedAt: since + 1 },
+    ];
+    (alice.daemon.deps as { scanRuns?: (since: number) => unknown }).scanRuns = () => scanned;
     alice.daemon.backfill();
     t.advance(20_000);
-    expect((await sent())).toBe(0);
+    const runs = await hubRuns();
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.at).toBe(since + 1);
+    expect(outboxRuns()).toHaveLength(0);
+    expect(runOf("new1")?.sent).toBe(true);
+    expect(runOf("old1")?.sent).toBeFalsy();
   });
 
   it("test_AC03_no_credentials_drops_the_run", async () => {
@@ -316,12 +338,17 @@ describe("RL-30 daemon: every finished run", { timeout: 60_000 }, () => {
   });
 
   it("test_AC19_offline_step_record_ignores_runs_and_skills", async () => {
+    // A second goal held the same way, whose session has no run or skill: its record is the reference.
+    const g2 = await w.api(alice, "POST", "/v1/goals", { title: "ref", primaryRepo: "r" });
+    const G2 = g2.json.id as string;
+    expect((await w.api(alice, "POST", `/v1/goals/${G2}/plan`, { approve: true, steps: [{ id: "a", repo: "r", kind: "implement", title: "a", brief: "do a" }] })).status).toBe(201);
+    w.hook(alice, "SessionStart", 300, { model: "claude-opus-5-5" });
+    await w.tool(alice, 300, "mesh_claim", { step: `${G2}.a` });
     w.turn(alice, 100, "working");
+    w.turn(alice, 300, "working");
     await w.flush();
     await w.stopHub();
-    w.clock += 1_000;
-    const lastSessionEvent = w.clock;
-    w.clock += 60_000;
+    w.clock += 61_000;
     const path = one([
       { id: "o1", label: "reviewer:ROW-42:r1", type: "reviewer", state: "done" },
       { id: "o2", label: "explore a", type: "Explore", state: "done" },
@@ -330,11 +357,12 @@ describe("RL-30 daemon: every finished run", { timeout: 60_000 }, () => {
     alice.daemon.handleHook("PostToolUse", { session_id: "claude-100", cwd: alice.repoDir, hook_event_name: "PostToolUse", tool_name: "Skill", tool_use_id: "toolu_o", tool_input: { skill: "mesh" }, model: "haiku" }, {});
     const logged = alice.store.eventLogFor(`${G}.a`).map((e) => (e as Json).type);
     expect(logged).toEqual(expect.arrayContaining(["agent.finished", "session.skill_used"]));
-    const done = await w.tool(alice, 100, "mesh_done", { summary: "offline", model: "claude-opus-5-5" });
-    expect(done.text).toContain("locally");
-    const rec = readFileSync(join(alice.repoDir, `.mesh/goals/${G}/steps/a.md`), "utf8");
+    for (const pid of [100, 300]) expect((await w.tool(alice, pid, "mesh_done", { summary: "offline", model: "claude-opus-5-5" })).text).toContain("locally");
+    const record = (goal: string, pid: number) =>
+      readFileSync(join(alice.repoDir, `.mesh/goals/${goal}/steps/a.md`), "utf8").replaceAll(goal, "GOAL").replaceAll(w.session(alice, pid).sid, "SID");
+    const rec = record(G, 100);
     expect(rec).toContain("recorded_offline: true");
     expect(rec).not.toContain("haiku");
-    void lastSessionEvent;
+    expect(rec).toBe(record(G2, 300));
   });
 });

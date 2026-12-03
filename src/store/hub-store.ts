@@ -503,6 +503,11 @@ export class HubStore {
     this.db.afterCommit(fn);
   }
 
+  /** A map that lives as long as the current transaction; undefined outside one. */
+  txMemo(): Map<string, unknown> | undefined {
+    return this.db.txMemo();
+  }
+
   close(): Promise<void> {
     return this.db.close();
   }

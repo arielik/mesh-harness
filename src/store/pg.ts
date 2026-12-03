@@ -10,6 +10,7 @@ import { LOCKS, POSTGRES, toPgPlaceholders, type LockKey } from "./dialect.ts";
 interface PgTx {
   client: PoolClient;
   after: (() => void)[];
+  memo: Map<string, unknown>;
 }
 
 /** int8 (BIGINT: ids, sequence numbers, millisecond times) and NUMERIC come back as JS numbers. */
@@ -105,7 +106,7 @@ export class PgDb implements Db {
 
   private async once<T>(fn: () => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
-    const tx: PgTx = { client, after: [] };
+    const tx: PgTx = { client, after: [], memo: new Map() };
     let broken: Error | undefined;
     try {
       await client.query(POSTGRES.begin);
@@ -129,6 +130,10 @@ export class PgDb implements Db {
     const tx = this.scope.getStore();
     if (tx) tx.after.push(fn);
     else queueMicrotask(fn);
+  }
+
+  txMemo(): Map<string, unknown> | undefined {
+    return this.scope.getStore()?.memo;
   }
 
   async close(): Promise<void> {

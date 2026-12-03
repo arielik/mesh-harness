@@ -15,7 +15,10 @@ afterEach(async () => {
 const ofGoal = (G: string) => (e: Json) => e.goal === G || (typeof e.step === "string" && e.step.startsWith(`${G}.`));
 const stepOrRun = (e: Json) => /^(step|run)\./.test(e.type as string);
 
-/** Fire p-1 (trial or not); drive its first step through claim, run, park, resume, done; the second becomes ready. */
+/**
+ * Fire p-1 (trial or not); drive its first step through offer, accept, run, park, resume, done; the second
+ * becomes ready, is accepted and fails with a reopen of the first.
+ */
 async function drive(m: Bare, trial: boolean): Promise<string> {
   const res = await k.act("ann", "p-1", "fire", trial ? { trial: true } : {});
   expect(res.status, JSON.stringify(res.json)).toBe(201);
@@ -25,13 +28,17 @@ async function drive(m: Bare, trial: boolean): Promise<string> {
     const r = await k.stepAct(token, a, verb, b);
     expect(r.status, `${verb} ${a}: ${JSON.stringify(r.json)}`).toBe(200);
   };
-  await ok("claim");
+  await ok("accept");
   await ok("run", { state: "started", runId: `r-${G}` });
   await ok("park", { reason: "check" }, k.tok.ann);
   await ok("resume", { comment: "go on" }, k.tok.ann);
-  await ok("claim");
+  await ok("accept");
   await ok("done", { summary: "ok" });
   await ok("run", { state: "finished", runId: `r-${G}` });
+  const next = await k.stepAct(m.token, `${G}.next`, "accept");
+  expect(next.status, JSON.stringify(next.json)).toBe(200);
+  const fail = await k.stepAct(m.token, `${G}.next`, "done", { summary: "again", outcome: "fail", reopen: ["run"] });
+  expect(fail.status, JSON.stringify(fail.json)).toBe(200);
   return G;
 }
 
@@ -39,14 +46,14 @@ describe("RL-30 AC-06 trial on step and run events", { timeout: 60_000 }, () => 
   it("test_AC06_every_step_and_run_event_of_a_trial_goal", async () => {
     k = await Pk.start({ clock: T0 - DAY });
     await k.pulseOk("ann", body({}, "two-hl", TWO_HL));
-    const m = await k.bare("ann", "ann-box", { headless: false });
+    const m = await k.bare("ann", "ann-box", { headless: true });
     const T1 = await drive(m, true);
     k.at(T0 - DAY + MIN);
     const G1 = await drive(m, false);
     const all = await k.r.allEvents();
     const trialEvents = all.filter(ofGoal(T1)).filter(stepOrRun);
     const types = new Set(trialEvents.map((e) => e.type));
-    for (const t of ["step.ready", "step.claimed", "run.started", "run.finished", "step.parked", "step.resumed", "step.done"]) expect(types, t).toContain(t);
+    for (const t of ["step.ready", "step.offered", "step.accepted", "step.claimed", "run.started", "run.finished", "step.parked", "step.resumed", "step.done", "step.reopened"]) expect(types, t).toContain(t);
     for (const e of trialEvents) expect(e.payload.trial, `${e.type as string} ${e.step as string}`).toBe(true);
     expect(trialEvents.some((e) => e.type === "step.ready" && e.step === `${T1}.next`)).toBe(true);
     for (const e of all.filter(ofGoal(G1)).filter(stepOrRun)) expect("trial" in e.payload, `${e.type as string}`).toBe(false);

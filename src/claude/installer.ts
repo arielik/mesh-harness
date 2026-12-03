@@ -1,7 +1,7 @@
 // Installs mesh's hooks into the user's Claude Code settings (plan §5.1, §6.2).
-// Four async command hooks post to the daemon with curl; Stop is a synchronous HTTP hook
-// (timeout 3 s) whose reply may carry a message (spike S1). Uninstall restores the original
-// file byte for byte when nothing else changed meanwhile.
+// Every hook kind but Stop is an async command hook that posts to the daemon with curl; Stop is
+// a synchronous HTTP hook (timeout 3 s) whose reply may carry a message (spike S1). Uninstall
+// restores the original file byte for byte when nothing else changed meanwhile.
 
 import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";

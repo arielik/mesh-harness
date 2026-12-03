@@ -152,6 +152,17 @@ function contract(d: Driver) {
       expect(await x.all("SELECT x FROM a ORDER BY x")).toEqual([{ x: 2 }, { x: 3 }]);
     });
 
+    it("keeps a memo per transaction (RL-30)", async () => {
+      const x = await db(["CREATE TABLE a (x INTEGER)"]);
+      expect(x.txMemo()).toBeUndefined();
+      await x.transaction(async () => {
+        x.txMemo()?.set("k", 1);
+        await x.transaction(async () => expect(x.txMemo()?.get("k")).toBe(1));
+      });
+      await x.transaction(async () => expect(x.txMemo()?.get("k")).toBeUndefined());
+      expect(x.txMemo()).toBeUndefined();
+    });
+
     it("never shows a transaction's uncommitted rows to calls from outside it", async () => {
       const x = await db(["CREATE TABLE a (x INTEGER)"]);
       let release!: () => void;
