@@ -5,7 +5,7 @@ Requirements: Claude Code (2.1.314 or later) or OpenCode (2.2.4 or later, see [O
 ```bash
 curl -fsSL https://github.com/arielik/mesh-harness/releases/latest/download/install.sh | sh
 
-mesh setup      # writes ~/.config/mesh/daemon.json, adds 7 hooks to ~/.claude/settings.json,
+mesh setup      # writes ~/.config/mesh/daemon.json, adds 9 hooks to ~/.claude/settings.json,
                 # registers the mesh MCP server and installs the mesh skill (~/.claude/skills/mesh)
 mesh up         # the daemon; or `mesh up --install` and run the printed command to keep it running
 mesh doctor     # checks claude, curl, tmux, hooks, MCP, daemon and hub
@@ -83,6 +83,8 @@ On a team hub, the daemon always reports a session in full while it holds a mesh
 | `all` | the same as `me` | the whole team (Live page, `GET /v1/live`) |
 
 A session holding a step is visible to everyone whatever the level. Admins see other people's `me` sessions only as counts.
+
+**Subagent runs and skills.** A subagent run with a team label is always sent (as before). Other subagent runs and skill names are sent only from a session that holds a step, or under level `all`; under `me` and `steps` they stay on your machine. The run's description and the skill's arguments are never sent.
 
 ```sh
 mesh setup --share-sessions me      # the default for new setups; restart the daemon
@@ -171,6 +173,7 @@ spot_checks:
 
 Each hook sends the version of the hook commands (`X-Mesh-Hooks`) and, for the async ones, the time it ran (`X-Mesh-At`, from `date +%s%N`; seconds only where `date` has no `%N`). Async hooks can arrive out of order; a hook that certainly ran before the one that set the session's current state updates counters but not the state. `mesh doctor` reports hooks written by an older mesh, and open sessions still sending them.
 | `SubagentStart`, `SubagentStop` | async `curl` | workflow programmes: role, timing, Claude Code's own record of each subagent |
+| `PostToolUse` (matcher `Skill`), `UserPromptExpansion` | async `curl` | the skill name, never its arguments or the prompt (0.1.47; `UserPromptExpansion` needs Claude Code 2.1.322 or later, and `mesh setup` leaves it out on an older one) |
 
 All hooks call `127.0.0.1` only. A daemon that is not running costs nothing; the `Stop` hook gets "connection refused" at once.
 

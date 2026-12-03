@@ -94,6 +94,8 @@ A plan replaced before anyone decided is stored as `superseded`, not `revised`. 
 
 A request a service makes for a person (`X-Mesh-On-Behalf-Of`) emits its events with `user` = the person, and these carry `via` (the service user id) in the payload: `plan.approved`, `plan.revised`, `goal.replan`, `gate.approved`, `gate.rejected`, `step.reopened`, `step.resumed`, `step.parked`, `question.answered`, `message.sent`, `goal.dropped`, `goal.created` (from 0.1.42), `goal.joined`, `goal.left`, `goal.reopened` (from 0.1.45), `review.recorded`, `step.done` and `step.noted` of a review decided from a client (from 0.1.46; its `item.disposed` names the service in `service`), and `pulse.*`, `profile.saved` and `step.offered` before that. Events that follow on their own (`step.ready`, `step.skipped`, offer events) carry no `via`, nor does any event of a request made without the header.
 
+From 0.1.47 (RL-30) every `step.*` and `run.*` event of a trial goal carries `trial: true` in its payload; events of other goals carry no `trial`, and events written before the upgrade are unchanged.
+
 ## Synced by daemons
 
 Only for sessions that hold a step; other sessions stay on the laptop.
@@ -115,6 +117,9 @@ One Claude session runs many subagents (a workflow's `agent()` calls, or Task). 
 
 | Type | When | Payload |
 |---|---|---|
-| `agent.finished` | a labelled subagent finished | `key` (the team's id from the label), `role`, `label`, `model`, `workflow`, `workflow_run`, `started`, `finished`, `result` (scalar fields of the typed result), `repo` |
+| `agent.finished` | a subagent finished, sent once due (a final state, or 15 s after it finished): every run with a team label, and from 0.1.47 (RL-30) a run without one when its session held a step or its machine is at share level `all`; top-level `step` = the step the session held | `key` and `label` (only for a run with a team label), `role`, `model`, `workflow`, `workflow_run`, `started`, `finished`, `duration_ms`, `attempt`, `outcome` (`ok`, `failed`, `cancelled`, `unknown`), `tool_calls`, `skills` (the skills the run used, at most 50), `result` (scalar fields of the typed result), `repo`, `trial` (set by the hub) |
+| `session.skill_used` | a skill was used (0.1.47, RL-30) in a session that holds a step, or on a machine at share level `all`; not in goal timelines or the home feed | `skill`, `source` (`tool`: the Skill tool; `command`: a typed `/<name>`), `repo`, `model`, `agent` (the subagent's id), `trial` (set by the hub) |
 
 The event id is derived from the agent id, so capturing an agent again never duplicates it.
+
+Skill names come from two hooks (0.1.47): `PostToolUse` with matcher `Skill` (a Skill tool call that succeeded) and `UserPromptExpansion` (a typed `/<name>`). Only the name is kept, never the skill's arguments, the tool's response or the prompt. On `agent.finished` and `session.skill_used` the hub sets `trial: true` when the event's `step` belongs to a trial goal, and removes a `trial` the daemon sent.

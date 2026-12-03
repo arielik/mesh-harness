@@ -11,7 +11,7 @@ mesh gives a person and a team **one place to see and steer every Claude Code se
 
 | Piece | Where | What it does |
 |---|---|---|
-| Hooks (7) | `~/.claude/settings.json`, added by `mesh setup` | Tell the daemon when a session starts, gets a prompt, needs you, stops, ends, and when a subagent starts or stops. Fire-and-forget, to localhost only. |
+| Hooks (9) | `~/.claude/settings.json`, added by `mesh setup` | Tell the daemon when a session starts, gets a prompt, needs you, stops, ends, when a subagent starts or stops, and which skill it used (the name only). Fire-and-forget, to localhost only. |
 | Daemon `mesh up` | your machine | Tracks your sessions, delivers messages, runs autopilot, writes records into repos, captures programmes. Runs its own local hub (Solo). |
 | MCP tools (8) | the daemon, through `mesh mcp` | `mesh_context`, `mesh_next`, `mesh_claim`, `mesh_release`, `mesh_note`, `mesh_done`, `mesh_ask`, `mesh_plan`. |
 | Hub `mesh hub` | one per team | Goals, plans, steps, claims, messages, the event log, the web dashboard. |
