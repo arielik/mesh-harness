@@ -211,3 +211,25 @@ describe("RL-31 AC-16 a stage that does not start or stays paused", { timeout: 1
     expect(await v.ev("step.skipped", (e) => e.step === R.DE)).toStrictEqual([]);
   });
 });
+
+describe("RL-31 AC-17 features and timeline texts", { timeout: 60_000 }, () => {
+  it("test_AC17_features_and_describe", async () => {
+    const { HUB_FEATURES } = await import("../src/protocol/index.ts");
+    const { describeEvent } = await import("../src/hub/service.ts");
+    for (const f of ["decider-suspend", "stage-caps", "stage-overrule", "stage-skip-on-fail"]) expect(HUB_FEATURES).toContain(f);
+    expect([...HUB_FEATURES]).toStrictEqual([...HUB_FEATURES].sort());
+    v = await Dk.start();
+    const h = await v.w.call(undefined, "GET", "/healthz");
+    for (const f of ["decider-suspend", "stage-caps", "stage-overrule", "stage-skip-on-fail"]) expect(h.json.features).toContain(f);
+    expect(describeEvent("item.overruled", "G1.deputy", { fp: "abc", from: "accepted", to: "confirmed" })).toBe("overruled abc of G1.deputy: accepted → confirmed");
+    expect(describeEvent("decider.suspended", undefined, { key: "acme/deputy", hash: "aaaa1111".repeat(8) })).toBe("suspended decider acme/deputy aaaa1111aaaa");
+    expect(describeEvent("decider.lifted", undefined, { key: "acme/deputy" })).toBe("lifted the suspension of acme/deputy *");
+    const sk = (reason?: string) => describeEvent("step.skipped", "G1.deputy", reason === undefined ? {} : { reason });
+    expect(sk()).toBe("skipped G1.deputy (nothing to consume)");
+    expect(sk("when")).toBe("skipped G1.deputy (nothing to consume)");
+    expect(sk("failed")).toBe("skipped G1.deputy: the stage failed");
+    expect(sk("parked")).toBe("skipped G1.deputy: the stage parked");
+    expect(sk("not_started")).toBe("skipped G1.deputy: not started in time");
+    expect(sk("stalled")).toBe("skipped G1.deputy: paused too long");
+  });
+});

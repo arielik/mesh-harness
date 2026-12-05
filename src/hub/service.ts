@@ -8843,8 +8843,24 @@ export function describeEvent(type: string, subject: string | undefined, payload
       return `recorded a review record for ${s} (round ${String(payload.round)}, ${String(payload.items)} item(s))`;
     case "item.disposed":
       return `${String(payload.disposition)} item ${String(payload.fp)} of ${s}`;
+    // RL-31: a skip_on_fail stage that failed, parked, did not start or stayed paused.
     case "step.skipped":
-      return `skipped ${s} (nothing to consume)`;
+      return payload.reason === "failed"
+        ? `skipped ${s}: the stage failed`
+        : payload.reason === "parked"
+          ? `skipped ${s}: the stage parked`
+          : payload.reason === "not_started"
+            ? `skipped ${s}: not started in time`
+            : payload.reason === "stalled"
+              ? `skipped ${s}: paused too long`
+              : `skipped ${s} (nothing to consume)`;
+    // RL-31: fp and states; key and hash12 only.
+    case "item.overruled":
+      return `overruled ${String(payload.fp)} of ${s}: ${String(payload.from)} → ${String(payload.to)}`;
+    case "decider.suspended":
+      return `suspended decider ${String(payload.key)} ${typeof payload.hash === "string" ? payload.hash.slice(0, 12) : "*"}`;
+    case "decider.lifted":
+      return `lifted the suspension of ${String(payload.key)} ${typeof payload.hash === "string" ? payload.hash.slice(0, 12) : "*"}`;
     // RL-29: an older open review ended into the newest one of its pulse and lineage.
     case "review.superseded":
       return `review ${s} superseded by ${String(payload.by)}`;
