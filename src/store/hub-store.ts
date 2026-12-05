@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
+  DeciderSuspension,
   DispositionRow,
   FleetPause,
   Goal,
@@ -1783,6 +1784,35 @@ export class HubStore {
       json(FleetPauseRow.parse(p)),
       now,
     );
+  }
+
+  /** RL-31: the `hub_state` key of a decider suspension (`decider:<key>`, or `decider:<key> <hash>`). */
+  private static deciderKey(key: string, hash: string | undefined): string {
+    return hash === undefined ? `decider:${key}` : `decider:${key} ${hash}`;
+  }
+
+  /** RL-31: every decider suspension, sorted by key then hash (no hash first). */
+  async listDeciderSuspensions(): Promise<DeciderSuspension[]> {
+    const rows = await this.db.all<{ value: string }>("SELECT value FROM hub_state WHERE k LIKE 'decider:%'");
+    return rows
+      .map((r) => DeciderSuspension.parse(JSON.parse(r.value)))
+      .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : (a.hash ?? "") < (b.hash ?? "") ? -1 : (a.hash ?? "") > (b.hash ?? "") ? 1 : 0));
+  }
+
+  /** RL-31: store a decider suspension (one per key and hash). */
+  async saveDeciderSuspension(s: DeciderSuspension): Promise<void> {
+    const v = DeciderSuspension.parse(s);
+    await this.db.run(
+      "INSERT INTO hub_state (k, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+      HubStore.deciderKey(v.key, v.hash),
+      json(v),
+      v.at,
+    );
+  }
+
+  /** RL-31: remove the suspension of exactly this key and hash. */
+  async deleteDeciderSuspension(key: string, hash: string | undefined): Promise<void> {
+    await this.db.run("DELETE FROM hub_state WHERE k = ?", HubStore.deciderKey(key, hash));
   }
 
   async getIdem(key: string, userId: string): Promise<unknown> {

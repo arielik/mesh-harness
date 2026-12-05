@@ -19,6 +19,7 @@ import { isRemoteShell, login } from "./login.ts";
 import { artifactCommand, profileCommand } from "./artifact-commands.ts";
 import { itemsCommand } from "./review-commands.ts";
 import { autoNickname, machineCommand, machinesCommand, setNickname } from "./machine-commands.ts";
+import { deciderCommand } from "./decider-commands.ts";
 import { renderGoal } from "./show.ts";
 import { writeTrailHere } from "./trail-files.ts";
 
@@ -687,6 +688,7 @@ export function hubCommands(c: CliEnv): Command[] {
     machinesCommand(c, "machines"),
     machinesCommand(c, "fleet"),
     machineCommand(c),
+    deciderCommand(c),
   ];
 }
 

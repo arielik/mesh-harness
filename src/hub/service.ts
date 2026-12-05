@@ -73,6 +73,11 @@ import {
   targetRepo,
   refillBySeverity,
   consumedNow,
+  coveredBy,
+  isDeciding,
+  overruleShare,
+  references,
+  stageCapProblem,
   reopen,
   repoMatches,
   takeOver,
@@ -233,11 +238,20 @@ import type {
   Note,
   RevertRequest,
   RevertResult,
+  OverruleRequest,
+  OverruleResult,
+  StageDecisions,
+  StageDecisionView,
+  DeciderRequest,
+  DeciderSuspension,
+  DeciderList,
   Fold,
   ItemRow,
   ItemState,
   ItemView,
   RecordDisposition,
+  OverruleRef,
+  StepPolicy,
   ReviewDecisionsRequest,
   ReviewDecisionsResult,
   PlanStep,
@@ -498,6 +512,16 @@ const OPEN_STATES: ReadonlySet<string> = new Set(["ready", "blocked"]);
 const CLOSED_STATES: ReadonlySet<string> = new Set(["done", "skipped", "dropped"]);
 /** RL-10: a placeholder goal id of a work (a clean-audit goal still to be opened; private-use characters, no `.`); never stored. */
 const PLACEHOLDER = /\uE000\d+\uE000/g;
+
+/** RL-31: a stage: a consuming step that is not a debrief. */
+function isStage(p: StepPolicy | undefined): boolean {
+  return p?.consumes !== undefined && p.mode !== "debrief";
+}
+
+/** RL-31: a stage decision: a `stage` disposition by an agent decider. */
+function isStageDecision(d: DispositionRow): d is DispositionRow & { decider: { kind: "agent"; key: string; hash?: string | undefined } } {
+  return d.via === "stage" && d.decider.kind === "agent";
+}
 
 /** RL-9: who decided, as notes and summaries name them: the person's user, or the agent key. */
 function deciderText(d: Decider): string {
@@ -1659,6 +1683,11 @@ export class HubService {
           if (repos.length > 1) problems.push(`item ${fp} is listed for more than one repo (${repos.join(", ")}); put the repo in its key`);
         }
       }
+      // RL-31: a stage's caps, the overrule guard of an agent's dispositions, and a suspended decider.
+      const stage = !raising && !debrief;
+      const capped = stage && (p.may_decide !== undefined || p.max_defer_days !== undefined);
+      const today = new Date(now).toISOString().slice(0, 10);
+      const suspension = stage && decider.kind === "agent" ? coveredBy(await this.store.listDeciderSuspensions(), decider) : undefined;
       if (!raising) {
         const consumes: readonly ItemState[] = p.consumes ?? [];
         const runFps = debrief ? (await this.debriefSet(step, goal, steps)).fps : (await this.consumedSet(step, goal, steps)).fps;
@@ -1666,12 +1695,17 @@ export class HubService {
         for (const d of fields.dispositions) {
           const fp = d.fingerprint;
           let problem: string | undefined;
+          const current = runFps.has(fp) && !given.has(fp) ? await this.store.getItem(lineage, fp) : undefined;
+          const guard = stage && decider.kind === "agent" && current ? await this.overruleGuard(lineage, current, d) : undefined;
           // RL-9: requires names the fixes an accepted one cannot land before.
           if (d.requires && d.disposition !== "accepted") problem = "requires is only for accepted";
           else if (!p.may_set?.includes(d.disposition)) problem = `${step.id} may not set ${d.disposition} (may_set: ${p.may_set?.join(", ") ?? "none"})`;
           else if (d.disposition === "deferred" && !d.until) problem = "deferred needs until (YYYY-MM-DD)";
           else if (given.has(fp)) problem = "listed twice";
           else if (!runFps.has(fp)) problem = `no item ${fp} in the record of ${run?.id ?? step.id}`;
+          else if (capped && current && (problem = stageCapProblem(p, current, d, today, step.id))) {
+            // RL-31 REQ-CAP-2 to -4: a capped disposition refuses the record, even one the guard would ignore.
+          } else if (guard) ignored.push({ fingerprint: fp, reason: guard });
           else {
             // RL-4: an fp this debrief decided with mesh_dispose is never applied again by its record.
             const session = debrief ? await this.sessionDecision(lineage, fp, step.id, n) : undefined;
@@ -1701,6 +1735,12 @@ export class HubService {
         }
       }
       if (problems.length) throw new HubError(422, `the review record has ${problems.length} problem(s): ${problems.join("; ")}`, problems);
+      // RL-31 REQ-SUSP-5: a suspended decider's record is stored and applies nothing.
+      if (suspension && decider.kind === "agent") {
+        for (const d of toApply) ignored.push({ fingerprint: d.fingerprint, reason: `decider ${decider.key} is suspended` });
+        toApply.length = 0;
+        agreeing.clear();
+      }
 
       const seenAt = { goal: goal.id, step: step.id, round: n, at: now };
       const states = new Map<string, ItemState>();
@@ -1827,6 +1867,7 @@ export class HubService {
           ignored: ignored.length,
           already: already.length,
           undeclaredRules,
+          ...(suspension ? { suspended: true } : {}),
         },
       });
       for (const a of applied) {
@@ -1873,6 +1914,7 @@ export class HubService {
     seenAt: { goal: string; step: string; round: number; at: number },
     answer?: string,
     ix?: FindingIndex,
+    overrules?: OverruleRef,
   ): Promise<DispositionRow> {
     const next: ItemRow = { ...row, state: d.disposition };
     if (d.disposition === "dismissed") {
@@ -1895,6 +1937,7 @@ export class HubService {
       ...(d.link ? { link: d.link } : {}),
       ...(d.until ? { until: d.until } : {}),
       ...(d.requires?.length ? { requires: d.requires } : {}),
+      ...(overrules ? { overrules } : {}),
     });
     // RL-9: a dismissal or deferral drops the item's ready finding steps (held ones get a note).
     await this.syncDisposition(lineage, d.fingerprint, d, decider, seenAt.at, ix);
@@ -1913,6 +1956,7 @@ export class HubService {
       ...(d.link ? { link: d.link } : {}),
       ...(d.until ? { until: d.until } : {}),
       ...(d.requires?.length ? { requires: d.requires } : {}),
+      ...(overrules ? { overrules } : {}),
       at: seenAt.at,
     };
   }
@@ -2203,6 +2247,199 @@ export class HubService {
       const [item] = await this.withHistory(lineage, [saved]);
       return { disposition, item: item as ItemView, left: after.items.length, note };
     });
+  }
+
+  /**
+   * RL-31 REQ-OVR-6: the `ignored` reason of an agent's stage disposition of an item whose latest
+   * deciding entry is a person's overrule and whose state is still the overrule's, or undefined. An
+   * agreeing disposition that adds a link the row does not hold (a filer) is not ignored.
+   */
+  private async overruleGuard(lineage: string, row: ItemRow, d: Pick<RecordDisposition, "disposition" | "link">): Promise<string | undefined> {
+    const last = (await this.store.itemHistory(lineage, row.fp)).filter(isDeciding).at(-1);
+    if (last?.kind !== "disposition" || last.via !== "overrule" || last.decider.kind !== "person" || row.state !== last.disposition) return undefined;
+    if (d.disposition === last.disposition && d.link !== undefined && d.link !== row.link) return undefined;
+    return `overruled by ${last.decider.user}`;
+  }
+
+  /** RL-31: a stage's deciding stage decision of `fp` (its last agent `stage` disposition that changed the item), or undefined. */
+  private async decidingStageDecision(stepId: string, fp: string): Promise<DispositionRow | undefined> {
+    return (await this.store.listDispositions({ step: stepId, fp })).filter((x) => isStageDecision(x) && x.disposition !== x.from).at(-1);
+  }
+
+  /** RL-31: is `d` still the item's latest deciding entry, with the item in `d`'s state? */
+  private async standing(d: DispositionRow, row: ItemRow | undefined): Promise<boolean> {
+    if (!row || row.state !== d.disposition) return false;
+    const last = (await this.store.itemHistory(d.lineage, d.fp)).filter(isDeciding).at(-1);
+    return last?.kind === "disposition" && last.via === "stage" && last.step === d.step && last.round === d.round && last.at === d.at && references({ key: d.decider.kind === "agent" ? d.decider.key : "", ...(d.decider.kind === "agent" && d.decider.hash ? { hash: d.decider.hash } : {}), disposition: d.disposition, round: d.round, at: d.at }, last);
+  }
+
+  /** RL-31: who may overrule a stage decision in `goal`: its owner, the assignee of any of its debrief steps, or an admin. */
+  private async isOverruler(actor: Actor, goal: Goal): Promise<boolean> {
+    if (actor.userId === goal.ownerId || actor.roles.includes("admin")) return true;
+    return (await this.store.listSteps({ goal: goal.id })).some((s) => isDebrief(s.policy) && debriefAssignee(s.policy, goal.ownerId) === actor.userId);
+  }
+
+  /** RL-31 `POST /v1/steps/:id/dispositions/overrule`: a person changes a stage decision. */
+  async overruleDisposition(actor: Actor, id: string, b: OverruleRequest): Promise<OverruleResult> {
+    return await this.goalTx(async () => {
+      const step = await this.stepOr404(id, true);
+      if (!isStage(step.policy)) throw refuse(409, "not-a-stage", `${step.id} is not a stage (a consuming step that is not a debrief)`);
+      const goal = await this.goalOr404(step.goal);
+      if (!(await this.isOverruler(actor, goal))) throw refuse(403, "not-overruler", `only the owner of ${goal.id}, the assignee of its review or an admin overrules a decision of ${step.id}`);
+      const fp = b.fingerprint;
+      const d = await this.decidingStageDecision(step.id, fp);
+      if (!d || d.decider.kind !== "agent") throw refuse(404, "no-stage-decision", `${step.id} has no decision of ${fp} to overrule`);
+      const row = await this.store.getItem(d.lineage, fp);
+      if (!row || !(await this.standing(d, row))) throw refuse(409, "overrule-stale", `${fp} changed after ${step.id} decided it (it is ${row?.state ?? "unknown"} now); nothing to overrule`);
+      const now = this.now();
+      const today = new Date(now).toISOString().slice(0, 10);
+      const problems: string[] = [];
+      if (b.disposition === d.disposition) problems.push(`${fp}: ${step.id} already set ${d.disposition}; pick another disposition`);
+      if (b.disposition === undefined && d.from === "open") problems.push(`${fp}: the state before ${step.id} decided it is open, which is not a disposition; pick one (confirmed)`);
+      const result = (b.disposition ?? d.from) as Disposition;
+      if (result === "deferred" && !b.until) problems.push(`${fp}: deferred needs until (YYYY-MM-DD)`);
+      if (b.until !== undefined && b.until <= today) problems.push(`${fp}: until ${b.until} is not later than ${today}`);
+      if (b.requires && result !== "accepted") problems.push(`${fp}: requires is only for accepted`);
+      if (problems.length) {
+        const e = refuse(422, "overrule-invalid", `the overrule of ${fp} has ${problems.length} problem(s): ${problems.join("; ")}`);
+        e.problems = problems;
+        throw e;
+      }
+      const overrules = { key: d.decider.key, ...(d.decider.hash ? { hash: d.decider.hash } : {}), disposition: d.disposition, round: d.round, at: d.at };
+      const person: Decider = { kind: "person", user: actor.userId };
+      const seenAt = { goal: goal.id, step: step.id, round: d.round, at: now };
+      const disposition = await this.applyDisposition(
+        d.lineage,
+        row,
+        { fingerprint: fp, disposition: result, reason: b.reason, ...(b.until ? { until: b.until } : {}), ...(b.requires ? { requires: b.requires } : {}) },
+        person,
+        "overrule",
+        seenAt,
+        undefined,
+        undefined,
+        overrules,
+      );
+      // REQ-OVR-4 step 2: an accepted stage decision set back to confirmed drops the item's finding steps.
+      if (d.disposition === "accepted" && result === "confirmed") {
+        for (const { goal: g, step: s } of await this.findingStepsOf(d.lineage, fp)) {
+          const text = `overruled by ${actor.userId}: ${b.reason}`;
+          if (s.state === "ready" || s.state === "blocked") await this.closeFinding(g, s, { state: "dropped", summary: text, by: actor.userId, reason: "overruled" }, now);
+          else if (HELD_OR_FAILED.has(s.state)) await this.noteFinding(s, text, actor.userId, now);
+        }
+      }
+      const note = await this.store.addNote({ step: step.id, user: actor.userId, text: `overrule: ${result} ${fp} "${row.title}" (was ${d.disposition} by ${d.decider.key}): ${b.reason}`, at: now });
+      await this.emit({ at: now, type: "step.noted", user: actor.userId, goal: goal.id, step: step.id, ...(actor.via ? { payload: viaOf(actor) } : {}) });
+      const service = actor.via ? { service: actor.via } : {};
+      await this.emit({
+        at: now,
+        type: "item.disposed",
+        user: actor.userId,
+        goal: goal.id,
+        step: step.id,
+        payload: { lineage: d.lineage, fp, disposition: result, from: row.state, decider: "person", via: "overrule", round: d.round, ...service },
+      });
+      const { disposition: _was, ...ref } = overrules;
+      await this.emit({ at: now, type: "item.overruled", user: actor.userId, goal: goal.id, step: step.id, payload: { lineage: d.lineage, fp, from: d.disposition, to: result, overruled: ref, ...service } });
+      if (result === "dismissed") await this.calibrationAfterDismissal(d.lineage, goal.id, now);
+      const suspended = goal.trial === true ? undefined : await this.overruleShareRule(d.decider, now);
+      const saved = (await this.store.getItem(d.lineage, fp)) as ItemRow;
+      const [item] = await this.withHistory(d.lineage, [saved]);
+      return { item: item as ItemView, overruled: d, disposition, note, ...(suspended ? { suspended } : {}) };
+    });
+  }
+
+  /** RL-31 `GET /v1/steps/:id/stage-decisions`: a stage's decisions, every round, with the item and whether a person may overrule each. */
+  async stageDecisions(id: string): Promise<StageDecisions> {
+    return this.store.tx(async () => {
+      const step = await this.stepOr404(id, true);
+      if (!isStage(step.policy)) throw refuse(409, "not-a-stage", `${step.id} is not a stage (a consuming step that is not a debrief)`);
+      const rows = (await this.store.listDispositions({ step: step.id })).filter(isStageDecision);
+      const decisions: StageDecisionView[] = [];
+      for (const r of rows) {
+        const item = await this.store.getItem(r.lineage, r.fp);
+        if (!item) continue;
+        const history = await this.store.itemHistory(r.lineage, r.fp);
+        const last = await this.decidingStageDecision(step.id, r.fp);
+        const mine = last !== undefined && last.at === r.at && last.round === r.round && r.disposition !== r.from;
+        const over = history.find((h) => h.kind === "disposition" && h.overrules !== undefined && references(h.overrules, r));
+        decisions.push({
+          ...r,
+          title: item.title,
+          severity: item.severity,
+          state: item.state,
+          overrulable: mine && (await this.standing(r, item)),
+          ...(over?.kind === "disposition" && over.decider.kind === "person" ? { overruledBy: { user: over.decider.user, at: over.at, disposition: over.disposition } } : {}),
+        });
+      }
+      return { step: step.id, decisions };
+    });
+  }
+
+  // ---------- decider suspension (RL-31) ----------
+
+  /**
+   * RL-31 REQ-SUSP-6 (inside the overrule's transaction): when the overruled decider ref has a hash,
+   * no suspension covers it and its overrule share reaches the configured rule, record a rule
+   * suspension and emit `decider.suspended`. Returns the suspension made, if any.
+   */
+  private async overruleShareRule(decider: { key: string; hash?: string | undefined }, now: number): Promise<DeciderSuspension | undefined> {
+    const rule = this.config.deciderSuspend;
+    if (!rule || !decider.hash) return undefined;
+    if (coveredBy(await this.store.listDeciderSuspensions(), decider)) return undefined;
+    const trial = new Set((await this.store.listGoals()).filter((g) => g.trial === true).map((g) => g.id));
+    const rows = (await this.store.listDispositions({ since: now - rule.windowMs })).filter((r) => !trial.has(r.goal));
+    const history = new Map<string, ItemHistoryEntry[]>();
+    for (const r of rows) {
+      const k = `${r.lineage}\n${r.fp}`;
+      if (!history.has(k)) history.set(k, await this.store.itemHistory(r.lineage, r.fp));
+    }
+    const share = overruleShare(rows, (l, fp) => history.get(`${l}\n${fp}`) ?? [], decider, now - rule.windowMs);
+    if (share.decisions < rule.minDecisions || share.overruled / share.decisions < rule.share) return undefined;
+    const windowDays = Math.round(rule.windowMs / 86_400_000);
+    const suspension: DeciderSuspension = {
+      key: decider.key,
+      hash: decider.hash,
+      by: { kind: "rule", decisions: share.decisions, overruled: share.overruled, windowDays },
+      reason: `overruled ${share.overruled} of ${share.decisions} decisions in ${windowDays} days`,
+      at: now,
+    };
+    await this.store.saveDeciderSuspension(suspension);
+    await this.emit({ at: now, type: "decider.suspended", payload: { key: decider.key, hash: decider.hash, by: "rule", reason: suspension.reason, decisions: share.decisions, overruled: share.overruled, windowDays } });
+    return suspension;
+  }
+
+  /** RL-31 `POST /v1/deciders/suspend`: any member takes decision rights from an agent key (or one hash of it). */
+  async suspendDecider(actor: Actor, b: DeciderRequest): Promise<{ suspension: DeciderSuspension }> {
+    return await this.goalTx(async () => {
+      const existing = (await this.store.listDeciderSuspensions()).find((x) => x.key === b.key && x.hash === b.hash);
+      if (existing) throw refuse(409, "already-suspended", `${b.key}${b.hash ? ` ${b.hash.slice(0, 12)}` : ""} is already suspended (${existing.reason})`);
+      const now = this.now();
+      const suspension: DeciderSuspension = { key: b.key, ...(b.hash ? { hash: b.hash } : {}), by: { kind: "person", user: actor.userId }, reason: b.reason, at: now, ...viaOf(actor) };
+      await this.store.saveDeciderSuspension(suspension);
+      await this.emit({ at: now, type: "decider.suspended", user: actor.userId, payload: { key: b.key, ...(b.hash ? { hash: b.hash } : {}), by: "person", reason: b.reason, ...viaOf(actor) } });
+      return { suspension };
+    });
+  }
+
+  /** RL-31 `POST /v1/deciders/lift`: an admin, an approver, or the person who made a person suspension lifts it. */
+  async liftDecider(actor: Actor, b: DeciderRequest): Promise<{ lifted: DeciderSuspension }> {
+    return await this.goalTx(async () => {
+      const existing = (await this.store.listDeciderSuspensions()).find((x) => x.key === b.key && x.hash === b.hash);
+      if (!existing) throw refuse(404, "not-suspended", `${b.key}${b.hash ? ` ${b.hash.slice(0, 12)}` : ""} is not suspended`);
+      const elevated = actor.roles.includes("admin") || actor.roles.includes("approver");
+      const own = existing.by.kind === "person" && existing.by.user === actor.userId;
+      if (!elevated && !own) throw refuse(403, "not-lifter", existing.by.kind === "rule" ? "only an admin or an approver lifts a suspension made by the rule" : `only ${existing.by.user}, an admin or an approver lifts this suspension`);
+      const now = this.now();
+      await this.store.deleteDeciderSuspension(b.key, b.hash);
+      await this.emit({ at: now, type: "decider.lifted", user: actor.userId, payload: { key: b.key, ...(b.hash ? { hash: b.hash } : {}), reason: b.reason, ...viaOf(actor) } });
+      return { lifted: existing };
+    });
+  }
+
+  /** RL-31 `GET /v1/deciders`: the active suspensions and the overrule-share rule. */
+  async deciders(): Promise<DeciderList> {
+    const r = this.config.deciderSuspend;
+    return { suspensions: await this.store.listDeciderSuspensions(), rule: r ? { share: r.share, windowDays: Math.round(r.windowMs / 86_400_000), minDecisions: r.minDecisions } : null };
   }
 
   /** `POST /v1/steps/:id/dispositions/revert`: undo a debrief decision while it is the item's latest change. */
@@ -7732,6 +7969,9 @@ export class HubService {
       if (history.some((e) => e.kind === "disposition" && e.via === "auto-accept" && e.step === step.id)) continue;
       const last = history.filter((e) => e.kind === "disposition").at(-1);
       if (last?.kind !== "disposition" || last.disposition !== "confirmed" || last.decider.kind !== "agent") continue;
+      // RL-31 REQ-OVR-7: never an item whose latest deciding entry is a person's overrule.
+      const decided = history.filter(isDeciding).at(-1);
+      if (decided?.kind === "disposition" && decided.via === "overrule") continue;
       const reason = `accepted after the debrief SLA (${p?.sla ?? ""}): confirmed by ${last.decider.key} at ${row.severity}`;
       await this.applyDisposition(lineage, row, { fingerprint: row.fp, disposition: "accepted", reason }, SLA_DECIDER, "auto-accept", { goal: goal.id, step: step.id, round, at: now });
       await this.store.addNote({ step: step.id, user: goal.ownerId, text: `auto-accept: accepted ${row.fp} "${row.title}": ${reason}`, at: now });

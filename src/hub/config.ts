@@ -110,6 +110,20 @@ export const HubConfigFile = z.object({
     .optional()
     .transform((v) => (v === null ? { rate: 0.05, min_per_week: 1 } : v))
     .refine((v) => v === undefined || v.rate > 0 || v.min_per_week > 0, { message: "spot_checks needs rate > 0 or min_per_week > 0" }),
+  /** RL-31: the overrule-share rule that suspends a deciding agent hash (defaults when absent or null; false: off). */
+  decider_suspend: z
+    .union([
+      z.literal(false),
+      z
+        .object({
+          share: z.number().gt(0).max(1).default(0.2),
+          window: duration.default(14 * 86_400_000).refine((ms) => ms >= 86_400_000 && ms <= 90 * 86_400_000, "decider_suspend.window is 1d to 90d"),
+          min_decisions: z.number().int().min(1).max(1000).default(10),
+        })
+        .strict(),
+    ])
+    .nullable()
+    .optional(),
 });
 
 export interface HubConfig {
@@ -130,6 +144,8 @@ export interface HubConfig {
   calibration: { threshold: number };
   /** RL-18: the share of eligible agent decisions sampled and the samples per agent hash per 7 days, at least; absent = off. */
   spotChecks?: { rate: number; minPerWeek: number } | undefined;
+  /** RL-31: the overrule-share rule that suspends a deciding agent hash; absent = off. */
+  deciderSuspend?: { share: number; windowMs: number; minDecisions: number } | undefined;
 }
 
 export function isLoopback(host: string): boolean {
@@ -200,7 +216,13 @@ export function buildHubConfig(raw: unknown, opts: { baseDir: string; env: Recor
     artifacts: { maxBytes: file.artifacts.max_bytes, perRound: file.artifacts.per_round, retentionDays: file.artifacts.retention_days },
     calibration: { threshold: file.calibration.threshold },
     ...(file.spot_checks ? { spotChecks: { rate: file.spot_checks.rate, minPerWeek: file.spot_checks.min_per_week } } : {}),
+    ...(file.decider_suspend === false ? {} : { deciderSuspend: deciderSuspendOf(file.decider_suspend ?? undefined) }),
   };
+}
+
+/** RL-31: the rule's values (defaults for an absent or null key). */
+function deciderSuspendOf(v: { share: number; window: number; min_decisions: number } | undefined): { share: number; windowMs: number; minDecisions: number } {
+  return { share: v?.share ?? 0.2, windowMs: v?.window ?? 14 * 86_400_000, minDecisions: v?.min_decisions ?? 10 };
 }
 
 export function loadHubConfig(path: string | undefined, env: Record<string, string | undefined>, cwd: string): HubConfig {

@@ -35,6 +35,8 @@ import {
   ON_BEHALF_OF_HEADER,
   ReadRequest,
   RevertRequest,
+  OverruleRequest,
+  DeciderRequest,
   LoginDirect,
   MachineLabels,
   MachineName,
@@ -633,6 +635,13 @@ export function buildRoutes(svc: HubService): Route[] {
     r("POST", "/v1/steps/:id/spot-checks", "member", async (c, a) => c.json(await svc.spotCheckVerdict(a, param(c, "id"), await body(c, SpotCheckRequest)), 201)),
     r("POST", "/v1/steps/:id/dispositions/revert", "member", async (c, a) => c.json(await svc.revertDisposition(a, param(c, "id"), await body(c, RevertRequest)))),
     // RL-29: a whole review decided from a client (the assignee, or a service acting for them).
+    // RL-31: a person (or a service acting for one) overrules a stage decision; the stage's decisions.
+    forPerson(r("POST", "/v1/steps/:id/dispositions/overrule", "member", async (c, a) => c.json(await svc.overruleDisposition(a, param(c, "id"), await body(c, OverruleRequest))), "goals:decide"), { required: true, roles: ["admin"] }),
+    r("GET", "/v1/steps/:id/stage-decisions", "member", async (c) => c.json(await svc.stageDecisions(param(c, "id"))), "goals:read"),
+    // RL-31: decider suspension.
+    forPerson(r("POST", "/v1/deciders/suspend", "member", async (c, a) => c.json(await svc.suspendDecider(a, await body(c, DeciderRequest)), 201), "goals:decide"), { required: true }),
+    forPerson(r("POST", "/v1/deciders/lift", "member", async (c, a) => c.json(await svc.liftDecider(a, await body(c, DeciderRequest))), "goals:decide"), { required: true, roles: ["approver", "admin"] }),
+    r("GET", "/v1/deciders", "member", async (c) => c.json(await svc.deciders()), "goals:read"),
     forPerson(r("POST", "/v1/steps/:id/decisions", "member", async (c, a) => c.json(await svc.decideReview(a, param(c, "id"), await body(c, ReviewDecisionsRequest))), "goals:decide"), { required: true }),
 
     // ---------- questions, messages ----------
