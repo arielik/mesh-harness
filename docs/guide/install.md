@@ -164,6 +164,18 @@ spot_checks:
   min_per_week: 1        # samples per agent hash per 7 days, at least (0 to 100); rate and min_per_week can't both be 0
 ```
 
+`decider_suspend` is the overrule-share rule (0.1.48, see [concepts](concepts.md#overrule-caps-suspension-and-skipped-stages)):
+when people overrule a share of an agent hash's stage decisions, the hub suspends that hash. The
+defaults apply when the key is absent or empty; `decider_suspend: false` turns the rule off (a
+person's suspension works either way):
+
+```yaml
+decider_suspend:
+  share: 0.2             # suspend at this share of overruled decisions (more than 0, at most 1)
+  window: 14d            # the decisions counted: those of the last 1d to 90d
+  min_decisions: 10      # and only from this many decisions in the window (1 to 1000)
+```
+
 ## Hooks
 
 | Hook | Kind | Why |

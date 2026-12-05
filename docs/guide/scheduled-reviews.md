@@ -365,6 +365,33 @@ The fields, in short ([concepts](concepts.md#review-records) has the rules):
 | `when` | `{open: true}`: run only when an item of this run is in a consumed state; `{min_severity: S2}` also needs one at or above that severity. Otherwise the step is `skipped`. |
 | `inputs` | what `mesh_context` serves: `previous` (the last complete record), `dispositions` (the items it may act on now), `artifacts` (reports of its dependencies) or a step id (that step's reports) |
 | `assignee` | debrief only: `@owner` (the default: the goal's owner) or a user id |
+| `may_decide` | a consuming stage that is not a debrief (0.1.48): the severities it may decide (`[S3, S4]`); a record that decides another severity is refused with 422 |
+| `max_defer_days` | a consuming stage that is not a debrief, with `deferred` in `may_set` (0.1.48): the longest deferral, 1 to 365 days from today; a later `until` is refused with 422 |
+| `skip_on_fail` | a headless consuming stage (0.1.48): `true` makes a stage that fails or parks `skipped`, so the steps after it (the person's review) go on |
+| `start_within` | with `skip_on_fail` (0.1.48): `5m` to `7d`; a stage still waiting `ready` (or `paused`) that long is `skipped` |
+
+A stage in front of the person's review, with every 0.1.48 key (the hub must list `stage-caps` and
+`stage-skip-on-fail` in `/healthz`; an older hub drops the keys without an error):
+
+```yaml
+  - id: deputy
+    kind: review
+    repo: "{repo}"
+    deps: [validate]
+    mode: headless
+    agent: "{deputy}"
+    output: review-record
+    consumes: [confirmed]
+    may_set: [accepted, deferred, dismissed]
+    may_decide: [S3, S4]      # never S1 or S2: those wait for the person
+    max_defer_days: 14        # defer at most 14 days
+    skip_on_fail: true        # a crash or a park skips it; the review gets every item
+    start_within: 4h          # not started (or paused) for 4 hours: skipped
+    title: Deputy
+    brief: Decide what you may; leave the rest to the review.
+```
+
+A person overrules what the stage decided (see [concepts](concepts.md#overrule-caps-suspension-and-skipped-stages)).
 
 A pulse preset needs exactly one first step (no `deps`, not a gate). A step id is lower-case letters,
 digits and dashes. A preset may also say what kind of routine it is with a top-level `kind:` (0.1.38;
