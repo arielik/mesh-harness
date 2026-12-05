@@ -3,6 +3,8 @@
 // `GET /v1/agents/:key/stats`. The hub reads; these functions only count.
 
 import type {
+  DeciderSuspension,
+  OverruleRef,
   AgentHashStats,
   AgentStats,
   Decider,
@@ -14,6 +16,7 @@ import type {
   StoredReview,
   Step,
 } from "../protocol/index.ts";
+import { isDeciding } from "./review.ts";
 
 /** An agent key and hash (`""` for no hash). */
 export interface AgentRef {
@@ -42,7 +45,8 @@ export interface Entry extends DispositionRow {
 /**
  * Disposition rows (`listDispositions({})`, history order) flagged as reverted: the next history
  * entry of the item is a `revert`, or (a dismissal only) the same person replaced it in the same debrief
- * step and round (a change of mind).
+ * step and round (a change of mind). RL-31: or the item's next deciding entry is an overrule that
+ * references it (a filer's link entry between them does not count).
  */
 export function flagEntries(rows: readonly DispositionRow[], historyOf: (lineage: string, fp: string) => readonly ItemHistoryEntry[]): Entry[] {
   const out: Entry[] = rows.map((r, ord) => ({ ...r, ord, reverted: false }));
@@ -63,6 +67,8 @@ export function flagEntries(rows: readonly DispositionRow[], historyOf: (lineage
       const e = list[k] as Entry;
       const next = history[i + 1];
       if (next?.kind === "revert") e.reverted = true;
+      const deciding = history.slice(i + 1).find(isDeciding);
+      if (deciding?.kind === "disposition" && deciding.overrules && references(deciding.overrules, h)) e.reverted = true;
       k++;
     }
     for (let j = 0; j + 1 < list.length; j++) {
@@ -365,4 +371,35 @@ export function agentStats(o: {
   }
   hashes.sort((x, y) => y.lastAt - x.lastAt || (x.hash < y.hash ? -1 : x.hash > y.hash ? 1 : 0));
   return { key, days: o.days, since, threshold: o.threshold, hashes };
+}
+
+/** RL-31: does an overrule's reference name this stage decision (its agent decider, disposition, round and time)? */
+export function references(o: OverruleRef, h: Pick<DispositionRow, "decider" | "disposition" | "round" | "at">): boolean {
+  return h.decider.kind === "agent" && o.key === h.decider.key && o.hash === h.decider.hash && o.disposition === h.disposition && o.round === h.round && o.at === h.at;
+}
+
+/**
+ * RL-31 (REQ-SUSP-6): of the stage decisions of `ref` that are deciding entries with `at >= since`
+ * (`rows`: the caller keeps non-trial goals only), how many an overrule references.
+ */
+export function overruleShare(
+  rows: readonly DispositionRow[],
+  historyOf: (lineage: string, fp: string) => readonly ItemHistoryEntry[],
+  ref: { key: string; hash?: string | undefined },
+  since: number,
+): { decisions: number; overruled: number } {
+  let decisions = 0;
+  let overruled = 0;
+  for (const r of rows) {
+    if (r.via !== "stage" || r.decider.kind !== "agent" || r.decider.key !== ref.key || r.decider.hash !== ref.hash) continue;
+    if (r.at < since || r.disposition === r.from) continue;
+    decisions++;
+    if (historyOf(r.lineage, r.fp).some((h) => h.kind === "disposition" && h.overrules !== undefined && references(h.overrules, r))) overruled++;
+  }
+  return { decisions, overruled };
+}
+
+/** RL-31: the suspension that covers a decider: one with its hash, or one without a hash for its key. */
+export function coveredBy(suspensions: readonly DeciderSuspension[], ref: { key: string; hash?: string | undefined }): DeciderSuspension | undefined {
+  return suspensions.find((s) => s.key === ref.key && (s.hash === undefined || s.hash === ref.hash));
 }

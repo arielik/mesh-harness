@@ -447,6 +447,12 @@ export const AutoAccept = z
   .max(2)
   .refine((a) => new Set(a).size === a.length, "auto_accept lists each severity once");
 
+/** RL-31: `start_within`, 5m to 7d. */
+export const StartWithin = DurationSpec.refine((v) => {
+  const ms = durationMs(v);
+  return ms === undefined || (ms >= 5 * 60_000 && ms <= 7 * 24 * HOUR_MS);
+}, "start_within is 5m to 7d");
+
 const localId = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "step ids are lower-case letters, digits and dashes (max 40)");
@@ -526,6 +532,19 @@ export const StepPolicy = z.object({
   sla: SlaSpec.optional(),
   /** RL-15: after the SLA, the hub accepts agent-confirmed items of these severities (S3, S4 only). */
   auto_accept: AutoAccept.optional(),
+  /** RL-31: the severities a consuming stage may decide (its record is refused for any other). */
+  may_decide: z
+    .array(Severity)
+    .min(1)
+    .max(4)
+    .refine((a) => new Set(a).size === a.length, "may_decide lists each severity once")
+    .optional(),
+  /** RL-31: the longest deferral (days from today) a consuming stage may record. */
+  max_defer_days: z.number().int().min(1).max(365).optional(),
+  /** RL-31: a headless stage that fails, parks or does not start becomes skipped (its dependants go on). */
+  skip_on_fail: z.literal(true).optional(),
+  /** RL-31: with skip_on_fail, how long the stage may wait ready or stay paused (5m to 7d). */
+  start_within: StartWithin.optional(),
 });
 export type StepPolicy = z.infer<typeof StepPolicy>;
 export const POLICY_KEYS = Object.keys(StepPolicy.shape) as (keyof StepPolicy)[];

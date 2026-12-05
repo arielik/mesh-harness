@@ -1261,6 +1261,7 @@ export class HubStore {
           ...(e.link !== undefined ? { link: e.link } : {}),
           ...(e.until !== undefined ? { until: e.until } : {}),
           ...(e.requires !== undefined ? { requires: e.requires } : {}),
+          ...(e.overrules !== undefined ? { overrules: e.overrules } : {}),
           at: e.at,
         }),
       );

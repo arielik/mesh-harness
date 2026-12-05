@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { Message, PlanAc, PlanStep, Round, Session, Step, StepContext, StepPolicy } from "../protocol/index.ts";
+import { PlanStep, StepPolicy, type Message, type PlanAc, type Round, type Session, type Step, type StepContext } from "../protocol/index.ts";
 import { materialize, reopen } from "./dag.ts";
 import * as policyModule from "./policy.ts";
-import { agentContext, blindConflict, blindSeparated, judgeDone, policyOf, reopenText, staleRounds, validatePolicies } from "./policy.ts";
+import { agentContext, blindConflict, blindSeparated, judgeDone, policyOf, reopenText, stageCapProblem, staleRounds, validatePolicies } from "./policy.ts";
 import { BUILTIN_PRESETS, instantiate, parsePreset, presetText, presetWarnings } from "./presets.ts";
 import { MESSAGE_STAGES, messageStage, partition, SESSION_STAGES, sessionStage, stageSummary, STEP_STAGES, stepStage } from "./stages.ts";
 import { validatePlan } from "./dag.ts";
@@ -423,5 +423,64 @@ describe("RL-6 calibration input", () => {
     expect(validatePolicies([ps("calibrate", { kind: "review", inputs: ["calibration"], output: "review-record" })], undefined)).toStrictEqual([]);
     // Control: an unknown input name is still reported.
     expect(validatePolicies([ps("calibrate", { kind: "review", inputs: ["nosuch"], output: "review-record" })], undefined)).toStrictEqual(['step "calibrate": inputs names "nosuch", which is not a step of this plan']);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// RL-31 AC-06 and AC-13 (unit): the stage caps `may_decide` and `max_defer_days`, and the keys
+// `skip_on_fail` and `start_within`, in `validatePolicies`, the schema and `policyOf`
+// (docs/specs/RL-31.md, REQ-CAP-1, REQ-SKIP-1).
+
+describe("RL-31 stage policy keys", () => {
+  const ps = (id: string, over: Record<string, unknown> = {}): PlanStep =>
+    ({ id, repo: "r", kind: "review", title: id, brief: "b", deps: [], ...over }) as unknown as PlanStep;
+  const audit = () => ps("a", { output: "review-record", mode: "headless" });
+  const stage = (over: Record<string, unknown> = {}) => ps("s", { deps: ["a"], output: "review-record", consumes: ["confirmed"], may_set: ["accepted", "deferred", "dismissed"], ...over });
+  const debrief = (over: Record<string, unknown> = {}) => ps("s", { deps: ["a"], output: "review-record", mode: "debrief", may_set: ["accepted"], ...over });
+
+  it("test_AC06_may_decide_and_max_defer_days", () => {
+    const MD = 'step "s": may_decide needs a consuming stage that is not a debrief';
+    const MX = 'step "s": max_defer_days needs a consuming stage that is not a debrief';
+    expect(validatePolicies([audit(), debrief({ may_decide: ["S3"] })], undefined)).toStrictEqual([MD]);
+    expect(validatePolicies([audit(), ps("s", { deps: ["a"], output: "review-record", may_decide: ["S3"] })], undefined)).toStrictEqual([MD]);
+    expect(validatePolicies([audit(), ps("s", { deps: ["a"], may_decide: ["S3"] })], undefined)).toStrictEqual([MD]);
+    expect(validatePolicies([audit(), debrief({ max_defer_days: 14 })], undefined)).toStrictEqual([MX]);
+    expect(validatePolicies([audit(), stage({ may_set: ["accepted"], max_defer_days: 14 })], undefined)).toStrictEqual(['step "s": max_defer_days needs deferred in may_set']);
+    expect(StepPolicy.safeParse({ may_decide: ["S3", "S3"] }).success).toBe(false);
+    expect(StepPolicy.safeParse({ max_defer_days: 0 }).success).toBe(false);
+    expect(StepPolicy.safeParse({ max_defer_days: 366 }).success).toBe(false);
+    // Control: a stage with both keys passes, and policyOf keeps them.
+    const ok = stage({ may_decide: ["S3", "S4"], max_defer_days: 14 });
+    expect(validatePolicies([audit(), ok], undefined)).toStrictEqual([]);
+    expect(policyOf(PlanStep.parse(ok))).toMatchObject({ may_decide: ["S3", "S4"], max_defer_days: 14 });
+  });
+
+  it("test_AC13_skip_on_fail_and_start_within", () => {
+    const SK = 'step "s": skip_on_fail needs a headless consuming stage';
+    expect(validatePolicies([audit(), stage({ skip_on_fail: true })], undefined)).toStrictEqual([SK]);
+    expect(validatePolicies([audit(), stage({ skip_on_fail: true, mode: "interactive" })], undefined)).toStrictEqual([SK]);
+    expect(validatePolicies([audit(), ps("s", { deps: ["a"], output: "review-record", mode: "headless", skip_on_fail: true })], undefined)).toStrictEqual([SK]);
+    expect(validatePolicies([audit(), debrief({ skip_on_fail: true })], undefined)).toStrictEqual([SK]);
+    expect(validatePolicies([audit(), stage({ mode: "headless", start_within: "2h" })], undefined)).toStrictEqual(['step "s": start_within needs skip_on_fail']);
+    expect(StepPolicy.safeParse({ skip_on_fail: true, start_within: "1m" }).success).toBe(false);
+    expect(StepPolicy.safeParse({ skip_on_fail: true, start_within: "8d" }).success).toBe(false);
+    expect(StepPolicy.safeParse({ skip_on_fail: false }).success).toBe(false);
+    // Control: a headless stage with both passes, and policyOf keeps them.
+    const ok = stage({ mode: "headless", skip_on_fail: true, start_within: "2h" });
+    expect(validatePolicies([audit(), ok], undefined)).toStrictEqual([]);
+    expect(StepPolicy.safeParse({ skip_on_fail: true, start_within: "5m" }).success).toBe(true);
+    expect(StepPolicy.safeParse({ skip_on_fail: true, start_within: "7d" }).success).toBe(true);
+    expect(policyOf(PlanStep.parse(ok))).toMatchObject({ skip_on_fail: true, start_within: "2h" });
+  });
+
+  it("test_AC07_stage_cap_problem", () => {
+    const row = (severity: string) => ({ severity }) as never;
+    const d = (disposition: string, until?: string) => ({ fingerprint: "aaaaaaaaaaaaaaaa", disposition, reason: "r", ...(until ? { until } : {}) }) as never;
+    const p = { may_decide: ["S3", "S4"], max_defer_days: 14 } as StepPolicy;
+    expect(stageCapProblem(p, row("S2"), d("accepted"), "2026-12-05", "G1.deputy")).toBe("G1.deputy may not decide S2 items (may_decide: S3, S4)");
+    expect(stageCapProblem(p, row("S3"), d("deferred", "2026-12-20"), "2026-12-05", "G1.deputy")).toBe("until 2026-12-20 is outside 1 to 14 days from 2026-12-05");
+    expect(stageCapProblem(p, row("S3"), d("deferred", "2026-12-05"), "2026-12-05", "G1.deputy")).toBe("until 2026-12-05 is outside 1 to 14 days from 2026-12-05");
+    expect(stageCapProblem(p, row("S3"), d("deferred", "2026-12-19"), "2026-12-05", "G1.deputy")).toBeUndefined();
+    expect(stageCapProblem({} as StepPolicy, row("S1"), d("deferred", "2030-01-01"), "2026-12-05", "G1.deputy")).toBeUndefined();
   });
 });

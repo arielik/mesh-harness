@@ -2,7 +2,7 @@
 // stall parking, blind steps. Pure: the hub applies the decisions. A step without a policy behaves
 // as before (outcome done/fail + explicit reopen).
 
-import type { PlanAc, PlanStep, Round, Step, StepContext, StepPolicy } from "../protocol/index.ts";
+import type { ItemRow, PlanAc, PlanStep, RecordDisposition, Round, Step, StepContext, StepPolicy } from "../protocol/index.ts";
 import { runOf } from "./review.ts";
 
 export const local = (s: Step) => s.id.slice(s.goal.length + 1);
@@ -10,7 +10,7 @@ const full = (goal: string, id: string) => (id.includes(".") ? id : `${goal}.${i
 
 /** The policy fields of a plan step, without the undefined ones. */
 export function policyOf(p: PlanStep): StepPolicy | undefined {
-  const keys = ["role", "acs", "blind", "reads", "forbid", "contract", "max_rounds", "park_on", "route", "target", "must_cover", "worktree", "reworks", "gate", "mode", "agent", "profile", "budget", "inputs", "output", "when", "consumes", "may_set", "assignee", "sink", "sla", "auto_accept"] as const;
+  const keys = ["role", "acs", "blind", "reads", "forbid", "contract", "max_rounds", "park_on", "route", "target", "must_cover", "worktree", "reworks", "gate", "mode", "agent", "profile", "budget", "inputs", "output", "when", "consumes", "may_set", "assignee", "sink", "sla", "auto_accept", "may_decide", "max_defer_days", "skip_on_fail", "start_within"] as const;
   const out: Record<string, unknown> = {};
   for (const k of keys) if (p[k] !== undefined) out[k] = p[k];
   // RL-9: the sink's topic is stored as a topic name (trimmed, lowercased).
@@ -94,6 +94,15 @@ export function validatePolicies(planSteps: readonly PlanStep[], acs: readonly P
         if (!s.consumes?.includes("confirmed")) errors.push(`step "${s.id}": auto_accept needs confirmed in consumes`);
       }
     }
+    // RL-31: caps and skip_on_fail are for a consuming stage that is not a debrief.
+    const stage = s.consumes !== undefined && s.mode !== "debrief";
+    if (s.may_decide !== undefined && !stage) errors.push(`step "${s.id}": may_decide needs a consuming stage that is not a debrief`);
+    if (s.max_defer_days !== undefined) {
+      if (!stage) errors.push(`step "${s.id}": max_defer_days needs a consuming stage that is not a debrief`);
+      else if (!s.may_set?.includes("deferred")) errors.push(`step "${s.id}": max_defer_days needs deferred in may_set`);
+    }
+    if (s.skip_on_fail !== undefined && !(stage && s.mode === "headless")) errors.push(`step "${s.id}": skip_on_fail needs a headless consuming stage`);
+    if (s.start_within !== undefined && s.skip_on_fail === undefined) errors.push(`step "${s.id}": start_within needs skip_on_fail`);
     // RL-2: review records and conditional stages.
     if (s.kind === "gate" && (s.output !== undefined || s.consumes !== undefined || s.may_set !== undefined || s.when !== undefined)) {
       errors.push(`step "${s.id}": a gate step can't have output, consumes, may_set or when`);
@@ -107,6 +116,20 @@ export function validatePolicies(planSteps: readonly PlanStep[], acs: readonly P
     if (s.consumes && !spotCheck && !runOf(s, steps, (x) => x)) errors.push(`step "${s.id}": consumes needs an earlier step with output: review-record that raises items (through deps)`);
   }
   return errors;
+}
+
+/**
+ * RL-31: the cap a consuming stage's disposition breaks (`may_decide`, `max_defer_days`), as the text
+ * after `disposition of <fp>: `, or undefined. `today` is the hub's UTC date.
+ */
+export function stageCapProblem(policy: StepPolicy, row: Pick<ItemRow, "severity">, d: Pick<RecordDisposition, "disposition" | "until">, today: string, stepId: string): string | undefined {
+  if (policy.may_decide && !policy.may_decide.includes(row.severity)) return `${stepId} may not decide ${row.severity} items (may_decide: ${policy.may_decide.join(", ")})`;
+  const n = policy.max_defer_days;
+  if (n !== undefined && d.disposition === "deferred" && d.until !== undefined) {
+    const last = new Date(Date.parse(`${today}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+    if (d.until <= today || d.until > last) return `until ${d.until} is outside 1 to ${n} days from ${today}`;
+  }
+  return undefined;
 }
 
 export type DoneDecision =

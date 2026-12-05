@@ -3,7 +3,7 @@
 
 import { createHash } from "node:crypto";
 import { parse } from "yaml";
-import type { Fold, ItemState, Severity, StepInputPage, StepWhen } from "../protocol/index.ts";
+import type { Fold, ItemHistoryEntry, ItemState, Severity, StepInputPage, StepWhen } from "../protocol/index.ts";
 import { frontMatter, listField } from "./headless.ts";
 
 /** A URL (`scheme://…`): an evidence or key path that names a pipeline, a ticket or a page, not a file. */
@@ -246,4 +246,12 @@ export function whenHolds(
   if (!when.open && !when.min_severity) return true;
   const min = when.min_severity;
   return items.some((i) => consumedNow(i, consumes) && (!min || SEVERITY_RANK[i.severity] <= SEVERITY_RANK[min]));
+}
+
+/**
+ * RL-31: a deciding entry: a `disposition` or `revert` whose `to` differs from its `from`. A filer's
+ * `accepted` with a `link` on an `accepted` item files the decision; it does not make one.
+ */
+export function isDeciding(e: ItemHistoryEntry): boolean {
+  return (e.kind === "disposition" || e.kind === "revert") && e.to !== e.from;
 }

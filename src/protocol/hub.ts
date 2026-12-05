@@ -464,6 +464,78 @@ export interface RevertResult {
   note: Note;
 }
 
+/**
+ * RL-31: body of `POST /v1/steps/:id/dispositions/overrule` (a person changes a stage decision).
+ * `disposition` absent: revert to the state before the stage decision.
+ */
+export const OverruleRequest = z
+  .object({
+    fingerprint: Fingerprint,
+    disposition: Disposition.optional(),
+    reason: z.string().min(1).max(2000),
+    until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "until is a date YYYY-MM-DD").optional(),
+    requires: Requires.optional(),
+  })
+  .strict();
+export type OverruleRequest = z.infer<typeof OverruleRequest>;
+
+/** RL-31: a hub record that an agent decider (key, and hash when set) may not decide. */
+export const DeciderSuspension = z.object({
+  key: z.string(),
+  hash: z.string().optional(),
+  by: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("person"), user: z.string() }),
+    z.object({ kind: z.literal("rule"), decisions: z.number().int(), overruled: z.number().int(), windowDays: z.number() }),
+  ]),
+  reason: z.string(),
+  at: z.number(),
+  via: z.string().optional(),
+});
+export type DeciderSuspension = z.infer<typeof DeciderSuspension>;
+
+/** RL-31: reply of `POST /v1/steps/:id/dispositions/overrule`. */
+export interface OverruleResult {
+  item: ItemView;
+  /** The stage decision the overrule changed. */
+  overruled: DispositionRow;
+  /** The person's disposition (via `overrule`). */
+  disposition: DispositionRow;
+  note: Note;
+  /** The rule suspension this overrule made, if any. */
+  suspended?: DeciderSuspension;
+}
+
+/** RL-31: one stage decision of `GET /v1/steps/:id/stage-decisions`. */
+export type StageDecisionView = DispositionRow & {
+  title: string;
+  severity: Severity;
+  state: ItemState;
+  overrulable: boolean;
+  overruledBy?: { user: string; at: number; disposition: Disposition };
+};
+
+/** RL-31: reply of `GET /v1/steps/:id/stage-decisions`. */
+export interface StageDecisions {
+  step: string;
+  decisions: StageDecisionView[];
+}
+
+/** RL-31: body of `POST /v1/deciders/suspend` and `POST /v1/deciders/lift`. */
+export const DeciderRequest = z
+  .object({
+    key: z.string().regex(/^\S{1,200}$/, "key is 1-200 characters without whitespace"),
+    hash: z.string().regex(/^[0-9a-f]{8,128}$/, "hash is 8-128 hex characters").optional(),
+    reason: z.string().min(1).max(2000),
+  })
+  .strict();
+export type DeciderRequest = z.infer<typeof DeciderRequest>;
+
+/** RL-31: reply of `GET /v1/deciders`. */
+export interface DeciderList {
+  suspensions: DeciderSuspension[];
+  rule: { share: number; windowDays: number; minDecisions: number } | null;
+}
+
 /** RL-18: body of `POST /v1/steps/:id/spot-checks` (a person's verdict on one sampled decision). */
 export const SpotCheckRequest = z
   .object({
