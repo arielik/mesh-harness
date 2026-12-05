@@ -3841,6 +3841,11 @@ export class HubService {
         delete parked.roundStartedAt;
         await this.saveStepFrom(parked, step);
         await this.emit({ at: now, type: "step.parked", user: actor.userId, sid: input.sid, goal: step.goal, step: step.id, payload: { reason: decision.reason, round: round.n } });
+        // RL-31 REQ-SKIP-3: a skip_on_fail stage that parks is skipped (the parked round and event stay).
+        if (parked.policy?.skip_on_fail) {
+          const skipped = (await this.skipStage(actor.userId, parked, "parked", `skipped: the stage parked: ${decision.reason}`, now)) ?? parked;
+          return { step: skipped, reopened: [], nowReady: [], goalDone: false, parked: decision.reason, record: await this.recordOf(skipped, all) };
+        }
         return { step: parked, reopened: [], nowReady: [], goalDone: false, parked: decision.reason, record: await this.recordOf(parked, all) };
       }
 
@@ -3898,9 +3903,24 @@ export class HubService {
         await this.markGoalDone(doneGoal, now);
         files = [await this.goalYaml(doneGoal)];
       }
-      const record = await this.recordOf(r.step, steps);
       // RL-29: a review this write moved blocked → ready (not one reopened from done) may supersede older ones (last in the transaction).
       await this.supersedeReviews(nowReady.filter((id) => all.find((x) => x.id === id)?.state === "blocked"), now);
+      // RL-31 REQ-SKIP-2: a skip_on_fail stage that failed is skipped (the failed round and event stay).
+      if (r.step.state === "failed" && r.step.policy?.skip_on_fail) {
+        const skipped = (await this.skipStage(actor.userId, r.step, "failed", `skipped: the stage failed: ${input.summary}`, now)) ?? r.step;
+        const after = await this.store.listSteps({ goal: step.goal });
+        const g = await this.goalOr404(step.goal);
+        const ended = g.state === "done" && goal.state !== "done";
+        return {
+          step: skipped,
+          reopened: [],
+          nowReady: after.filter((s) => s.state === "ready" && all.find((x) => x.id === s.id)?.state !== "ready").map((s) => s.id),
+          goalDone: g.state === "done",
+          record: await this.recordOf(skipped, after),
+          ...(ended ? { files: [await this.goalYaml(g)] } : {}),
+        };
+      }
+      const record = await this.recordOf(r.step, steps);
       return { step: r.step, reopened: reopened.map((s) => s.id), nowReady, goalDone, record, ...(files ? { files } : {}) };
     });
   }
@@ -4080,7 +4100,9 @@ export class HubService {
         step: step.id,
         payload: { reason: `stopped: ${reason}`, operator: true, stopped: true, was: step.state, ...(step.holderUser ? { holder: step.holderUser } : {}), ...via },
       });
-      return { step: next, message, online: now - machine.lastSeen < ONLINE_MS };
+      // RL-31 REQ-SKIP-3: a stop-run of a skip_on_fail stage is final: the stage is skipped.
+      const final = next.policy?.skip_on_fail ? ((await this.skipStage(actor.userId, next, "parked", `skipped: the stage parked: stopped: ${reason}`, now)) ?? next) : next;
+      return { step: final, message, online: now - machine.lastSeen < ONLINE_MS };
     });
   }
 
@@ -7949,6 +7971,73 @@ export class HubService {
   }
 
   /**
+   * RL-31 REQ-SKIP-2 to -5 (inside `goalTx`): a skip_on_fail stage becomes `skipped` (holder fields
+   * cleared, an open offer withdrawn, `step.skipped` with `reason`), then the goal goes on as after a
+   * done step: settle, ready and skipped events, sinks, the goal's completion and review supersede.
+   * The save is conditional on `cur`; returns undefined when another write changed the step first.
+   */
+  private async skipStage(by: string | undefined, cur: Step, reason: "failed" | "parked" | "not_started" | "stalled", summary: string, now: number): Promise<Step | undefined> {
+    const goal = await this.goalOr404(cur.goal);
+    const before = await this.store.listSteps({ goal: goal.id });
+    const skipped: Step = { ...cur, state: "skipped", summary, updatedAt: now };
+    for (const k of HOLDER_FIELDS) if (k !== "summary") delete skipped[k];
+    const withdrawn = cur.offer?.state === "offered" ? cur.offer : undefined;
+    if (withdrawn) skipped.offer = { ...withdrawn, state: "withdrawn", decidedAt: now };
+    if (!(await this.store.saveStepIf(skipped, cur))) return undefined;
+    if (withdrawn) await this.emit({ at: now, type: "step.offer_withdrawn", user: by, goal: goal.id, step: cur.id, payload: { machine: withdrawn.to.machine, reason: "step skipped" } });
+    await this.emit({ at: now, type: "step.skipped", user: by, goal: goal.id, step: cur.id, payload: { reason } });
+    let all = before.map((s) => (s.id === cur.id ? skipped : s));
+    const settled = await this.settleSteps(all, now);
+    all = all.map((s) => settled.changed.find((x) => x.id === s.id) ?? s);
+    const others = endOffersLeavingReady(before, settled.changed, now);
+    await this.store.saveSteps(others.steps);
+    await this.emitOffersEnded(by !== undefined ? { userId: by } : undefined, others.ended);
+    const nowReady = settled.changed.filter((s) => s.state === "ready").map((s) => s.id);
+    for (const id of nowReady) await this.emitReady(goal.id, id);
+    await this.emitSkipped(goal.id, settled.skipped, now);
+    await this.sinkAfter(goal, all, [cur.id, ...settled.skipped], now);
+    if (HubService.goalComplete(goal, all) && goal.state !== "done") {
+      const doneGoal: Goal = { ...goal, state: "done", updatedAt: now };
+      await this.store.saveGoal(doneGoal);
+      await this.markGoalDone(doneGoal, now);
+    }
+    await this.supersedeReviews(nowReady.filter((id) => before.find((x) => x.id === id)?.state === "blocked"), now);
+    return skipped;
+  }
+
+  /** RL-31 REQ-SKIP-4 tick: a skip_on_fail stage with start_within that waited ready, or stayed paused, that long is skipped. */
+  private async stageSkipTick(now: number): Promise<void> {
+    const ids: string[] = [];
+    for (const state of ["ready", "paused"] as const) {
+      for (const st of await this.store.listSteps({ state })) if (st.policy?.skip_on_fail && st.policy.start_within) ids.push(st.id);
+    }
+    for (const id of ids) {
+      try {
+        await this.goalTx(async () => {
+          const step = await this.store.getStep(id);
+          const w = step?.policy?.skip_on_fail && step.policy.start_within ? parseDurationSpec(step.policy.start_within) : undefined;
+          if (!step || w === undefined) return;
+          const goal = await this.store.getGoal(step.goal);
+          if (!goal || goal.state === "done" || goal.state === "dropped") return;
+          const within = step.policy?.start_within as string;
+          if (step.state === "ready") {
+            const steps = await this.store.listSteps({ goal: goal.id });
+            const t = stageTimes(step, new Map(steps.map((x) => [x.id, x] as const)), await this.store.listPlans(goal.id), now);
+            const from = t.cycleReadyAt ?? t.readyAt;
+            if (from === undefined || now < from + w) return;
+            await this.skipStage(undefined, step, "not_started", `skipped: not started within ${within}`, now);
+          } else if (step.state === "paused") {
+            if (step.pausedAt === undefined || now < step.pausedAt + w) return;
+            await this.skipStage(undefined, step, "stalled", `skipped: paused for ${within}`, now);
+          }
+        });
+      } catch (e) {
+        process.stderr.write(`hub tick failed: ${errorText(e)}\n`);
+      }
+    }
+  }
+
+  /**
    * RL-15 auto-accept (inside `goalTx`): accept each debrief item that is `confirmed`, at a severity of
    * `auto_accept`, whose latest disposition is an agent's `confirmed`, and that this step never
    * auto-accepted before. Returns how many were accepted.
@@ -8453,6 +8542,8 @@ export class HubService {
     });
     // RL-15: debrief SLAs.
     await this.debriefSlaTick(now);
+    // RL-31: skip_on_fail stages that did not start or stayed paused too long.
+    await this.stageSkipTick(now);
     // RL-3: end or retry pending pulse slots first, then fire due pulses. RL-15: queued slots in between.
     await this.advancePending(now);
     await this.releaseQueued(now);

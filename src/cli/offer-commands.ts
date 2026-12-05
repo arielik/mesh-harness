@@ -260,7 +260,7 @@ export function stopCommand(c: CliEnv): Command {
   return {
     name: "stop",
     help: STOP_USAGE,
-    summary: "stop the headless run that holds a step (the step is parked): mesh stop <step> <reason…>",
+    summary: "stop the headless run that holds a step (the step is parked): mesh stop <step> <reason…> (on a skip_on_fail stage the step is skipped, not parked, and cannot be resumed)",
     async run(args) {
       const [step, ...words] = args;
       if (!step || words.length === 0 || step.startsWith("-")) {
