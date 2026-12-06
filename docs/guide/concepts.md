@@ -251,8 +251,9 @@ a branch the profile names, refuses deleting one, and refuses a push that is not
 what the remote has; tags are always refused. The repo's own hooks keep running (the run's hooks
 folder forwards to them), and the repo's own `pre-push` can still refuse. A run under a profile
 without `push` is not guarded, as before 0.1.49. A profile that names a branch may not extend
-`propose-via-branch` or allow `Edit`, `Write` or `NotebookEdit`, so the run cannot change the
-script that pushes (use `extends: read-only+checks`). The hub offers a step under it only in a goal
+`propose-via-branch` or allow `Edit`, `Write` or `NotebookEdit`, so the run has no editing tool (use
+`extends: read-only+checks` and allow only the script that pushes: a shell rule such as `Bash(cp *)`
+could still write files). `push: []` also refuses pushes to a test's temporary bare repo. The hub offers a step under it only in a goal
 of the profile's creator, to the creator's machine whose daemon reports the guard
 (`run-push-goal-owner`, `run-push-not-owner`, `run-push-unsupported`), because the run pushes with
 that machine's credentials, and only the creator may change it or make a profile push

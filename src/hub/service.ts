@@ -1240,7 +1240,7 @@ export class HubService {
       }
       // RL-32: a pushing profile runs with its creator's credentials, so only the creator writes it.
       if (existing && existing.createdBy !== actor.userId && (existing.push?.branches.length || parsed.file.push?.length)) {
-        throw refuse(403, "push-profile-owner", `profile ${body.name} ${existing.push ? "pushes" : "would push"} with @${existing.createdBy}'s credentials; only @${existing.createdBy} may change it`);
+        throw refuse(403, "push-profile-owner", `profile ${body.name} ${existing.push?.branches.length ? "pushes" : "would push"} with @${existing.createdBy}'s credentials; only @${existing.createdBy} may change it`);
       }
       const { base, settings } = compileProfile(parsed.file);
       const createdBy = existing?.createdBy ?? actor.userId;
