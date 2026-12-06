@@ -37,7 +37,8 @@ export const RunFile = z.object({
   endedAt: z.number().optional(),
   exitCode: z.number().int().optional(),
   exit: RunExit.optional(),
-  profile: z.object({ name: z.string(), sha256: z.string(), base: ProfileBase }),
+  /** `push` (RL-32): the branches the run's processes may push; absent = none. */
+  profile: z.object({ name: z.string(), sha256: z.string(), base: ProfileBase, push: z.array(z.string()).optional() }),
   budget: z.object({ turns: z.number().int(), minutes: z.number().int(), usd: z.number().optional() }),
   agent: z.object({ name: z.string(), key: z.string(), hash: z.string() }).optional(),
 });

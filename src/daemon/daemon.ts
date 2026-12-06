@@ -412,7 +412,7 @@ export class Daemon {
         share: () => this.config.shareSessions,
         accept: () => this.config.accept,
         headless: () => this.runs?.canRun() ?? false,
-        consent: () => ({ remoteStop: this.config.remoteStop === true, teamOffers: this.config.teamOffers === true, runStop: this.runs !== undefined }),
+        consent: () => ({ remoteStop: this.config.remoteStop === true, teamOffers: this.config.teamOffers === true, runStop: this.runs !== undefined, runPush: this.runs !== undefined }),
         machineRepos: () => this.machineRepos(),
         machineAgents: () => this.machineAgents(),
         afterSync: () => this.catalogPass(),

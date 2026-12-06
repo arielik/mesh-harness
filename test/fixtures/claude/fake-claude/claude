@@ -12,6 +12,7 @@
 //   {"spawnChild": true}      starts `sleep 300` in this process group; pid in calls/<MESH_STEP>-child.pid
 //   {"ignoreTerm": true}      ignore SIGTERM from now on
 //   {"commit": true}          `git commit --allow-empty -m fake` in cwd; records `head` in the calls file
+//   {"git": ["push", …]}      runs git with these arguments in cwd; appends {args, code, stderr} to `git` in the calls file
 //   {"waitFor": "<name>"}     poll every 20 ms until $FAKE_CLAUDE_DIR/go/<name> exists
 //   {"sleepMs": n}
 //   {"exit": n}
@@ -82,6 +83,11 @@ for (const a of script) {
   if (a.commit) {
     execFileSync("git", ["-c", "user.email=fake@example.invalid", "-c", "user.name=fake", "commit", "-q", "--allow-empty", "-m", "fake"], { stdio: "ignore" });
     call.head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    save();
+  }
+  if (a.git) {
+    const r = require("node:child_process").spawnSync("git", a.git, { encoding: "utf8" });
+    (call.git ??= []).push({ args: a.git, code: r.status, stderr: r.stderr });
     save();
   }
   if (a.waitFor) while (!existsSync(join(dir, "go", a.waitFor))) sleep(20);

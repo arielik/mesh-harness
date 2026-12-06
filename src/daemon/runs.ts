@@ -8,9 +8,10 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { HeadlessRunner } from "../claude/index.ts";
+import { installPushGuard } from "./push-guard.ts";
 import { agentFileHash, builtinProfile, HEADLESS_ENV_UNSET, headlessArgv, headlessPrompt, parseAgentFile, profileRunEnv, profileSha256, redactSecrets, renderTail, stepSlug, telemetryFromStream } from "../core/index.ts";
 import {
   AgentDef,
@@ -539,7 +540,7 @@ export class HeadlessRuns {
       sessionId: randomUUID(),
       checkout,
       dir,
-      profile: { name: snap.data.name, sha256: snap.data.sha256, base: snap.data.base },
+      profile: { name: snap.data.name, sha256: snap.data.sha256, base: snap.data.base, ...(snap.data.push ? { push: snap.data.push.branches } : {}) },
       budget,
     };
     const agentDef = AgentDef.safeParse(d.agentDef);
@@ -604,6 +605,15 @@ export class HeadlessRuns {
     } catch (e) {
       return this.notStarted(next, `the run's profile.json is not valid: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`);
     }
+    // RL-32: every run's git refuses a push its profile does not name (fail closed).
+    const hooks = await runner.git(worktree, ["rev-parse", "--git-path", "hooks"]);
+    if (hooks.code !== 0) return this.notStarted(next, `could not set the push guard: ${gitError(hooks)}`);
+    let guardEnv: Record<string, string>;
+    try {
+      guardEnv = installPushGuard(run.dir, resolve(worktree, hooks.stdout.trim()), run.profile.push ?? [], run.profile.name);
+    } catch (e) {
+      return this.notStarted(next, `could not set the push guard: ${e instanceof Error ? e.message : String(e)}`);
+    }
     let agentName = meta.agent;
     if (meta.agent?.includes("/")) {
       // RL-5: a roster key runs the pinned catalog definition; nothing is read from the worktree.
@@ -661,7 +671,7 @@ export class HeadlessRuns {
       usd: run.budget.usd,
     });
     // RL-7: terminal- and session-binding variables of the daemon never reach the run.
-    const r = await runner.start({ argv, cwd: worktree, env: { ...profileEnv, MESH_STEP: run.step, MESH_RUN: run.runId }, unsetEnv: HEADLESS_ENV_UNSET, runDir: run.dir });
+    const r = await runner.start({ argv, cwd: worktree, env: { ...profileEnv, ...guardEnv, MESH_STEP: run.step, MESH_RUN: run.runId }, unsetEnv: HEADLESS_ENV_UNSET, runDir: run.dir });
     if (!r.ok) return this.notStarted(next, r.error);
     // RL-8: a run that is no longer queued (never expected with the start guard) never goes back to running.
     if (this.runs.get(run.runId)?.state !== "queued") {
