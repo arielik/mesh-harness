@@ -79,11 +79,14 @@ export interface ProfileSettings {
 /** RL-32: a branch a run may push: a plain branch name (no `refs/`, no `..`, `//`, `@{`, `.lock` or trailing `/` or `.`). */
 export const PushBranch = z
   .string()
-  .regex(/^(?!refs\/)(?!.*\.\.)(?!.*\/\/)(?!.*\.lock$)[A-Za-z0-9][A-Za-z0-9._/-]{0,99}(?<![./])$/, "a push branch is a plain branch name (1-100 of A-Z, a-z, 0-9, '.', '_', '/', '-'; not refs/...)");
+  .regex(/^(?!refs\/)(?!HEAD$)(?!.*\.\.)(?!.*\/\/)(?!.*\.lock$)[A-Za-z0-9][A-Za-z0-9._/-]{0,99}(?<![./])$/, "a push branch is a plain branch name (1-100 of A-Z, a-z, 0-9, '.', '_', '/', '-'; not refs/... or HEAD)");
 /** RL-32: the most branches a profile's `push` names. */
 export const PUSH_BRANCHES_MAX = 10;
-/** RL-32 (`run-push`): the branches a run under this profile may push, and the profile's creator, whose machines alone run it. */
-export const ProfilePush = z.object({ branches: z.array(PushBranch).min(1).max(PUSH_BRANCHES_MAX), owner: z.string() });
+/**
+ * RL-32 (`run-push`): the branches a run under this profile may push (empty: the run's processes push
+ * nothing), and the profile's creator, whose goals and machines alone run it when it names a branch.
+ */
+export const ProfilePush = z.object({ branches: z.array(PushBranch).max(PUSH_BRANCHES_MAX), owner: z.string() });
 export type ProfilePush = z.infer<typeof ProfilePush>;
 
 export const ProfileSnapshot = z.object({ name: ProfileName, base: ProfileBase, sha256: z.string(), settings: ProfileSettings, push: ProfilePush.optional() });
@@ -283,10 +286,9 @@ export const ProfileFile = z
       .optional(),
     /** Environment variables for the run's process; names and values are checked by `parseProfile`. */
     env: z.record(z.string(), z.string({ error: "an env value is a string (quote numbers and booleans)" })).optional(),
-    /** RL-32: branches a run under this profile may push from its own processes (`run-push`). */
+    /** RL-32: branches a run under this profile may push from its own processes (`run-push`); `[]` = none. */
     push: z
       .array(PushBranch)
-      .min(1, "push names at least one branch")
       .max(PUSH_BRANCHES_MAX, `push names at most ${PUSH_BRANCHES_MAX} branches`)
       .refine((xs) => new Set(xs).size === xs.length, "push names each branch once")
       .optional(),

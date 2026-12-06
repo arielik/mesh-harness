@@ -210,6 +210,11 @@ export function parseProfile(text: string): { file: ProfileFile } | { error: str
   for (const c of file.checks ?? []) {
     if (meshRuleRefused(c) || c === "*" || c.includes("git push")) return refuse(`Bash(${c})`);
   }
+  // RL-32: a run that pushes may not change the files it runs (its checks, the script that pushes).
+  if (file.push?.length) {
+    const edits = file.extends === "propose-via-branch" ? "extends propose-via-branch" : (file.allow ?? []).find((a) => /^(Edit|Write|NotebookEdit)(\(|$)/.test(a));
+    if (edits) return { error: `push: a profile that pushes may not allow Edit, Write or NotebookEdit (${edits})` };
+  }
   const env = Object.entries(file.env ?? {});
   if (env.length > PROFILE_ENV_MAX) return { error: `env: a profile sets at most ${PROFILE_ENV_MAX} variables` };
   for (const [k, v] of env) {

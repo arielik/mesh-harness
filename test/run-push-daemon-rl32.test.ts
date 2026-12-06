@@ -1,6 +1,6 @@
-// RL-32 AC-04 (docs/specs/RL-32.md): the daemon's push guard binds every git push of a headless
-// run's process tree: a run under a profile with `push: [develop]` fast-forwards develop and nothing
-// else; a run under any other profile pushes nothing; the repo's own hooks still run.
+// RL-32 AC-04 (docs/specs/RL-32.md): the daemon's push guard binds every git push of the process
+// tree of a run whose profile has `push`: with `push: [develop, release]` it fast-forwards those and
+// nothing else; with `push: []` it pushes nothing; the repo's own hooks still run and decide.
 
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,6 +20,7 @@ const PUSHES = [
   ["push", "origin", "HEAD:refs/tags/v9"],
   ["push", "--force", "origin", "HEAD~1:refs/heads/develop"],
   ["push", "origin", ":refs/heads/develop"],
+  ["push", "origin", "HEAD:refs/heads/release"],
 ];
 
 describe("RL-32 AC-04 the push guard", { timeout: 60_000 }, () => {
@@ -40,8 +41,16 @@ describe("RL-32 AC-04 the push guard", { timeout: 60_000 }, () => {
     const mark = join(ann.dir, "pre-commit-ran");
     writeFileSync(join(hooks, "pre-commit"), `#!/bin/sh\ntouch '${mark}'\n`);
     chmodSync(join(hooks, "pre-commit"), 0o755);
-    const prof = await rr.call(self, "POST", "/v1/profiles", { name: "land", text: "extends: propose-via-branch\nchecks: [\"node scripts/land.mjs *\"]\npush: [develop]\n" });
-    expect(prof.status, JSON.stringify(prof.json)).toBe(201);
+    // The repo's own pre-push refuses release: its refusal must stand for an allowed branch.
+    writeFileSync(join(hooks, "pre-push"), "#!/bin/sh\nif grep -q refs/heads/release; then exit 1; fi\nexit 0\n");
+    chmodSync(join(hooks, "pre-push"), 0o755);
+    for (const [name, text] of [
+      ["land", 'extends: read-only+checks\nchecks: ["node scripts/land.mjs *"]\npush: [develop, release]\n'],
+      ["nopush", "extends: propose-via-branch\npush: []\n"],
+    ]) {
+      const prof = await rr.call(self, "POST", "/v1/profiles", { name, text });
+      expect(prof.status, JSON.stringify(prof.json)).toBe(201);
+    }
 
     const run = async (id: string, profile: string, pushes: string[][]): Promise<Json> => {
       const G = await rr.goal(self, [{ id, mode: "headless", profile } as never]);
@@ -56,14 +65,15 @@ describe("RL-32 AC-04 the push guard", { timeout: 60_000 }, () => {
 
     const landed = await run("land", "land", PUSHES);
     const codes = (landed.git as Json[]).map((g) => g.code);
-    expect(codes, JSON.stringify(landed.git)).toStrictEqual([0, 1, 1, 1, 1]);
+    expect(codes, JSON.stringify(landed.git)).toStrictEqual([0, 1, 1, 1, 1, 1]);
     expect(git(bare, ["rev-parse", "refs/heads/develop"])).toBe(landed.head);
     expect(git(bare, ["rev-parse", "refs/heads/main"])).toBe(base);
     expect(git(bare, ["tag", "--list"])).toBe("");
+    expect(git(bare, ["for-each-ref", "--format=%(refname)", "refs/heads/release"])).toBe("");
     expect((landed.git as Json[])[1]?.stderr).toContain("mesh: this headless run may not push: refs/heads/main");
     expect(existsSync(mark)).toBe(true);
 
-    const other = await run("fix", "propose-via-branch", [["push", "origin", "HEAD:refs/heads/scratch"], ["push", "origin", "HEAD:refs/tags/v8"]]);
+    const other = await run("fix", "nopush", [["push", "origin", "HEAD:refs/heads/scratch"], ["push", "origin", "HEAD:refs/tags/v8"]]);
     expect((other.git as Json[]).map((g) => g.code)).toStrictEqual([1, 1]);
     expect(git(bare, ["for-each-ref", "--format=%(refname)", "refs/heads/scratch", "refs/tags"])).toBe("");
     expect(git(bare, ["rev-parse", "refs/heads/develop"])).toBe(landed.head);

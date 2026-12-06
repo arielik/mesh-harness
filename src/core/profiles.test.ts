@@ -215,9 +215,11 @@ describe("AC-05 parseProfile", () => {
 // RL-32 AC-01 (docs/specs/RL-32.md): a profile's `push` and its place in the hash.
 describe("RL-32 AC-01 push", () => {
   it("test_AC01_push_field_and_hash", () => {
-    expect(C.parseProfile("extends: propose-via-branch\npush: [develop, release/1.2]\n").file).toStrictEqual({ extends: "propose-via-branch", push: ["develop", "release/1.2"] });
-    for (const bad of ["refs/heads/develop", "a..b", "x.lock", "dev/", "-x", "a b", "a//b"]) expect(C.parseProfile(`push: ["${bad}"]\n`).error, bad).toMatch(/^push\.0: a push branch is a plain branch name/);
-    expect(C.parseProfile("push: []\n").error).toBe("push: push names at least one branch");
+    expect(C.parseProfile("extends: read-only+checks\npush: [develop, release/1.2]\n").file).toStrictEqual({ extends: "read-only+checks", push: ["develop", "release/1.2"] });
+    expect(C.parseProfile("extends: propose-via-branch\npush: []\n").file).toStrictEqual({ extends: "propose-via-branch", push: [] });
+    expect(C.parseProfile("extends: propose-via-branch\npush: [develop]\n").error).toBe("push: a profile that pushes may not allow Edit, Write or NotebookEdit (extends propose-via-branch)");
+    expect(C.parseProfile('push: [develop]\nallow: ["Write(src/**)"]\n').error).toBe("push: a profile that pushes may not allow Edit, Write or NotebookEdit (Write(src/**))");
+    for (const bad of ["HEAD", "refs/heads/develop", "a..b", "x.lock", "dev/", "-x", "a b", "a//b"]) expect(C.parseProfile(`push: ["${bad}"]\n`).error, bad).toMatch(/^push\.0: a push branch is a plain branch name/);
     expect(C.parseProfile("push: [a, a]\n").error).toBe("push: push names each branch once");
     expect(C.parseProfile(`push: [${Array.from({ length: 11 }, (_, i) => `b${i}`).join(", ")}]\n`).error).toBe("push: push names at most 10 branches");
     const { base, settings } = C.compileProfile({ extends: "propose-via-branch" });

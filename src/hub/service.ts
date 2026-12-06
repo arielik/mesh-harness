@@ -1163,8 +1163,9 @@ export class HubService {
         ? { ok: false, code: "headless-profile-not-pinned", error: `${step.id}: profile ${name} is not in the goal's snapshot` }
         : { ok: false, code: "headless-profile-unknown", error: `${step.id}: unknown profile ${name}` };
     }
-    // RL-32: a run that may push runs only on its profile owner's machine, under a daemon that guards pushes.
-    if (snapshot.push) {
+    // RL-32: a run that may push runs only in its profile owner's goal, on the owner's machine, under a daemon that guards pushes.
+    if (snapshot.push?.branches.length) {
+      if (goal?.ownerId !== snapshot.push.owner) return { ok: false, code: "run-push-goal-owner", error: `${step.id}: profile ${name} pushes ${snapshot.push.branches.join(", ")} and runs only in a goal of @${snapshot.push.owner}` };
       if (machine.userId !== snapshot.push.owner) return { ok: false, code: "run-push-not-owner", error: `${step.id}: profile ${name} pushes ${snapshot.push.branches.join(", ")} and runs only on a machine of @${snapshot.push.owner}` };
       if (machine.runPush !== true) return { ok: false, code: "run-push-unsupported", error: `${step.id}: ${machineName(machine)} runs an older mesh that cannot guard a run's pushes; ask ${machine.userId} to upgrade` };
     }
@@ -1238,7 +1239,7 @@ export class HubService {
         throw new HubError(403, `profile ${body.name} belongs to @${existing.createdBy}; an admin may replace it`);
       }
       // RL-32: a pushing profile runs with its creator's credentials, so only the creator writes it.
-      if (existing && existing.createdBy !== actor.userId && (existing.push || parsed.file.push)) {
+      if (existing && existing.createdBy !== actor.userId && (existing.push?.branches.length || parsed.file.push?.length)) {
         throw refuse(403, "push-profile-owner", `profile ${body.name} ${existing.push ? "pushes" : "would push"} with @${existing.createdBy}'s credentials; only @${existing.createdBy} may change it`);
       }
       const { base, settings } = compileProfile(parsed.file);

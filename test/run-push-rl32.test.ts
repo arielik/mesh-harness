@@ -12,7 +12,7 @@ afterEach(async () => {
   c = undefined;
 });
 
-const LAND = 'extends: propose-via-branch\nchecks: ["node scripts/land.mjs *"]\npush: [develop]\n';
+const LAND = 'extends: read-only+checks\nchecks: ["node scripts/land.mjs *"]\npush: [develop]\n';
 const save = (c: Cast, who: string, name: string, text: string) => c.k.call(who, "POST", "/v1/profiles", { name, text });
 
 describe("RL-32 AC-02 only the creator writes a pushing profile", () => {
@@ -27,6 +27,8 @@ describe("RL-32 AC-02 only the creator writes a pushing profile", () => {
     expect((await save(c, "bob", "plain", "extends: read-only\n")).status).toBe(201);
     const addPush = await save(c, "root", "plain", "extends: read-only\npush: [develop]\n");
     expect([addPush.status, addPush.json.code]).toStrictEqual([403, "push-profile-owner"]);
+    // `push: []` gives no push right: an admin may still set it.
+    expect((await save(c, "root", "plain", "extends: read-only\npush: []\n")).status).toBe(200);
     expect((await save(c, "root", "plain", "extends: read-only+checks\n")).status).toBe(200);
     expect((await c.k.call("ann", "GET", "/v1/profiles/land")).json.push).toStrictEqual({ branches: ["develop"], owner: "bob" });
     const again = await save(c, "bob", "land", LAND.replace("[develop]", "[develop, release/1]"));
@@ -39,8 +41,11 @@ describe("RL-32 AC-03 a pushing run is offered only to its owner's guarded machi
   it("test_AC03_owner_machine_with_run_push", async () => {
     c = await cast();
     expect((await save(c, "bob", "land", LAND)).status).toBe(201);
-    const G = await goal(c, [{ id: "a", mode: "headless", profile: "land" }]);
-    const assign = (to: string) => c!.k.call("ann", "POST", `/v1/steps/${G}.a/assign`, { to });
+    const A = await goal(c, [{ id: "a", mode: "headless", profile: "land" }]);
+    const inAnn = await c.k.call("ann", "POST", `/v1/steps/${A}.a/assign`, { to: c.bob.machine });
+    expect([inAnn.status, inAnn.json.code]).toStrictEqual([409, "run-push-goal-owner"]);
+    const G = await goal(c, [{ id: "a", mode: "headless", profile: "land" }], "bob");
+    const assign = (to: string) => c!.k.call("bob", "POST", `/v1/steps/${G}.a/assign`, { to });
     const notOwner = await assign(c.ann.machine);
     expect([notOwner.status, notOwner.json.code]).toStrictEqual([409, "run-push-not-owner"]);
     const older = await assign(c.bob.machine);

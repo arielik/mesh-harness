@@ -137,8 +137,8 @@ What the run does **not** get:
 - your terminal: `TMUX`, `TMUX_PANE`, `MESH_AUTOPILOT` and `CLAUDE_PID` are removed from its
   environment;
 - any messages: nothing is pasted into it and autopilot leaves it alone;
-- push rights: the daemon pushes `propose-via-branch` runs to `mesh/<step>`; a git hook refuses every
-  push of the run's own processes, except a fast-forward of a branch its profile names in `push`
+- push rights: the daemon pushes `propose-via-branch` runs to `mesh/<step>`; under a profile with `push`, a git hook
+  refuses every push of the run's own processes, except a fast-forward of a branch its profile names in `push`
   (0.1.49, see [concepts](concepts.md#headless-steps)).
 
 **Permission profiles.** `read-only` (the default: `Read`, `Grep`, `Glob`, `LS`, exact read-only

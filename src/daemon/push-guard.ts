@@ -1,4 +1,4 @@
-// RL-32 (`run-push`): every headless run's git gets a pre-push hook that refuses any ref but the
+// RL-32 (`run-push`): a headless run whose profile has `push` gets a pre-push hook that refuses any ref but the
 // branches its profile's `push` names, as fast-forwards. The hook is set through `core.hooksPath`
 // in the run's environment (git's command-line config level), so it binds every `git push` of the
 // run's process tree; the repo's own hooks keep running through one forwarding hook each.
@@ -38,7 +38,8 @@ if [ -n "$refused" ]; then
   exit 1
 fi
 if [ -x ${sh(join(orig, "pre-push"))} ]; then
-  printf '%s\\n' "$input" | exec ${sh(join(orig, "pre-push"))} "$@"
+  printf '%s\\n' "$input" | ${sh(join(orig, "pre-push"))} "$@"
+  exit $?
 fi
 exit 0
 `;

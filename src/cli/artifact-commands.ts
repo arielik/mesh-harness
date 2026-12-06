@@ -37,8 +37,8 @@ export function profileCommand(c: CliEnv): Command {
     `  allow: [rule, ...], deny: [...]   Claude Code permission rules; at most ${L.rules} each, each at most ${L.rule} characters`,
     `  env: {NAME: "value", ...}         variables for the run's process; at most ${PROFILE_ENV_MAX}, values at most ${PROFILE_ENV_VALUE_MAX} characters`,
     "                                    (mesh's own MESH_* names, CLAUDE_*, ANTHROPIC_*, GIT_*, PATH and loader variables are refused)",
-    `  push: [branch, ...]               branches the run's processes may push (fast-forward only); at most ${PUSH_BRANCHES_MAX}.`,
-    "                                    Runs only on your own machines; only you may change it (needs hub feature run-push)",
+    `  push: [branch, ...]               branches the run's processes may push (fast-forward only); at most ${PUSH_BRANCHES_MAX}; [] = none.`,
+    "                                    With a branch: no Edit/Write, your goals and machines only, only you may change it (hub feature run-push)",
   ].join("\n");
   return {
     name: "profile",

@@ -605,14 +605,16 @@ export class HeadlessRuns {
     } catch (e) {
       return this.notStarted(next, `the run's profile.json is not valid: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`);
     }
-    // RL-32: every run's git refuses a push its profile does not name (fail closed).
-    const hooks = await runner.git(worktree, ["rev-parse", "--git-path", "hooks"]);
-    if (hooks.code !== 0) return this.notStarted(next, `could not set the push guard: ${gitError(hooks)}`);
-    let guardEnv: Record<string, string>;
-    try {
-      guardEnv = installPushGuard(run.dir, resolve(worktree, hooks.stdout.trim()), run.profile.push ?? [], run.profile.name);
-    } catch (e) {
-      return this.notStarted(next, `could not set the push guard: ${e instanceof Error ? e.message : String(e)}`);
+    // RL-32: a run whose profile has `push` gets a git that refuses any other push (fail closed).
+    let guardEnv: Record<string, string> = {};
+    if (run.profile.push) {
+      const hooks = await runner.git(worktree, ["rev-parse", "--git-path", "hooks"]);
+      if (hooks.code !== 0) return this.notStarted(next, `could not set the push guard: ${gitError(hooks)}`);
+      try {
+        guardEnv = installPushGuard(run.dir, resolve(worktree, hooks.stdout.trim()), run.profile.push, run.profile.name);
+      } catch (e) {
+        return this.notStarted(next, `could not set the push guard: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
     let agentName = meta.agent;
     if (meta.agent?.includes("/")) {

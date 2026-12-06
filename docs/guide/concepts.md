@@ -243,21 +243,25 @@ lowercased, other characters as `-`, e.g. `mesh/g17-audit`) and records the bran
 the step. A failed push becomes a note on the step. Other profiles never push.
 
 **Runs that push** (0.1.49, feature `run-push`). A registered profile may name branches its runs
-push themselves: `push: [develop]` (1 to 10 plain branch names). The daemon gives every headless run,
-whatever its profile, a git `pre-push` hook through `core.hooksPath` in the run's environment, so it
-binds each `git push` of the run's process tree, a script the run starts included: the hook refuses
-every ref but `refs/heads/<branch>` of a branch the profile names, refuses deleting one, and refuses a
-push that is not a fast-forward of what the remote has. A run under a profile without `push` pushes
-nothing; tags are always refused. The repo's own hooks keep running (the run's hooks folder forwards
-to them). The hub offers a step under a pushing profile only to a machine of the profile's creator
-whose daemon reports the guard (`run-push-not-owner`, `run-push-unsupported`), because the run pushes
-with that machine's credentials, and only the creator may change a pushing profile or make a profile
-push (`push-profile-owner`; an admin may not). `push` counts in the profile's hash. The agent's own
+push themselves: `push: [develop]` (up to 10 plain branch names), or `push: []` for runs whose
+processes push nothing. A run under a profile with `push` gets a git `pre-push` hook through
+`core.hooksPath` in the run's environment, so it binds each `git push` of the run's process tree, a
+script the run starts included, in any repo: the hook refuses every ref but `refs/heads/<branch>` of
+a branch the profile names, refuses deleting one, and refuses a push that is not a fast-forward of
+what the remote has; tags are always refused. The repo's own hooks keep running (the run's hooks
+folder forwards to them), and the repo's own `pre-push` can still refuse. A run under a profile
+without `push` is not guarded, as before 0.1.49. A profile that names a branch may not extend
+`propose-via-branch` or allow `Edit`, `Write` or `NotebookEdit`, so the run cannot change the
+script that pushes (use `extends: read-only+checks`). The hub offers a step under it only in a goal
+of the profile's creator, to the creator's machine whose daemon reports the guard
+(`run-push-goal-owner`, `run-push-not-owner`, `run-push-unsupported`), because the run pushes with
+that machine's credentials, and only the creator may change it or make a profile push
+(`push-profile-owner`; an admin may not). `push` counts in the profile's hash. The agent's own
 `Bash(git push *)` stays denied, and a profile still may not allow a `git push` rule: the push is the
 work of a script the profile allows as a check, such as `node scripts/land.mjs *`. The guard is git's
 own hook, not a sandbox: a process that runs `git push --no-verify`, drops the run's `GIT_CONFIG_*`
-variables or calls the remote with the runner's credentials by other means is not stopped by it; for
-that, protect the branch on the remote.
+variables, starts git with a filtered environment or calls the remote with the runner's credentials
+by other means is not stopped by it; for that, protect the branch on the remote.
 
 **Capacity.** A headless run counts toward `maxSessions` like a session. At the cap the offer is
 accepted and the run is queued; queued runs start oldest first when a place frees up. A queued run
