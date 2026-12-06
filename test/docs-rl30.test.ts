@@ -35,7 +35,7 @@ describe("RL-30 AC-16 docs", () => {
 
   it("test_AC16_operations", () => {
     const text = read("docs/guide/operations.md");
-    expect(text).toContain("## Upgrading to 0.1.48");
+    expect(text).toContain("## Upgrading to 0.1.49");
     expect(text).not.toContain("## Upgrading to 0.1.46");
     const para = text.split("\n").find((l) => l.includes("0.1.47 (RL-30) sends every subagent run")) ?? "";
     for (const w of ["`duration_ms`", "`attempt`", "`outcome`", "`tool_calls`", "`session.skill_used`", "`agent-runs`", "`skills`", "`step-trial`", "No migration", "hooks v3"]) expect(para, w).toContain(w);

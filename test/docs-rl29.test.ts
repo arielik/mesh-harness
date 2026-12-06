@@ -28,7 +28,7 @@ describe("RL-29 AC-15 docs", () => {
 
   it("test_AC15_operations", () => {
     const text = read("docs/guide/operations.md");
-    expect(text).toContain("Upgrading to 0.1.48");
+    expect(text).toContain("Upgrading to 0.1.49");
     const para = text.split("\n").find((l) => l.includes("0.1.46 (RL-29) adds `POST /v1/steps/:id/decisions`")) ?? "";
     for (const w of ["`goals:decide`", "`review-submit`", "`review.superseded`", "`superseded`", "`review-decisions`", "No migration"]) expect(para, w).toContain(w);
     expect(para).toContain("do not downgrade it once a review was decided from a client (an older hub cannot read the `review-submit` via)");

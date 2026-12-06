@@ -65,7 +65,7 @@ describe("RL-31 AC-18 docs", () => {
 
   it("test_AC18_operations", () => {
     const text = read("docs/guide/operations.md");
-    expect(text).toContain("## Upgrading to 0.1.48");
+    expect(text).toContain("## Upgrading to 0.1.49");
     expect(text).not.toContain("## Upgrading to 0.1.47");
     const p = text.split("\n").find((l) => l.includes("0.1.48 (RL-31) adds the overrule of a stage decision")) ?? "";
     for (const w of ["`decider-suspend`", "`stage-caps`", "`stage-overrule`", "`stage-skip-on-fail`", "No migration."]) expect(p, w).toContain(w);

@@ -197,7 +197,7 @@ with the four mesh tools (`mcp__mesh__mesh_context`, `mcp__mesh__mesh_artifact`,
 
 A registered profile (`mesh profile add <name> --file profile.yaml`) is YAML: `extends` (one of
 the three, default `read-only`), `checks` (commands, each allowed as `Bash(<command>)`), `allow`,
-`deny`, `env`, `description`. Its settings are the base's, then the checks, then `allow`; denies are
+`deny`, `env`, `description`, `push` (0.1.49: branches its runs may push, see Runs that push). Its settings are the base's, then the checks, then `allow`; denies are
 the base's, then `deny`.
 Limits (`mesh profile --help` lists them, and a parse error names the one hit): at most 50 checks
 of at most 1000 characters each, at most 100 `allow` and 100 `deny` rules of at most 300 characters
@@ -216,7 +216,7 @@ and any `MESH_HUB_*`, plus `TMUX`, `TMUX_PANE`, `CLAUDE_PID`), Claude Code's and
 `SSL_CERT_DIR`): a run executes under its runner's login, and a profile is written by any member.
 Other `MESH_*` names belong to other tools and may be set, for example a telemetry client's
 `MESH_GATEWAY`. The daemon checks the list again before a run starts and refuses a run whose snapshot sets one. Profiles may not allow `Bash`, `Bash(*)`, `Bash(:*)`, a check `*`, or any
-`git push` rule: only the daemon pushes, and an unrestricted shell would run unattended under
+`git push` rule: the daemon pushes, or a script of a profile with `push` (see [Runs that push](#headless-steps)), and an unrestricted shell would run unattended under
 another member's credentials. Its creator or an admin may replace it. The hub snapshots the
 profile into the offer, so a profile changed later does not reach an offered run.
 
@@ -241,6 +241,23 @@ What a profile cannot do:
 commits, the daemon runs `git push origin HEAD:refs/heads/mesh/<slug>` (`<slug>`: the step id
 lowercased, other characters as `-`, e.g. `mesh/g17-audit`) and records the branch on the round and
 the step. A failed push becomes a note on the step. Other profiles never push.
+
+**Runs that push** (0.1.49, feature `run-push`). A registered profile may name branches its runs
+push themselves: `push: [develop]` (1 to 10 plain branch names). The daemon gives every headless run,
+whatever its profile, a git `pre-push` hook through `core.hooksPath` in the run's environment, so it
+binds each `git push` of the run's process tree, a script the run starts included: the hook refuses
+every ref but `refs/heads/<branch>` of a branch the profile names, refuses deleting one, and refuses a
+push that is not a fast-forward of what the remote has. A run under a profile without `push` pushes
+nothing; tags are always refused. The repo's own hooks keep running (the run's hooks folder forwards
+to them). The hub offers a step under a pushing profile only to a machine of the profile's creator
+whose daemon reports the guard (`run-push-not-owner`, `run-push-unsupported`), because the run pushes
+with that machine's credentials, and only the creator may change a pushing profile or make a profile
+push (`push-profile-owner`; an admin may not). `push` counts in the profile's hash. The agent's own
+`Bash(git push *)` stays denied, and a profile still may not allow a `git push` rule: the push is the
+work of a script the profile allows as a check, such as `node scripts/land.mjs *`. The guard is git's
+own hook, not a sandbox: a process that runs `git push --no-verify`, drops the run's `GIT_CONFIG_*`
+variables or calls the remote with the runner's credentials by other means is not stopped by it; for
+that, protect the branch on the remote.
 
 **Capacity.** A headless run counts toward `maxSessions` like a session. At the cap the offer is
 accepted and the run is queued; queued runs start oldest first when a place frees up. A queued run
