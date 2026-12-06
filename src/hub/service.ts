@@ -1139,7 +1139,7 @@ export class HubService {
     const b = builtinProfile(name);
     if (b) return profileSnapshot(b.name, b.base, b.settings);
     const p = await this.store.getProfile(name);
-    return p ? { name: p.name, base: p.base, sha256: p.sha256, settings: p.settings } : undefined;
+    return p ? { name: p.name, base: p.base, sha256: p.sha256, settings: p.settings, ...(p.push ? { push: p.push } : {}) } : undefined;
   }
 
   /**
@@ -1157,17 +1157,22 @@ export class HubService {
     if (step.policy?.mode !== "headless" && !run) return { ok: true };
     if (machine.headless !== true) return { ok: false, code: "headless-unsupported", error: `${machineName(machine)} cannot run headless steps (it needs mesh 0.1.15 with workspaceRoots set)` };
     const name = run?.profile ?? step.policy?.profile ?? HEADLESS_DEFAULTS.profile;
-    if (goal?.profiles) {
-      const snap = goal.profiles[name];
-      return snap ? { ok: true, snapshot: snap } : { ok: false, code: "headless-profile-not-pinned", error: `${step.id}: profile ${name} is not in the goal's snapshot` };
+    const snapshot = goal?.profiles ? goal.profiles[name] : await this.resolveProfile(name);
+    if (!snapshot) {
+      return goal?.profiles
+        ? { ok: false, code: "headless-profile-not-pinned", error: `${step.id}: profile ${name} is not in the goal's snapshot` }
+        : { ok: false, code: "headless-profile-unknown", error: `${step.id}: unknown profile ${name}` };
     }
-    const snapshot = await this.resolveProfile(name);
-    if (!snapshot) return { ok: false, code: "headless-profile-unknown", error: `${step.id}: unknown profile ${name}` };
+    // RL-32: a run that may push runs only on its profile owner's machine, under a daemon that guards pushes.
+    if (snapshot.push) {
+      if (machine.userId !== snapshot.push.owner) return { ok: false, code: "run-push-not-owner", error: `${step.id}: profile ${name} pushes ${snapshot.push.branches.join(", ")} and runs only on a machine of @${snapshot.push.owner}` };
+      if (machine.runPush !== true) return { ok: false, code: "run-push-unsupported", error: `${step.id}: ${machineName(machine)} runs an older mesh that cannot guard a run's pushes; ask ${machine.userId} to upgrade` };
+    }
     return { ok: true, snapshot };
   }
 
   private profileView(p: StoredProfile): ProfileView {
-    return { name: p.name, base: p.base, sha256: p.sha256, settings: p.settings, builtIn: false, description: p.description ?? "", text: p.text, createdBy: p.createdBy, updatedAt: p.updatedAt };
+    return { name: p.name, base: p.base, sha256: p.sha256, settings: p.settings, ...(p.push ? { push: p.push } : {}), builtIn: false, description: p.description ?? "", text: p.text, createdBy: p.createdBy, updatedAt: p.updatedAt };
   }
 
   /** `GET /v1/profiles`: the built-ins first, then registered ones by name. */
@@ -1232,16 +1237,23 @@ export class HubService {
       if (existing && existing.createdBy !== actor.userId && !actor.roles.includes("admin")) {
         throw new HubError(403, `profile ${body.name} belongs to @${existing.createdBy}; an admin may replace it`);
       }
+      // RL-32: a pushing profile runs with its creator's credentials, so only the creator writes it.
+      if (existing && existing.createdBy !== actor.userId && (existing.push || parsed.file.push)) {
+        throw refuse(403, "push-profile-owner", `profile ${body.name} ${existing.push ? "pushes" : "would push"} with @${existing.createdBy}'s credentials; only @${existing.createdBy} may change it`);
+      }
       const { base, settings } = compileProfile(parsed.file);
+      const createdBy = existing?.createdBy ?? actor.userId;
+      const push = parsed.file.push ? { branches: parsed.file.push, owner: createdBy } : undefined;
       const p: StoredProfile = {
         name: body.name,
         text: body.text,
-        createdBy: existing?.createdBy ?? actor.userId,
+        createdBy,
         updatedAt: this.now(),
         base,
-        sha256: profileSha256(base, settings),
+        sha256: profileSha256(base, settings, push),
         settings,
         description: parsed.file.description ?? "",
+        ...(push ? { push } : {}),
       };
       await this.store.saveProfile(p);
       await this.emit({ type: "profile.saved", user: actor.userId, payload: { name: p.name, sha256: p.sha256, ...viaOf(actor) } });
@@ -4293,6 +4305,7 @@ export class HubService {
             remoteStop: req.machine.remoteStop === true,
             teamOffers: req.machine.teamOffers === true,
             runStop: req.machine.runStop === true,
+            runPush: req.machine.runPush === true,
           }
         : undefined;
       const prior = facts ? await this.store.getMachine(machine) : undefined;

@@ -1234,6 +1234,9 @@
                       },
                       "runStop": {
                         "type": "boolean"
+                      },
+                      "runPush": {
+                        "type": "boolean"
                       }
                     },
                     "required": [

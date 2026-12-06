@@ -20,7 +20,7 @@ import {
   StoredArtifact,
   StoredReview,
   Topic,
-  type AgentFront, AgentReport, type CatalogDefView, type CatalogSourceView, type Note, type ProfileBase, type SlotState, type ProfileSettings, type Repo, type ShareLevel } from "../protocol/index.ts";
+  type AgentFront, AgentReport, type CatalogDefView, type CatalogSourceView, type Note, type ProfileBase, type ProfilePush, type SlotState, type ProfileSettings, type Repo, type ShareLevel } from "../protocol/index.ts";
 import { openDb, SOLE_LEADER, type Channel, type Db, type Leader, type SqlValue } from "./db.ts";
 import { isPostgresUrl, type LockKey } from "./dialect.ts";
 import { openPgDb } from "./pg.ts";
@@ -287,6 +287,8 @@ export interface StoredProfile {
   sha256: string;
   settings: ProfileSettings;
   description: string;
+  /** RL-32: the branches its runs may push (`owner` = `createdBy`); absent when it names none. */
+  push?: ProfilePush;
 }
 
 export type TokenKind = "device" | "web" | "service";
@@ -339,6 +341,8 @@ export interface MachineRow {
   remoteStop?: boolean;
   teamOffers?: boolean;
   runStop?: boolean;
+  /** RL-32: its daemon guards a run's pushes (`run-push`). */
+  runPush?: boolean;
 }
 
 /** Facts a sync reports about its machine (MM-1; `accept`: MM-3; `headless`: RL-1). */
@@ -350,6 +354,7 @@ export interface MachineFacts {
   remoteStop?: boolean | undefined;
   teamOffers?: boolean | undefined;
   runStop?: boolean | undefined;
+  runPush?: boolean | undefined;
 }
 
 export interface HubSession {
@@ -451,7 +456,7 @@ type MachineDbRow = {
   extra?: string | null;
 };
 /** The JSON column `machine.extra`: per-machine facts beyond the indexed columns. */
-type MachineExtra = { repos?: Repo[]; reposAt?: number; labels?: string[]; accept?: string[]; headless?: boolean; remoteStop?: boolean; teamOffers?: boolean; runStop?: boolean };
+type MachineExtra = { repos?: Repo[]; reposAt?: number; labels?: string[]; accept?: string[]; headless?: boolean; remoteStop?: boolean; teamOffers?: boolean; runStop?: boolean; runPush?: boolean };
 const machineExtra = (raw: string | null | undefined): MachineExtra => (raw ? (JSON.parse(raw) as MachineExtra) : {});
 const machineFrom = (r: MachineDbRow): MachineRow => {
   const x = machineExtra(r.extra);
@@ -472,6 +477,7 @@ const machineFrom = (r: MachineDbRow): MachineRow => {
     ...(typeof x.remoteStop === "boolean" ? { remoteStop: x.remoteStop } : {}),
     ...(typeof x.teamOffers === "boolean" ? { teamOffers: x.teamOffers } : {}),
     ...(typeof x.runStop === "boolean" ? { runStop: x.runStop } : {}),
+    ...(typeof x.runPush === "boolean" ? { runPush: x.runPush } : {}),
   };
 };
 
@@ -689,7 +695,7 @@ export class HubStore {
    * so two syncs of one machine never lose each other's keys. A sync never changes the labels (MM-2).
    */
   async touchMachine(id: string, now: number, counts: Record<string, number>, facts?: MachineFacts): Promise<void> {
-    const consent = facts?.remoteStop !== undefined || facts?.teamOffers !== undefined || facts?.runStop !== undefined;
+    const consent = facts?.remoteStop !== undefined || facts?.teamOffers !== undefined || facts?.runStop !== undefined || facts?.runPush !== undefined;
     if (facts?.share === undefined && facts?.repos === undefined && facts?.accept === undefined && facts?.headless === undefined && !consent) {
       await this.db.run("UPDATE machine SET last_seen = ?, counts = ? WHERE id = ?", now, json(counts), id);
       return;
@@ -704,6 +710,7 @@ export class HubStore {
       if (facts.remoteStop !== undefined) x = { ...x, remoteStop: facts.remoteStop };
       if (facts.teamOffers !== undefined) x = { ...x, teamOffers: facts.teamOffers };
       if (facts.runStop !== undefined) x = { ...x, runStop: facts.runStop };
+      if (facts.runPush !== undefined) x = { ...x, runPush: facts.runPush };
       const extra = facts.repos !== undefined || facts.accept !== undefined || facts.headless !== undefined || consent ? json(x) : r.extra;
       await this.db.run("UPDATE machine SET last_seen = ?, counts = ?, share = COALESCE(?, share), extra = ? WHERE id = ?", now, json(counts), facts.share ?? null, extra, id);
     });

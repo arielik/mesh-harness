@@ -132,6 +132,8 @@ export interface SyncFacts {
   remoteStop?: boolean;
   teamOffers?: boolean;
   runStop?: boolean;
+  /** RL-32: the daemon guards a run's pushes. */
+  runPush?: boolean;
 }
 
 export class Pk {
@@ -273,6 +275,7 @@ export class Pk {
       ...(f.remoteStop !== undefined ? { remoteStop: f.remoteStop } : {}),
       ...(f.teamOffers !== undefined ? { teamOffers: f.teamOffers } : {}),
       ...(f.runStop !== undefined ? { runStop: f.runStop } : {}),
+      ...(f.runPush !== undefined ? { runPush: f.runPush } : {}),
     };
     const res = await this.w.call(m.token, "POST", "/v1/sync", { events: [], counts: {}, sessions: f.sessions ?? [], machine });
     expect(res.status, JSON.stringify(res.json)).toBe(200);
