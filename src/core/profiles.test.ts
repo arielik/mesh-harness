@@ -211,3 +211,21 @@ describe("AC-05 parseProfile", () => {
     expect(C.parseProfile("description: Audit\nextends: propose-via-branch\n").file).toStrictEqual({ description: "Audit", extends: "propose-via-branch" });
   });
 });
+
+// RL-32 AC-01 (docs/specs/RL-32.md): a profile's `push` and its place in the hash.
+describe("RL-32 AC-01 push", () => {
+  it("test_AC01_push_field_and_hash", () => {
+    expect(C.parseProfile("extends: propose-via-branch\npush: [develop, release/1.2]\n").file).toStrictEqual({ extends: "propose-via-branch", push: ["develop", "release/1.2"] });
+    for (const bad of ["refs/heads/develop", "a..b", "x.lock", "dev/", "-x", "a b", "a//b"]) expect(C.parseProfile(`push: ["${bad}"]\n`).error, bad).toMatch(/^push\.0: a push branch is a plain branch name/);
+    expect(C.parseProfile("push: []\n").error).toBe("push: push names at least one branch");
+    expect(C.parseProfile("push: [a, a]\n").error).toBe("push: push names each branch once");
+    expect(C.parseProfile(`push: [${Array.from({ length: 11 }, (_, i) => `b${i}`).join(", ")}]\n`).error).toBe("push: push names at most 10 branches");
+    const { base, settings } = C.compileProfile({ extends: "propose-via-branch" });
+    const plain = createHash("sha256").update(JSON.stringify({ base, settings })).digest("hex");
+    expect(C.profileSha256(base, settings)).toBe(plain);
+    const push = { branches: ["develop"], owner: "ann" };
+    expect(C.profileSha256(base, settings, push)).toBe(createHash("sha256").update(JSON.stringify({ base, settings, push })).digest("hex"));
+    expect(C.profileSnapshot("land", base, settings, push)).toStrictEqual({ name: "land", base, settings, push, sha256: C.profileSha256(base, settings, push) });
+    expect(P.ProfileSnapshot.parse({ name: "land", base, settings, push, sha256: "x" }).push).toStrictEqual(push);
+  });
+});

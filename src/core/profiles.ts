@@ -3,7 +3,7 @@
 
 import { createHash } from "node:crypto";
 import { parse } from "yaml";
-import { MESH_TOOL_RULES, ProfileFile, type ProfileBase, type ProfileSettings, type ProfileSnapshot } from "../protocol/index.ts";
+import { MESH_TOOL_RULES, ProfileFile, type ProfileBase, type ProfilePush, type ProfileSettings, type ProfileSnapshot } from "../protocol/index.ts";
 import { HEADLESS_ENV_UNSET } from "./headless.ts";
 
 const READ_ONLY_ALLOW = [
@@ -173,14 +173,14 @@ export function profileRunEnv(settings: ProfileSettings): { env: Record<string, 
   return { env };
 }
 
-/** Lowercase hex SHA-256 of `JSON.stringify({ base, settings })`. */
-export function profileSha256(base: string, settings: ProfileSettings): string {
-  return createHash("sha256").update(JSON.stringify({ base, settings })).digest("hex");
+/** Lowercase hex SHA-256 of `JSON.stringify({ base, settings })`, with `push` (RL-32) only when the profile has one, so other hashes stay. */
+export function profileSha256(base: string, settings: ProfileSettings, push?: ProfilePush): string {
+  return createHash("sha256").update(JSON.stringify(push ? { base, settings, push } : { base, settings })).digest("hex");
 }
 
 /** A snapshot of a profile, with its hash. */
-export function profileSnapshot(name: string, base: ProfileBase, settings: ProfileSettings): ProfileSnapshot {
-  return { name, base, sha256: profileSha256(base, settings), settings };
+export function profileSnapshot(name: string, base: ProfileBase, settings: ProfileSettings, push?: ProfilePush): ProfileSnapshot {
+  return { name, base, sha256: profileSha256(base, settings, push), settings, ...(push ? { push } : {}) };
 }
 
 const MESH_RULES: ReadonlySet<string> = new Set(MESH_TOOL_RULES);
