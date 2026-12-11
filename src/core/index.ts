@@ -29,3 +29,4 @@ export * from "./stage-times.ts";
 export * from "./profile-fit.ts";
 export * from "./changes.ts";
 export * from "./sla.ts";
+export * from "./update.ts";

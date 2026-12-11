@@ -52,6 +52,8 @@ export interface RunsDeps {
   maxSessions(): number | undefined;
   /** RL-24: the hub's last sync reply says the fleet is paused (no queued run starts). */
   fleetPaused?(): boolean;
+  /** RL-33: a mesh upgrade holds the lock: no run starts, queued or newly offered (it stays queued). */
+  upgradeHeld?(): boolean;
   /** Paths of the calls queued while the hub was offline. */
   pendingCallPaths(): string[];
   sessions(): readonly Session[];
@@ -554,13 +556,15 @@ export class HeadlessRuns {
     });
     writeFileAtomic(this.file(run, "profile.json"), JSON.stringify(snap.data.settings));
     this.save(run);
-    // RL-8: the capacity check and the reservation happen with no await between them.
-    const reserved = this.hasRoom() ? this.beginStart(runId) : undefined;
+    // RL-8: the capacity check and the reservation happen with no await between them. RL-33: while
+    // an upgrade holds the lock the run is saved and left queued, exactly as when there is no room.
+    const held = this.deps.upgradeHeld?.() === true;
+    const reserved = !held && this.hasRoom() ? this.beginStart(runId) : undefined;
     if (reserved) {
       await this.start(reserved);
       return { state: "delivered", method: "headless" };
     }
-    this.deps.log(`run ${runId}: queued (maxSessions ${this.deps.maxSessions()})`);
+    this.deps.log(held ? `run ${runId}: queued (a mesh upgrade is in progress)` : `run ${runId}: queued (maxSessions ${this.deps.maxSessions()})`);
     return { state: "delivered", method: "queued" };
   }
 
@@ -780,7 +784,7 @@ export class HeadlessRuns {
         this.deps.log(`run ${run.runId}: released (no free session before the deadline)`);
         continue;
       }
-      if (this.deps.fleetPaused?.()) continue;
+      if (this.deps.fleetPaused?.() || this.deps.upgradeHeld?.()) continue;
       const reserved = this.hasRoom() ? this.beginStart(run.runId) : undefined;
       if (reserved) await this.start(reserved);
     }

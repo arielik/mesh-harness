@@ -47,6 +47,8 @@ export interface Person {
   launches: { repo: string; step: string }[];
   /** MM-3: what the `launchStep` fake answers (default `{ok: true}`). */
   launchResult?: { ok: boolean; error?: string };
+  /** RL-33: what this daemon's `upgradeHeld` dep answers (a live upgrade lock); default false. */
+  upgradeHeld?: boolean;
   /** MM-3: the next request whose path matches is sent to the hub, but its reply is lost (a network error instead). */
   dropReplyOnce(path: RegExp): void;
   /** MM-3: awaited before a request whose path matches is sent to the hub (to hold it in flight). */
@@ -291,6 +293,7 @@ export class World {
         p.launches.push({ repo, step });
         return p.launchResult ?? { ok: true };
       },
+      upgradeHeld: () => p.upgradeHeld === true,
     };
     // The hub as this daemon reaches it (after the offline check): records, holds, fails and drops.
     const send = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {

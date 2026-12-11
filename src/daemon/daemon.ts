@@ -85,6 +85,8 @@ import {
   type Session,
   type SessionsResponse,
   type FleetPause,
+  type UpdateInfo,
+  parseSemver,
 } from "../protocol/index.ts";
 import type { DaemonStore } from "../store/index.ts";
 import { MESSAGE_TTL_MS, planDelivery } from "./delivery.ts";
@@ -92,6 +94,7 @@ import { commonDir, findGitDir, findRepoRoot, headCommit, remoteNameForCwd, repo
 import { checkoutKey, initialLabels } from "./labels.ts";
 import { HubLink, HubRpcError, type LinkMode, type LinkStatus } from "./hub-link.ts";
 import { findCheckouts, REPO_SCAN_MS, repoInventory, scanRepos } from "./repos.ts";
+import { UpdateChecker, type UpdateOptions } from "./update-check.ts";
 import { HeadlessRuns } from "./runs.ts";
 import { accrue, finalPending, withHeld } from "../core/state-time.ts";
 import { catalogPushes, scanAgents, type GitRun } from "./roster.ts";
@@ -308,6 +311,9 @@ const LAUNCH_PENDING_MS = 120_000;
 /** RL-26: how often kept headless offers are checked against the hub's open offers. */
 const KEPT_SWEEP_MS = 3_600_000;
 const KEPT_PREFIX = "headless-offer:";
+/** RL-33: `POST /local/restart` is refused this long after the last one (kept in the store, so it outlives the re-execution). */
+const RESTART_MIN_GAP_MS = 30_000;
+const RESTART_KV = "restart:last";
 /** RL-5: the back-off of catalog pushes after a 5xx or no answer: 30 s, doubling, at most 15 min. */
 const CATALOG_RETRY_MIN_MS = 30_000;
 const CATALOG_RETRY_MAX_MS = 15 * 60_000;
@@ -346,6 +352,8 @@ export class Daemon {
   readonly intervals: Intervals;
   readonly link: HubLink | undefined;
   readonly version: string;
+  /** RL-33: the release check (off unless the wiring gives `update` and nothing turns it off). */
+  readonly updates: UpdateChecker;
   private claudeCode: string | undefined;
   private provenanceSent = new Set<string>();
   /** session:step pairs already bound at the hub after a SessionStart. */
@@ -409,6 +417,8 @@ export class Daemon {
     /** The local hub's credentials, used when no team hub is configured (Solo). */
     solo?: () => Credentials | undefined;
     version?: string;
+    /** RL-33: where and whether to look for newer releases (src/up.ts). Without it there are no checks. */
+    update?: UpdateOptions;
   }) {
     this.config = opts.config;
     this.store = opts.store;
@@ -416,6 +426,19 @@ export class Daemon {
     this.rules = opts.rules ?? DEFAULT_RULES;
     this.intervals = { ...DEFAULT_INTERVALS, ...opts.intervals };
     this.version = opts.version ?? "dev";
+    const u: UpdateOptions = opts.update ?? { base: "", enabled: false, offReason: "config", cacheFile: "" };
+    const off = this.config.updateCheck === false ? "config" : parseSemver(this.version) ? undefined : "version";
+    this.updates = new UpdateChecker(off && u.enabled ? { ...u, enabled: false, offReason: off } : u, this.version, {
+      fetch: (...a) => (this.deps.fetch ?? fetch)(...a),
+      now: () => this.deps.now(),
+      log: (l) => this.deps.log(l),
+      after: (ms, fn) => (this.deps.after ? this.deps.after(ms, fn) : void setTimeout(fn, ms).unref()),
+      random: Math.random,
+      link: () => {
+        const c = this.link?.credentials();
+        return { mode: this.link?.mode ?? "none", ...(c ? { hubUrl: c.hub } : {}) };
+      },
+    });
     if (opts.credentialsPath) {
       this.link = new HubLink({
         credentialsPath: opts.credentialsPath,
@@ -461,6 +484,7 @@ export class Daemon {
             liveCount: () => this.liveCount(),
             maxSessions: () => this.config.maxSessions,
             fleetPaused: () => this.fleetPaused != null,
+            upgradeHeld: () => this.deps.upgradeHeld?.() === true,
             pendingCallPaths: () => this.store.pendingCalls().map((c) => c.path),
             sessions: () => this.sessions,
             repoForCwd: (cwd) => this.deps.repoForCwd(cwd),
@@ -622,6 +646,8 @@ export class Daemon {
     // RL-26: kept headless offers whose offer ended are removed (at start, then hourly).
     every(this.intervals.reconcileMs > 0 ? KEPT_SWEEP_MS : 0, () => this.sweepKeptOffers());
     void this.sweepKeptOffers().catch(() => undefined);
+    // RL-33: the release check (first one 60 s from now, or when a fresh cache turns 6 hours old).
+    this.updates.start();
     if (this.link) {
       this.link.credentials();
       if (this.intervals.reconcileMs > 0) this.link.startStream();
@@ -637,6 +663,7 @@ export class Daemon {
 
   async stop(): Promise<void> {
     this.link?.stop();
+    this.updates.stop();
     if (this.alertTimer) clearTimeout(this.alertTimer);
     this.alertTimer = undefined;
     for (const t of this.timers) clearInterval(t);
@@ -1256,6 +1283,12 @@ export class Daemon {
           return await this.ackOffer(m, "delivered", "accepted");
         }
         if (this.config.assignments === "launch") {
+          // RL-33: while an upgrade holds the lock no session is launched: the offer is listed, as
+          // when maxSessions is reached.
+          if (this.deps.upgradeHeld?.() === true) {
+            this.deps.log(`not starting a session for offered step ${step}: a mesh upgrade is in progress`);
+            return await listed();
+          }
           // MM-4: check and reserve a place with no await in between, so the offers of one pull
           // (handled concurrently) respect maxSessions together.
           const max = this.config.maxSessions;
@@ -1591,6 +1624,11 @@ export class Daemon {
   }
 
   status(): {
+    /** RL-33: this daemon's version, process id and Node, and a newer release when one is known. */
+    version: string;
+    pid: number;
+    node: string;
+    update?: UpdateInfo | undefined;
     hub: LinkStatus;
     mode: LinkMode;
     user?: string | undefined;
@@ -1608,9 +1646,12 @@ export class Daemon {
   } {
     const oldHooks = this.sessions.filter((x) => x.state !== "ended" && x.hooksVersion !== undefined && x.hooksVersion < HOOKS_VERSION).length;
     const oldPlugin = this.sessions.filter((x) => x.state !== "ended" && x.pluginVersion !== undefined && x.pluginVersion < OPENCODE_PLUGIN_VERSION).length;
-    if (!this.link) return { hub: "not-logged-in", mode: "none", outbox: 0, queued: 0, oldHooks, oldPlugin };
+    const update = this.updates.info();
+    const self = { version: this.version, pid: process.pid, node: process.version, ...(update ? { update } : {}) };
+    if (!this.link) return { ...self, hub: "not-logged-in", mode: "none", outbox: 0, queued: 0, oldHooks, oldPlugin };
     const c = this.link.credentials();
     return {
+      ...self,
       hub: this.link.status,
       mode: this.link.mode,
       user: this.link.user,
@@ -2079,6 +2120,11 @@ export class Daemon {
         return send(res, 200, await this.callTool(tool, call.data));
       }
       if (req.method === "GET" && path === "/local/status") return send(res, 200, { ...this.status(), host: hostname() });
+      if (req.method === "POST" && path === "/local/update-check") {
+        if (!this.updates.enabled) return send(res, 409, this.updates.offReason());
+        return send(res, 200, await this.updates.checkNow());
+      }
+      if (req.method === "POST" && path === "/local/restart") return this.restartRoute(req, res);
       if (req.method === "GET" && path === "/local/goals") {
         if (!this.link?.credentials()) throw new HttpError(409, "not logged in to a hub; run: mesh login");
         const live = await this.link.rpc<{ goals: unknown[] }>("GET", "/v1/live");
@@ -2125,6 +2171,28 @@ export class Daemon {
       if (status === 500) this.deps.log(`error: ${String(e)}`);
       send(res, status, { error: e instanceof Error ? e.message : String(e) });
     }
+  }
+
+  /**
+   * RL-33: `POST /local/restart`: answer 202, then shut down and re-execute on the installed mesh
+   * (`deps.restart`, given by src/up.ts). Every session holds the daemon key, so each call is logged
+   * and a second one within 30 s of the last is refused; the time is kept in the store, so the limit
+   * holds across the re-execution.
+   */
+  private restartRoute(req: IncomingMessage, res: ServerResponse): void {
+    const restart = this.deps.restart;
+    if (!restart) throw new HttpError(501, "this daemon cannot restart itself");
+    const now = this.deps.now();
+    const last = Number(this.store.getKv(RESTART_KV) ?? Number.NaN);
+    const agent = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"].slice(0, 120) : "unknown";
+    if (Number.isFinite(last) && now - last >= 0 && now - last < RESTART_MIN_GAP_MS) {
+      this.deps.log(`restart refused: the last one was ${Math.round((now - last) / 1000)} s ago (user agent: ${agent})`);
+      throw new HttpError(429, `the daemon was restarted less than ${RESTART_MIN_GAP_MS / 1000} s ago; try again shortly`);
+    }
+    this.store.setKv(RESTART_KV, String(now));
+    this.deps.log(`restart requested (user agent: ${agent}); restarting in place as pid ${process.pid}`);
+    send(res, 202, { restarting: true, pid: process.pid });
+    restart();
   }
 
   /** Local requests only, from processes that know the key; never from a browser (plan §6.1). */

@@ -1,15 +1,16 @@
 // `mesh up`: the local daemon and its Solo hub, wired from the real modules. Outside every
 // boundary module, like src/main.ts, so it may import daemon, store, hub and cli; src/main.ts only
 // builds the real deps and registers the command, and tests import `upCommand` with temp paths.
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { listAgents, processRunner, stopBackground, toolShells, wakeBackground } from "./claude/index.ts";
 import { installService, loadConfig, parseArgs, pidAlive, reexec as realReexec, upgradeHeld, upgradeLockPath, webRootFor, type Command, type Io } from "./cli/index.ts";
-import { Daemon, defaultDeps, type DaemonDeps } from "./daemon/index.ts";
+import { releaseBase } from "./core/index.ts";
+import { Daemon, defaultDeps, type DaemonDeps, type UpdateOptions } from "./daemon/index.ts";
 import { buildHubConfig, startHub, type RunningHub } from "./hub/index.ts";
 import { desktopNotify, paneText, pasteToPane, sendKeyToPane, spawnDetached, terminalNotify } from "./mux/index.ts";
-import { notifyChannels, writeFileAtomic, type Credentials, type MeshPaths } from "./protocol/index.ts";
+import { notifyChannels, parseSemver, writeFileAtomic, type Credentials, type DaemonConfig, type MeshPaths } from "./protocol/index.ts";
 import { DaemonStore } from "./store/index.ts";
 
 export interface UpDeps {
@@ -114,6 +115,7 @@ export function upCommand(deps: UpDeps): Command {
         credentialsPath: p.credentials,
         ...(solo ? { solo: () => solo?.creds } : {}),
         version: deps.version,
+        update: updateOptions(config, env, p, deps.version, self[1] as string),
         deps: defaultDeps({
           listAgents: () => listAgents(),
           shells: (pids) => toolShells(pids),
@@ -172,6 +174,33 @@ export function upCommand(deps: UpDeps): Command {
       }
     },
   };
+}
+
+/**
+ * RL-33: the daemon's release check: where (`MESH_RELEASE_URL`, else the releases of `MESH_REPO`) and
+ * whether (off for `updateCheck: false`, `MESH_UPDATE_CHECK=off`, a source checkout, a version that
+ * does not parse), cached in `<stateDir>/update.json`.
+ */
+export function updateOptions(config: DaemonConfig, env: Record<string, string | undefined>, p: MeshPaths, version: string, script: string): UpdateOptions {
+  const offReason =
+    config.updateCheck === false ? "config" : env.MESH_UPDATE_CHECK === "off" ? "env" : isSourceCheckout(script) ? "checkout" : parseSemver(version) ? undefined : "version";
+  return { base: releaseBase(env), enabled: offReason === undefined, ...(offReason ? { offReason } : {}), cacheFile: join(p.stateDir, "update.json") };
+}
+
+/**
+ * A mesh started from a source checkout (`src/main.ts`, or `dist/main.mjs` of a checkout; an `npm link`
+ * install resolves to its checkout): the package root has `.git` or `src/main.ts`. The published
+ * package has neither.
+ */
+export function isSourceCheckout(script: string): boolean {
+  let real: string;
+  try {
+    real = realpathSync(script);
+  } catch {
+    return false;
+  }
+  const root = dirname(dirname(real));
+  return existsSync(join(root, ".git")) || existsSync(join(root, "src", "main.ts"));
 }
 
 async function startSolo(deps: UpDeps): Promise<{ hub: RunningHub; creds: Credentials }> {
