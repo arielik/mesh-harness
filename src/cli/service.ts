@@ -56,6 +56,9 @@ ExecStart=${q(s.node)} ${q(s.script)} up
 Environment=PATH=${s.path}
 Restart=on-failure
 RestartSec=3
+# Stopping or restarting the unit signals the daemon only, not the headless runs and tmux servers
+# it started (they share its cgroup); the daemon loads the runs again when it starts.
+KillMode=process
 
 [Install]
 WantedBy=default.target

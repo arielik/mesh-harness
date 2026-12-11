@@ -460,6 +460,8 @@ describe("service files (golden)", () => {
   const spec = { node: "/usr/bin/node", script: "/opt/mesh/dist/main.mjs", path: "/usr/local/bin:/usr/bin:/bin", logFile: "/home/dev/.local/state/mesh/daemon.log" };
   it("launchd plist", () => expect(launchdPlist(spec)).toMatchSnapshot());
   it("systemd unit", () => expect(systemdUnit(spec)).toMatchSnapshot());
+  it("systemd unit leaves the daemon's runs alone on a stop or restart (RL-33 REQ-UPD-20)", () =>
+    expect(systemdUnit(spec).split("\n")).toContain("KillMode=process"));
 });
 
 let haveTmux = true;

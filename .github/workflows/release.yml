@@ -1,7 +1,8 @@
 name: release
 
 # Push a tag vX.Y.Z (matching package.json's version) to publish:
-#   - a GitHub release with mesh-harness.tgz (the npm package) and install.sh, so
+#   - a GitHub release with mesh-harness.tgz (the npm package), install.sh, mesh-harness.json
+#     (the release manifest that `mesh upgrade` and the daemon's update check read) and SHA256SUMS, so
 #     curl -fsSL https://github.com/<owner>/<repo>/releases/latest/download/install.sh | sh works;
 #   - the hub image ghcr.io/<owner>/<repo>-hub:vX.Y.Z (and :latest);
 #   - the package on npm, only when the repository has an NPM_TOKEN secret.
@@ -40,16 +41,31 @@ jobs:
           pnpm pack --pack-destination out
           cp out/mesh-harness-*.tgz out/mesh-harness.tgz
           cp scripts/install.sh out/install.sh
+      - name: Release manifest and checksums
+        run: |
+          node scripts/release-manifest.ts out
+          (cd out && sha256sum mesh-harness-*.tgz mesh-harness.tgz install.sh > SHA256SUMS)
+          cat out/SHA256SUMS
       - name: The package installs and runs
         run: |
           MESH_PACKAGE="$PWD/out/mesh-harness.tgz" MESH_PREFIX="$RUNNER_TEMP/mesh" sh scripts/install.sh
           "$RUNNER_TEMP/mesh/bin/mesh" --version
           "$RUNNER_TEMP/mesh/bin/mesh" skill > "$RUNNER_TEMP/skill.md"
           grep -q '^name: mesh$' "$RUNNER_TEMP/skill.md"
+      - name: The package reinstalls itself
+        run: |
+          v="$(node -p 'require("./package.json").version')"
+          dir="$RUNNER_TEMP/mesh/lib/node_modules/mesh-harness"
+          before="$(stat -c %Y "$dir")"
+          sleep 1
+          "$RUNNER_TEMP/mesh/bin/mesh" upgrade --package "$PWD/out/mesh-harness.tgz" --no-restart --no-setup | tee "$RUNNER_TEMP/upgrade.txt"
+          grep -q "reinstalled mesh $v" "$RUNNER_TEMP/upgrade.txt"
+          after="$(stat -c %Y "$dir")"
+          [ "$after" -gt "$before" ] || { echo "the package folder was not replaced ($before, $after)"; exit 1; }
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" out/mesh-harness-*.tgz out/mesh-harness.tgz out/install.sh --title "$GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" out/mesh-harness-*.tgz out/mesh-harness.tgz out/install.sh out/mesh-harness.json out/SHA256SUMS --title "$GITHUB_REF_NAME" --generate-notes
       - name: npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

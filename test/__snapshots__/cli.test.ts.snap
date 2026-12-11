@@ -41,6 +41,9 @@ ExecStart=/usr/bin/node /opt/mesh/dist/main.mjs up
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Restart=on-failure
 RestartSec=3
+# Stopping or restarting the unit signals the daemon only, not the headless runs and tmux servers
+# it started (they share its cgroup); the daemon loads the runs again when it starts.
+KillMode=process
 
 [Install]
 WantedBy=default.target
