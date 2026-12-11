@@ -1,8 +1,19 @@
-import { KEY_HEADER, SayResponse, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult } from "../protocol/index.ts";
+import { KEY_HEADER, SayResponse, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult } from "../protocol/index.ts";
 
 export class DaemonUnreachable extends Error {
   constructor(port: number) {
     super(`the mesh daemon is not running on 127.0.0.1:${port}. Start it with: mesh up`);
+  }
+}
+
+/** The daemon answered with an error status (the message is its `error`; `body` the whole answer). */
+export class DaemonHttpError extends Error {
+  status: number;
+  body: Record<string, unknown>;
+  constructor(status: number, message: string, body: Record<string, unknown>) {
+    super(message);
+    this.status = status;
+    this.body = body;
   }
 }
 
@@ -31,7 +42,7 @@ export class DaemonClient {
       throw new DaemonUnreachable(this.port);
     }
     const json = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) throw new Error(json.error ?? `daemon returned ${res.status}`);
+    if (!res.ok) throw new DaemonHttpError(res.status, typeof json.error === "string" ? json.error : `daemon returned ${res.status}`, json);
     return json;
   }
 
@@ -122,6 +133,31 @@ export class DaemonClient {
   async status(): Promise<DaemonStatus> {
     return (await this.call("GET", "/local/status")) as DaemonStatus;
   }
+
+  /**
+   * RL-33: ask the daemon to look for a release now (at most once per 60 s; else its cached answer).
+   * Checks that are off throw a DaemonHttpError 409 whose body has `reason` (UpdateCheckOffReason).
+   */
+  async updateCheck(): Promise<{ checkedAt: number; update?: UpdateInfo; error?: string }> {
+    return (await this.call("POST", "/local/update-check")) as { checkedAt: number; update?: UpdateInfo; error?: string };
+  }
+
+  /** RL-33: the daemon restarts itself in place on the installed mesh (202). An older daemon: DaemonHttpError 404; too soon: 429. */
+  async restart(): Promise<{ restarting: boolean; pid: number }> {
+    return (await this.call("POST", "/local/restart")) as { restarting: boolean; pid: number };
+  }
+
+  /** RL-1: the daemon's headless runs (RL-33 counts the live ones). */
+  async runs(): Promise<RunFile[]> {
+    return ((await this.call("GET", "/local/runs")) as { runs?: RunFile[] }).runs ?? [];
+  }
+}
+
+/** RL-33: the `reason` of a 409 from `POST /local/update-check`, when it is one. */
+export function updateCheckOffReason(e: unknown): UpdateCheckOffReason | undefined {
+  if (!(e instanceof DaemonHttpError) || e.status !== 409) return undefined;
+  const r = e.body.reason;
+  return r === "config" || r === "env" || r === "checkout" || r === "version" ? r : undefined;
 }
 
 export interface DaemonStatus {
@@ -140,4 +176,10 @@ export interface DaemonStatus {
   oldPlugin?: number;
   /** RL-24: the fleet pause of the hub's last sync reply (missing from older daemons). */
   fleetPaused?: FleetPause;
+  /** RL-33: the daemon's version, process id and Node (missing from daemons older than 0.1.51). */
+  version?: string;
+  pid?: number;
+  node?: string;
+  /** RL-33: a release newer than the daemon, when one is known. */
+  update?: UpdateInfo;
 }
