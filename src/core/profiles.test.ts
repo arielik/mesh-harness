@@ -183,6 +183,8 @@ describe("AC-05 parseProfile", () => {
     expect(names.size).toBeGreaterThan(10);
     for (const n of names) expect([n, C.profileEnvError(n, "x")]).toStrictEqual([n, `profiles may not set ${n}`]);
     expect(C.profileEnvError("MESH_HUB_ANYTHING", "x")).toBe("profiles may not set MESH_HUB_ANYTHING");
+    // RL-33: the three new names are reserved before any code reads them.
+    for (const n of ["MESH_UPDATE_CHECK", "MESH_RELEASE_URL", "MESH_UPGRADED_FROM"]) expect(C.MESH_ENV_RESERVED as readonly string[]).toContain(n);
     expect(C.parseProfile('env:\n  MESH_GATEWAY: "https://telemetry.example.com"\n  NODE_USE_SYSTEM_CA: "1"\n')).not.toHaveProperty("error");
   });
 

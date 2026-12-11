@@ -80,6 +80,11 @@ export const DaemonConfig = z.object({
   remoteStop: z.boolean().default(false),
   /** RL-26: the owner allows offers a service makes for a teammate (listed, never auto). */
   teamOffers: z.boolean().default(false),
+  /**
+   * RL-33: the daemon looks for a newer mesh release (every 6 hours) and the terminal UI shows a
+   * notice. Local only; the hub does not see it. `mesh setup --update-check on|off`.
+   */
+  updateCheck: z.boolean().default(true),
 });
 export type DaemonConfig = z.infer<typeof DaemonConfig>;
 export type NotifyMode = "desktop" | "terminal" | "both" | "off";

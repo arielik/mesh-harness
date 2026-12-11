@@ -44,6 +44,7 @@ export function newConfig(port?: number): DaemonConfig {
     assignments: "deliver",
     remoteStop: false,
     teamOffers: false,
+    updateCheck: true,
   };
 }
 

@@ -118,6 +118,9 @@ export const MESH_ENV_RESERVED = [
   "MESH_TOOL_RULES",
   "MESH_VERSION",
   "MESH_NO_SETUP",
+  "MESH_UPDATE_CHECK",
+  "MESH_RELEASE_URL",
+  "MESH_UPGRADED_FROM",
 ] as const;
 const ENV_RESERVED_PREFIXES = ["MESH_HUB_", "CLAUDE_", "ANTHROPIC_", "GIT_", "LD_", "DYLD_"] as const;
 const ENV_RESERVED = new Set<string>([

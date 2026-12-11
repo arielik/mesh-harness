@@ -4,6 +4,7 @@
 
 import { z } from "zod";
 import { LedgerAgentStep, LedgerGoal, LedgerLine, LedgerPlan, LedgerStep } from "./ledger.ts";
+import { ReleaseManifest } from "./update.ts";
 
 /** A hub event as served by GET /v1/events and included by `mesh ledger export --events`. */
 export const HubEvent = z.object({
@@ -27,5 +28,6 @@ export function jsonSchemas(): Record<string, unknown> {
     "ledger-agent-step": gen(LedgerAgentStep, "ledger-agent-step", "mesh.ledger.v1 workflow agent record (front matter of .mesh/goals/<key>/steps/<role>.md)"),
     "ledger-line": gen(LedgerLine, "ledger-line", "one line of `mesh ledger export` (JSONL)"),
     "hub-event": gen(HubEvent, "hub-event", "one hub event (GET /v1/events)"),
+    "release-manifest": gen(ReleaseManifest, "release-manifest", "mesh-harness.json, the release manifest a releases mirror serves (RL-33)"),
   };
 }

@@ -1,0 +1,49 @@
+{
+  "$id": "https://mesh.local/schemas/release-manifest.json",
+  "title": "mesh-harness.json, the release manifest a releases mirror serves (RL-33)",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\\+([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?$",
+      "description": "the release's version, e.g. 0.1.52"
+    },
+    "package": {
+      "type": "string",
+      "pattern": "^mesh-harness-[0-9A-Za-z.+-]+\\.tgz$",
+      "description": "file name of the npm package in the same release, e.g. mesh-harness-0.1.52.tgz"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of that file, lower-case hex"
+    },
+    "hooksVersion": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "HOOKS_VERSION of that release"
+    },
+    "schema": {
+      "description": "the hub database schema version of that release, for information",
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "engines": {
+      "description": "package.json engines.node of that release, e.g. ^22.13.0 || >=24",
+      "type": "string"
+    },
+    "publishedAt": {
+      "description": "when the release was made (ISO 8601)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "version",
+    "package",
+    "sha256",
+    "hooksVersion"
+  ]
+}
