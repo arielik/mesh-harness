@@ -3,7 +3,7 @@
 
 import { z } from "zod";
 import { AcState, ArtifactKind, ArtifactMediaType, Failure, Findings, PlanAc, PlanStep, Verdict } from "./goal.ts";
-import { DisposeRequest, SpotCheckRequest } from "./hub.ts";
+import { DisposeRequest, SpotCheckRequest, StageDecideRequest } from "./hub.ts";
 import { ReviewRecord } from "./review.ts";
 
 export const TOOLS = {
@@ -114,6 +114,11 @@ export const TOOLS = {
     description:
       "For a spot-check step only (a debrief whose context has a spot-check input): record your person's verdict on one sampled decision at once. sample is its number; verdict agree or disagree; answer is the person's own words, verbatim; reason is the verdict's reason; expected (with disagree) is the decision the person would have taken. Never decide for the person; the step still ends with mesh_review and mesh_done.",
     input: SpotCheckRequest.omit({ sid: true }).shape,
+  },
+  mesh_decide: {
+    description:
+      "For a headless step whose plan names a review of another goal (decides_for) only: decide open items of that review as your agent. review is that step id; each disposition is accepted, deferred (with until YYYY-MM-DD) or dismissed, with the item's fingerprint and a reason; accepted may carry requires. The hub applies all or none: it refuses an item a person already decided, one outside the step's severity list or longest deferral, and every decision while your agent is suspended. A person may overrule each decision.",
+    input: StageDecideRequest.omit({ agent: true, sid: true }).shape,
   },
 } as const;
 

@@ -11,12 +11,14 @@ const BUDGET_PLACEHOLDER = z.string().regex(/^\{[a-z][a-z0-9_]*\}$/);
 
 /**
  * RL-1: a step of a template. As a plan step, but `agent` and `profile` may hold placeholders
- * ("{agent}", "{profile}") that `instantiate` fills from `params`. RL-7: `budget.turns` and
+ * ("{agent}", "{profile}") that `instantiate` fills from `params` (RL-34: and `decides_for`). RL-7: `budget.turns` and
  * `budget.minutes` may each be a single placeholder too.
  */
 export const PresetStep = PlanStep.extend({
   agent: z.string().min(1).max(100).optional(),
   profile: z.string().min(1).max(100).optional(),
+  /** RL-34: may hold a placeholder ("{review_step}"). */
+  decides_for: z.string().min(1).max(100).optional(),
   budget: z
     .object({
       turns: z.union([StepBudget.shape.turns.unwrap(), BUDGET_PLACEHOLDER]).optional(),
@@ -282,7 +284,7 @@ export function instantiate(
     return step;
   });
   for (const step of steps) {
-    for (const v of [step.agent, step.profile]) {
+    for (const v of [step.agent, step.profile, step.decides_for]) {
       const left = v === undefined ? null : /\{([a-z][a-z0-9_]*)\}/.exec(v);
       if (left) throw new Error(`preset ${p.name}: unknown parameter {${left[1]}} in step ${step.id}`);
     }

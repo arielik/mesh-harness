@@ -481,6 +481,33 @@ export const OverruleRequest = z
   .strict();
 export type OverruleRequest = z.infer<typeof OverruleRequest>;
 
+/** RL-34: one decision of `POST /v1/steps/:id/stage-decisions` (no `confirmed`, no `link`). */
+export const RemoteDisposition = RecordDisposition.omit({ link: true }).extend({ disposition: z.enum(["accepted", "deferred", "dismissed"]) }).strict();
+export type RemoteDisposition = z.infer<typeof RemoteDisposition>;
+
+/**
+ * RL-34: body of `POST /v1/steps/:id/stage-decisions`: the held `decides_for` step decides open
+ * items of `review`, a debrief step of another goal. The MCP tool and the CLI add `agent` and `sid`.
+ */
+export const StageDecideRequest = z
+  .object({
+    review: z.string().regex(/^G[0-9]+\.[a-z0-9][a-z0-9-]{0,39}$/, "review is a step id (G<n>.<id>)"),
+    dispositions: z.array(RemoteDisposition).min(1).max(50),
+    agent: ReviewUpload.shape.agent,
+    sid: z.string().optional(),
+  })
+  .strict();
+export type StageDecideRequest = z.infer<typeof StageDecideRequest>;
+
+/** RL-34: reply of `POST /v1/steps/:id/stage-decisions`. */
+export interface StageDecideResult {
+  step: string;
+  review: string;
+  round: number;
+  lineage: string;
+  applied: { fp: string; disposition: Disposition; from: ItemState }[];
+}
+
 /** RL-31: a hub record that an agent decider (key, and hash when set) may not decide. */
 export const DeciderSuspension = z.object({
   key: z.string(),
@@ -961,7 +988,7 @@ export interface FleetView {
 }
 
 /** RL-11: the feature names `GET /healthz` reports (sorted; a release adds names, never removes one). */
-export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "alert-notify", "changes", "commits", "debrief-sla", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "overlap-policy", "preset-check", "profile-fit", "pulse-runs", "questions-list", "review-decisions", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
+export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "alert-notify", "changes", "commits", "debrief-sla", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "overlap-policy", "preset-check", "profile-fit", "pulse-runs", "questions-list", "review-decisions", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
 
 /** RL-30: how a subagent run ended, from its workflow state (REQ-AGRUN-6). */
 export const AgentOutcome = z.enum(["ok", "failed", "cancelled", "unknown"]);

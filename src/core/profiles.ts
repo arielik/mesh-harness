@@ -186,7 +186,9 @@ export function profileSnapshot(name: string, base: ProfileBase, settings: Profi
   return { name, base, sha256: profileSha256(base, settings, push), settings, ...(push ? { push } : {}) };
 }
 
-const MESH_RULES: ReadonlySet<string> = new Set(MESH_TOOL_RULES);
+/** RL-34: mesh tools a registered profile MAY allow besides MESH_TOOL_RULES (every headless profile's). */
+const OPT_IN_MESH_RULES = ["mcp__mesh__mesh_decide"] as const;
+const MESH_RULES: ReadonlySet<string> = new Set([...MESH_TOOL_RULES, ...OPT_IN_MESH_RULES]);
 const meshRuleRefused = (r: string) => r === "mcp__mesh" || (r.startsWith("mcp__mesh__") && !MESH_RULES.has(r));
 
 /** Parse and check a registered profile's YAML text. */

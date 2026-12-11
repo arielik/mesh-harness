@@ -17,7 +17,7 @@ import { loadConfig, parseArgs, type CliEnv } from "./context.ts";
 import { clearCredentials, HubClient, hubFetch, installId, loadCredentials, saveCredentials } from "./hub-client.ts";
 import { isRemoteShell, login } from "./login.ts";
 import { artifactCommand, profileCommand } from "./artifact-commands.ts";
-import { itemsCommand } from "./review-commands.ts";
+import { decideCommand, itemsCommand } from "./review-commands.ts";
 import { autoNickname, machineCommand, machinesCommand, setNickname } from "./machine-commands.ts";
 import { deciderCommand } from "./decider-commands.ts";
 import { renderGoal } from "./show.ts";
@@ -683,6 +683,7 @@ export function hubCommands(c: CliEnv): Command[] {
     profileCommand(c),
     artifactCommand(c),
     itemsCommand(c),
+    decideCommand(c),
     answerCommand(c),
     autopilotCommand(c),
     machinesCommand(c, "machines"),

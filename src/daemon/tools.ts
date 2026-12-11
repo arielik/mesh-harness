@@ -35,6 +35,8 @@ import {
   type DisposeResult,
   type SpotCheckRequest,
   type SpotCheckResult,
+  type StageDecideRequest,
+  type StageDecideResult,
   type DoneResult,
   type FleetView,
   type GoalAssignResult,
@@ -546,6 +548,28 @@ async function dispatch(host: ToolHost, s: Session, tool: ToolName, rawArgs: Rec
       }
       const tail = r.left > 0 ? ` ${r.left} sample(s) left.` : " No sample left: submit the review record with mesh_review (items [], dispositions []), then call mesh_done.";
       return ok(`Recorded sample ${r.sample.n}: ${r.sample.verdict?.verdict ?? a.verdict}.${tail}`);
+    }
+    case "mesh_decide": {
+      if (!s.step) return fail("this session holds no step");
+      // Never queued: a decision is applied at once or refused, so the hub is checked at once.
+      if (host.link.offline) await host.link.flush({ probeNow: true });
+      const a = args as unknown as Pick<StageDecideRequest, "review" | "dispositions">;
+      const secrets = host.secrets?.() ?? [];
+      const run = host.runOf?.(s.sid);
+      const body = {
+        review: a.review,
+        dispositions: a.dispositions.map((d) => ({ ...d, reason: redactSecrets(d.reason, secrets).text })),
+        ...(run?.agent ? { agent: { key: run.agent.key, hash: run.agent.hash } } : {}),
+        sid: s.sid,
+      };
+      let r: StageDecideResult;
+      try {
+        r = await host.link.rpc<StageDecideResult>("POST", `/v1/steps/${encodeURIComponent(s.step)}/stage-decisions`, body, key);
+      } catch (e) {
+        if (isOffline(e)) return fail(`the hub is offline; the decisions were not recorded. ${OFFLINE_TAIL}`);
+        throw e;
+      }
+      return ok(`Decided ${r.applied.length} item(s) of ${r.review}: ${r.applied.map((x) => `${x.fp} ${x.disposition} (was ${x.from})`).join(", ")}.`);
     }
     case "mesh_ask": {
       const r = await orQueue(host, "/v1/questions", { text: args.question, sid: s.sid, ...(s.step ? { step: s.step } : {}) }, key, "mesh_ask", s.cwd);

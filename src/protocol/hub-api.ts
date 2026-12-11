@@ -45,6 +45,7 @@ import {
   RetargetRequest,
   RevertRequest,
   OverruleRequest,
+  StageDecideRequest,
   DeciderRequest,
   ReviewUpload,
   RunReport,
@@ -608,6 +609,14 @@ export const HUB_API: readonly HubApiRoute[] = [
     scope: "goals:read",
     tag: "steps",
     summary: "The decisions agents made in a stage, every round, with the item and whether a person may overrule each (RL-31).",
+  },
+  {
+    method: "POST",
+    path: "/v1/steps/:id/stage-decisions",
+    rule: "member",
+    tag: "steps",
+    body: StageDecideRequest,
+    summary: "The held headless step whose plan names a debrief of another goal (decides_for) decides that debrief's open items, as a stage decision of its agent (RL-34).",
   },
   {
     method: "POST",

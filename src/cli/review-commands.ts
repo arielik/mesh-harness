@@ -1,8 +1,11 @@
 // RL-2: `mesh items` (the items of a review lineage, with their states). RL-4: `mesh debrief`.
+// RL-34: `mesh decide` (a decides_for run decides items of another goal's review).
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { skillStatus } from "../claude/index.ts";
 import { lineageRepo, repoName, runOf } from "../core/index.ts";
-import { MESH_DEBRIEF_SKILL, Severity, type DebriefView, type ItemView, type RetargetResult, type SinkResult, type Step, type StepView, type StoredReview } from "../protocol/index.ts";
+import { MESH_DEBRIEF_SKILL, RunFile, Severity, type DebriefView, type StageDecideResult, type ItemView, type RetargetResult, type SinkResult, type Step, type StepView, type StoredReview } from "../protocol/index.ts";
 import type { Command } from "./commands.ts";
 import { parseArgs, type CliEnv } from "./context.ts";
 import { HubCallError, HubClient } from "./hub-client.ts";
@@ -205,6 +208,51 @@ export function itemsCommand(c: CliEnv): Command {
         // RL-10: the target repo after the path when it is not the lineage repo.
         const where = (i: ItemView) => (i.repo !== undefined && i.repo !== lineageRepo(lineage) ? `${i.path ?? "-"} → ${i.repo}` : (i.path ?? "-"));
         for (const i of shown) c.io.out(`${i.fp}  ${i.state}  ${i.severity}  ${i.rule}  ${where(i)}  ${i.title}`);
+        return 0;
+      } catch (e) {
+        if (!(e instanceof HubCallError)) throw e;
+        c.io.err(e.message);
+        return 1;
+      }
+    },
+  };
+}
+
+/** RL-34: the agent of the headless run `runId` (its run file), or undefined. */
+function runAgent(stateDir: string, runId: string | undefined): { key: string; hash: string } | undefined {
+  if (!runId || runId.includes("/") || runId.includes("..")) return undefined;
+  try {
+    const run = RunFile.safeParse(JSON.parse(readFileSync(join(stateDir, "runs", runId, "run.json"), "utf8")));
+    return run.success && run.data.agent ? { key: run.data.agent.key, hash: run.data.agent.hash } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const DECIDE_USAGE = "usage: mesh decide <review-step> <fingerprint> accepted|deferred|dismissed --reason <text> [--until YYYY-MM-DD] [--requires fp,fp] [--step <held step>]";
+
+/** RL-34: `mesh decide`: one decision of the held decides_for step (default $MESH_STEP) on an item of another goal's review. */
+export function decideCommand(c: CliEnv): Command {
+  return {
+    name: "decide",
+    help: DECIDE_USAGE,
+    summary: "a headless run whose plan names a review of another goal decides one of its open items: <review-step> <fp> accepted|deferred|dismissed --reason <text>",
+    async run(args) {
+      const a = parseArgs(args, ["reason", "until", "requires", "step"]);
+      const [review, fingerprint, disposition] = a.positional;
+      const reason = a.str("reason");
+      const step = a.str("step") ?? c.env.MESH_STEP;
+      if (!review || !fingerprint || !disposition || a.positional.length > 3 || !reason || !step) {
+        c.io.err(DECIDE_USAGE);
+        return 2;
+      }
+      const until = a.str("until");
+      const requires = a.str("requires");
+      const agent = runAgent(c.paths.stateDir, c.env.MESH_RUN);
+      const d = { fingerprint, disposition, reason, ...(until ? { until } : {}), ...(requires ? { requires: requires.split(",").filter(Boolean) } : {}) };
+      try {
+        const r = await HubClient.from(c.paths).post<StageDecideResult>(`/v1/steps/${encodeURIComponent(step)}/stage-decisions`, { review, dispositions: [d], ...(agent ? { agent } : {}) });
+        for (const x of r.applied) c.io.out(`decided ${x.fp}: ${x.disposition} (was ${x.from})`);
         return 0;
       } catch (e) {
         if (!(e instanceof HubCallError)) throw e;

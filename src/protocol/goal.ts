@@ -560,6 +560,11 @@ export const StepPolicy = z.object({
     .optional(),
   /** RL-31: the longest deferral (days from today) a consuming stage may record. */
   max_defer_days: z.number().int().min(1).max(365).optional(),
+  /** RL-34: the debrief step of another goal (full id, `G12.review`) whose open items this headless step may decide. */
+  decides_for: z
+    .string()
+    .regex(/^G[0-9]+\.[a-z0-9][a-z0-9-]{0,39}$/, "decides_for names a step of another goal (G<n>.<id>)")
+    .optional(),
   /** RL-31: a headless stage that fails, parks or does not start becomes skipped (its dependants go on). */
   skip_on_fail: z.literal(true).optional(),
   /** RL-31: with skip_on_fail, how long the stage may wait ready or stay paused (5m to 7d). */

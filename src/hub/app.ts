@@ -36,6 +36,7 @@ import {
   ReadRequest,
   RevertRequest,
   OverruleRequest,
+  StageDecideRequest,
   DeciderRequest,
   LoginDirect,
   MachineLabels,
@@ -638,6 +639,8 @@ export function buildRoutes(svc: HubService): Route[] {
     // RL-31: a person (or a service acting for one) overrules a stage decision; the stage's decisions.
     forPerson(r("POST", "/v1/steps/:id/dispositions/overrule", "member", async (c, a) => c.json(await svc.overruleDisposition(a, param(c, "id"), await body(c, OverruleRequest))), "goals:decide"), { required: true, roles: ["admin"] }),
     r("GET", "/v1/steps/:id/stage-decisions", "member", async (c) => c.json(await svc.stageDecisions(param(c, "id"))), "goals:read"),
+    // RL-34: a decides_for step decides open items of another goal's debrief.
+    r("POST", "/v1/steps/:id/stage-decisions", "member", async (c, a) => c.json(await svc.stageDecide(a, param(c, "id"), await body(c, StageDecideRequest)))),
     // RL-31: decider suspension.
     forPerson(r("POST", "/v1/deciders/suspend", "member", async (c, a) => c.json(await svc.suspendDecider(a, await body(c, DeciderRequest)), 201), "goals:decide"), { required: true }),
     forPerson(r("POST", "/v1/deciders/lift", "member", async (c, a) => c.json(await svc.liftDecider(a, await body(c, DeciderRequest))), "goals:decide"), { required: true, roles: ["approver", "admin"] }),

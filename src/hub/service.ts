@@ -241,6 +241,8 @@ import type {
   OverruleRequest,
   OverruleResult,
   StageDecisions,
+  StageDecideRequest,
+  StageDecideResult,
   StageDecisionView,
   DeciderRequest,
   DeciderSuspension,
@@ -516,6 +518,11 @@ const PLACEHOLDER = /\uE000\d+\uE000/g;
 /** RL-31: a stage: a consuming step that is not a debrief. */
 function isStage(p: StepPolicy | undefined): boolean {
   return p?.consumes !== undefined && p.mode !== "debrief";
+}
+
+/** RL-34: a step that decides items of another goal's debrief (`decides_for`); its decisions are stage decisions. */
+function decidesRemote(p: StepPolicy | undefined): boolean {
+  return p?.decides_for !== undefined;
 }
 
 /** RL-31: a stage decision: a `stage` disposition by an agent decider. */
@@ -2296,9 +2303,9 @@ export class HubService {
   async overruleDisposition(actor: Actor, id: string, b: OverruleRequest): Promise<OverruleResult> {
     return await this.goalTx(async () => {
       const step = await this.stepOr404(id, true);
-      if (!isStage(step.policy)) throw refuse(409, "not-a-stage", `${step.id} is not a stage (a consuming step that is not a debrief)`);
+      if (!isStage(step.policy) && !decidesRemote(step.policy)) throw refuse(409, "not-a-stage", `${step.id} is not a stage (a consuming step that is not a debrief, or a decides_for step)`);
       const goal = await this.goalOr404(step.goal);
-      if (!(await this.isOverruler(actor, goal))) throw refuse(403, "not-overruler", `only the owner of ${goal.id}, the assignee of its review or an admin overrules a decision of ${step.id}`);
+      if (!(await this.isOverruler(actor, goal)) && !(await this.isRemoteOverruler(actor, step))) throw refuse(403, "not-overruler", `only the owner of ${goal.id}, the assignee of its review or an admin overrules a decision of ${step.id}`);
       const fp = b.fingerprint;
       const d = await this.decidingStageDecision(step.id, fp);
       if (!d || d.decider.kind !== "agent") throw refuse(404, "no-stage-decision", `${step.id} has no decision of ${fp} to overrule`);
@@ -2361,11 +2368,107 @@ export class HubService {
     });
   }
 
+  /** RL-34: an overruler of the goal whose debrief a `decides_for` step decides for. */
+  private async isRemoteOverruler(actor: Actor, step: Step): Promise<boolean> {
+    const review = step.policy?.decides_for;
+    const goal = review === undefined ? undefined : await this.store.getGoal(review.slice(0, review.indexOf(".")));
+    return goal !== undefined && (await this.isOverruler(actor, goal));
+  }
+
+  /**
+   * RL-34 `POST /v1/steps/:id/stage-decisions`: the held headless step whose plan names `review`
+   * (`decides_for`), a debrief of another goal, decides open items of that debrief. Each is a stage
+   * decision of the run's agent, recorded in this step's goal and round, under this step's `may_set`
+   * and caps. All or nothing.
+   */
+  async stageDecide(actor: Actor, id: string, b: StageDecideRequest): Promise<StageDecideResult> {
+    return await this.goalTx(async () => {
+      const step = await this.stepOr404(id, true);
+      const p = step.policy;
+      if (step.state !== "claimed" && step.state !== "paused") throw refuse(409, "not-held", `${step.id} is ${step.state}; only a held step decides`);
+      if (step.holderUser !== actor.userId) throw refuse(403, "not-holder", `${step.id} is held by ${step.holderUser}`);
+      if (b.sid) this.refuseForeign(await this.callerMachine(actor, b.sid), b.sid);
+      if (p?.decides_for !== b.review) throw refuse(403, "not-named", `the plan of ${step.id} does not name ${b.review} (decides_for: ${p?.decides_for ?? "none"})`);
+      const review = await this.store.getStep(b.review);
+      if (!review) throw refuse(404, "no-review", `no step ${b.review}`);
+      if (!isDebrief(review.policy) || review.goal === step.goal) throw refuse(409, "not-a-review", `${review.id} is not a debrief step of another goal`);
+      const goal = await this.goalOr404(step.goal);
+      const reviewGoal = await this.goalOr404(review.goal);
+      const assignee = debriefAssignee(review.policy, reviewGoal.ownerId);
+      if (goal.ownerId !== reviewGoal.ownerId && goal.ownerId !== assignee)
+        throw refuse(403, "not-reviewer", `the owner of ${goal.id} (${goal.ownerId}) is neither the owner of ${reviewGoal.id} nor the assignee of ${review.id}`);
+      const decider = await this.deciderOf(step, actor, b.agent);
+      if (decider.kind === "agent" && coveredBy(await this.store.listDeciderSuspensions(), decider)) throw refuse(409, "decider-suspended", `decider ${decider.key} is suspended`);
+
+      const set = await this.debriefSet(review, reviewGoal, await this.store.listSteps({ goal: reviewGoal.id }));
+      const lineage = set.lineage ?? lineageOf(reviewGoal, review);
+      const consumes: readonly ItemState[] = review.policy?.consumes ?? DEBRIEF_CONSUMES;
+      const now = this.now();
+      const today = new Date(now).toISOString().slice(0, 10);
+      const n = (step.rounds?.length ?? 0) + 1;
+      const problems: string[] = [];
+      const rows = new Map<string, ItemRow>();
+      for (const d of b.dispositions) {
+        const fp = d.fingerprint;
+        const row = set.fps.has(fp) ? await this.store.getItem(lineage, fp) : undefined;
+        let problem: string | undefined;
+        if (d.requires && d.disposition !== "accepted") problem = "requires is only for accepted";
+        else if (!p.may_set?.includes(d.disposition)) problem = `${step.id} may not set ${d.disposition} (may_set: ${p.may_set?.join(", ") ?? "none"})`;
+        else if (d.disposition === "deferred" && !d.until) problem = "deferred needs until (YYYY-MM-DD)";
+        else if (rows.has(fp)) problem = "listed twice";
+        else if (!row) problem = `no item ${fp} in the review of ${review.id}`;
+        else if (!consumes.includes(row.state)) problem = `item ${fp} is ${row.state}; ${review.id} acts on ${consumes.join(", ")}`;
+        else problem = stageCapProblem(p, row, d, today, step.id) ?? (await this.personDecided(lineage, row, [goal.id, reviewGoal.id]));
+        if (row && !rows.has(fp)) rows.set(fp, row);
+        if (problem) problems.push(`disposition of ${fp}: ${problem}`);
+      }
+      if (problems.length) {
+        const e = refuse(422, "stage-decide-invalid", `the decisions have ${problems.length} problem(s): ${problems.join("; ")}`);
+        e.problems = problems;
+        throw e;
+      }
+
+      const seenAt = { goal: goal.id, step: step.id, round: n, at: now };
+      const ix = await this.findingIndex(lineage);
+      const applied: StageDecideResult["applied"] = [];
+      for (const d of b.dispositions) {
+        const row = rows.get(d.fingerprint) as ItemRow;
+        await this.applyDisposition(lineage, row, d, decider, "stage", seenAt, undefined, ix);
+        applied.push({ fp: d.fingerprint, disposition: d.disposition, from: row.state });
+      }
+      for (const a of applied) {
+        await this.emit({
+          at: now,
+          type: "item.disposed",
+          user: actor.userId,
+          goal: goal.id,
+          step: step.id,
+          payload: { lineage, fp: a.fp, disposition: a.disposition, from: a.from, decider: decider.kind, via: "stage", round: n, review: review.id },
+        });
+      }
+      if (applied.some((a) => a.disposition === "dismissed")) await this.calibrationAfterDismissal(lineage, goal.id, now);
+      if (decider.kind === "agent" && decider.hash && goal.trial !== true && this.config.spotChecks) await this.spotCheckSample({ key: decider.key, hash: decider.hash }, lineage, goal.id, step.id, n, now, applied);
+      return { step: step.id, review: review.id, round: n, lineage, applied };
+    });
+  }
+
+  /**
+   * RL-34: `decided by <user>` when a person decided the item in one of `goals` (a disposition or a
+   * revert), or the item's latest deciding entry is a person's overrule (any goal); else undefined.
+   */
+  private async personDecided(lineage: string, row: ItemRow, goals: readonly string[]): Promise<string | undefined> {
+    const history = await this.store.itemHistory(lineage, row.fp);
+    const person = history.filter((h) => h.kind !== "fold" && h.decider.kind === "person" && goals.includes(h.goal)).at(-1);
+    if (person && person.kind !== "fold" && person.decider.kind === "person") return `decided by ${person.decider.user}`;
+    const over = await this.overruleGuard(lineage, row, { disposition: row.state as Disposition });
+    return over === undefined ? undefined : `decided by ${over.slice("overruled by ".length)}`;
+  }
+
   /** RL-31 `GET /v1/steps/:id/stage-decisions`: a stage's decisions, every round, with the item and whether a person may overrule each. */
   async stageDecisions(id: string): Promise<StageDecisions> {
     return this.store.tx(async () => {
       const step = await this.stepOr404(id, true);
-      if (!isStage(step.policy)) throw refuse(409, "not-a-stage", `${step.id} is not a stage (a consuming step that is not a debrief)`);
+      if (!isStage(step.policy) && !decidesRemote(step.policy)) throw refuse(409, "not-a-stage", `${step.id} is not a stage (a consuming step that is not a debrief, or a decides_for step)`);
       const rows = (await this.store.listDispositions({ step: step.id })).filter(isStageDecision);
       const decisions: StageDecisionView[] = [];
       for (const r of rows) {

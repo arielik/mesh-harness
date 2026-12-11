@@ -10,7 +10,7 @@ const full = (goal: string, id: string) => (id.includes(".") ? id : `${goal}.${i
 
 /** The policy fields of a plan step, without the undefined ones. */
 export function policyOf(p: PlanStep): StepPolicy | undefined {
-  const keys = ["role", "acs", "blind", "reads", "forbid", "contract", "max_rounds", "park_on", "route", "target", "must_cover", "worktree", "reworks", "gate", "mode", "agent", "profile", "budget", "inputs", "output", "when", "consumes", "may_set", "assignee", "sink", "sla", "auto_accept", "may_decide", "max_defer_days", "skip_on_fail", "start_within"] as const;
+  const keys = ["role", "acs", "blind", "reads", "forbid", "contract", "max_rounds", "park_on", "route", "target", "must_cover", "worktree", "reworks", "gate", "mode", "agent", "profile", "budget", "inputs", "output", "when", "consumes", "may_set", "assignee", "sink", "sla", "auto_accept", "may_decide", "max_defer_days", "skip_on_fail", "start_within", "decides_for"] as const;
   const out: Record<string, unknown> = {};
   for (const k of keys) if (p[k] !== undefined) out[k] = p[k];
   // RL-9: the sink's topic is stored as a topic name (trimmed, lowercased).
@@ -22,6 +22,9 @@ export function policyOf(p: PlanStep): StepPolicy | undefined {
   }
   return Object.keys(out).length ? (out as StepPolicy) : undefined;
 }
+
+/** RL-34: what a `decides_for` step may set on another goal's items. */
+const REMOTE_SET: ReadonlySet<string> = new Set(["accepted", "deferred", "dismissed"]);
 
 /** RL-4: the item states a debrief step acts on when its plan names none. */
 export const DEBRIEF_CONSUMES = ["open", "confirmed"] as const;
@@ -94,11 +97,19 @@ export function validatePolicies(planSteps: readonly PlanStep[], acs: readonly P
         if (!s.consumes?.includes("confirmed")) errors.push(`step "${s.id}": auto_accept needs confirmed in consumes`);
       }
     }
-    // RL-31: caps and skip_on_fail are for a consuming stage that is not a debrief.
+    // RL-34: a step that decides items of another goal's debrief.
+    const remote = s.decides_for !== undefined;
+    if (remote) {
+      if (s.mode !== "headless") errors.push(`step "${s.id}": decides_for needs mode: headless`);
+      if (s.consumes !== undefined) errors.push(`step "${s.id}": decides_for and consumes do not go together`);
+      if (!s.may_set) errors.push(`step "${s.id}": decides_for needs may_set`);
+      else if (s.may_set.some((d) => !REMOTE_SET.has(d))) errors.push(`step "${s.id}": decides_for may set only accepted, deferred, dismissed`);
+    }
+    // RL-31: caps and skip_on_fail are for a consuming stage that is not a debrief (RL-34: or a decides_for step).
     const stage = s.consumes !== undefined && s.mode !== "debrief";
-    if (s.may_decide !== undefined && !stage) errors.push(`step "${s.id}": may_decide needs a consuming stage that is not a debrief`);
+    if (s.may_decide !== undefined && !stage && !remote) errors.push(`step "${s.id}": may_decide needs a consuming stage that is not a debrief`);
     if (s.max_defer_days !== undefined) {
-      if (!stage) errors.push(`step "${s.id}": max_defer_days needs a consuming stage that is not a debrief`);
+      if (!stage && !remote) errors.push(`step "${s.id}": max_defer_days needs a consuming stage that is not a debrief`);
       else if (!s.may_set?.includes("deferred")) errors.push(`step "${s.id}": max_defer_days needs deferred in may_set`);
     }
     if (s.skip_on_fail !== undefined && !(stage && s.mode === "headless")) errors.push(`step "${s.id}": skip_on_fail needs a headless consuming stage`);
@@ -108,7 +119,7 @@ export function validatePolicies(planSteps: readonly PlanStep[], acs: readonly P
       errors.push(`step "${s.id}": a gate step can't have output, consumes, may_set or when`);
       continue;
     }
-    if (s.may_set && !s.consumes) errors.push(`step "${s.id}": may_set needs consumes`);
+    if (s.may_set && !s.consumes && !remote) errors.push(`step "${s.id}": may_set needs consumes`);
     if (s.when && !s.consumes) errors.push(`step "${s.id}": when needs consumes (the item states it looks at)`);
     if (s.when && !s.when.open && !s.when.min_severity) errors.push(`step "${s.id}": when needs open: true or min_severity`);
     // RL-18: a spot-check debrief has no run by design (its default consumes is never used).
