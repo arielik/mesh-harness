@@ -3,33 +3,21 @@
 // isolated and offline on a fixture package with no dependencies; nothing reaches the network, and a
 // fake systemctl on PATH stands in for the real one.
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { HOOKS_VERSION, ReleaseManifest } from "../src/protocol/index.ts";
 import { releaseManifest } from "../scripts/release-manifest.ts";
+import { addRelease, fixtureTarball, isolatedNpmEnv, NODE_BIN, serveRelease, sha256 as sha, tempDirs } from "./helpers/release-kit.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 const INSTALL_SH = join(ROOT, "scripts", "install.sh");
-// The Node and npm install.sh runs with: the ones of this test's Node, else the first npm on PATH
-// (a test runner can run on a Node of its own that has no npm beside it).
-const NODE_BIN = [dirname(process.execPath), ...(process.env.PATH ?? "").split(":")].find((d) => d !== "" && existsSync(join(d, "npm")) && existsSync(join(d, "node")));
+// install.sh runs with NODE_BIN: this test's Node and its npm, else the first npm on PATH (a test
+// runner can run on a Node of its own that has no npm beside it).
 const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string; engines: { node: string } };
 
-const dirs: string[] = [];
-const tmp = () => {
-  const d = mkdtempSync(join(tmpdir(), "mesh-rl33-release-"));
-  dirs.push(d);
-  return d;
-};
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
-const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+const { tmp, cleanup } = tempDirs("mesh-rl33-release-");
+afterAll(cleanup);
 
 describe("release manifest (RL-33 AC-16)", () => {
   it("test_AC16_manifest_script", () => {
@@ -56,63 +44,12 @@ describe("release manifest (RL-33 AC-16)", () => {
   });
 });
 
-// ---- install.sh against a loopback release ----
+// ---- install.sh against a loopback release (test/helpers/release-kit.ts) ----
 
-/** A package named mesh-harness with no dependencies; its bin logs its arguments to $FIXTURE_LOG. */
-function fixturePackage(dir: string, version: string, withUpgrade: boolean): Buffer {
-  const p = join(dir, `src-${version}-${withUpgrade ? "new" : "old"}`, "package");
-  mkdirSync(p, { recursive: true });
-  writeFileSync(join(p, "package.json"), JSON.stringify({ name: "mesh-harness", version, bin: { mesh: "bin.js" } }));
-  writeFileSync(
-    join(p, "bin.js"),
-    `#!/usr/bin/env node
-const a = process.argv.slice(2);
-if (a[0] === "--version") { console.log(${JSON.stringify(version)}); process.exit(0); }
-if (process.env.FIXTURE_LOG) require("fs").appendFileSync(process.env.FIXTURE_LOG, a.join(" ") + "\\n");
-if (a[0] === "upgrade" && !${withUpgrade}) { console.log('mesh: unknown command "upgrade"'); process.exit(2); }
-process.exit(0);
-`,
-  );
-  chmodSync(join(p, "bin.js"), 0o755);
-  const tgz = join(dir, `mesh-harness-${version}-${withUpgrade}.tgz`);
-  execFileSync("tar", ["-czf", tgz, "-C", dirname(p), "package"]);
-  return readFileSync(tgz);
-}
-
-interface Release {
-  url: string;
-  requests: string[];
-  files: Map<string, Buffer>;
-  server: Server;
-}
-
-async function serve(files: Map<string, Buffer>): Promise<Release> {
-  const requests: string[] = [];
-  const server = createServer((req, res) => {
-    const path = req.url ?? "/";
-    requests.push(path);
-    const body = files.get(path);
-    if (body) res.writeHead(200, { "content-type": "application/octet-stream" }).end(body);
-    else res.writeHead(404).end("not found");
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/releases`, requests, files, server };
-}
-
-/** A release folder at `/releases/download/v<version>/` and, for the latest, its manifest. */
-function release(files: Map<string, Buffer>, version: string, tgz: Buffer, opts: { sums?: "good" | "bad" | "none"; manifest?: boolean } = {}) {
-  const name = `mesh-harness-${version}.tgz`;
-  const dir = `/releases/download/v${version}`;
-  files.set(`${dir}/${name}`, tgz);
-  files.set(`${dir}/mesh-harness.tgz`, tgz);
-  const sum = opts.sums === "bad" ? "0".repeat(64) : sha(tgz);
-  if (opts.sums !== "none") files.set(`${dir}/SHA256SUMS`, Buffer.from(`${sum}  ${name}\n${sum}  mesh-harness.tgz\n`));
-  if (opts.manifest !== false) {
-    const m = { version, package: name, sha256: sha(tgz), hooksVersion: HOOKS_VERSION };
-    files.set(`${dir}/mesh-harness.json`, Buffer.from(JSON.stringify(m)));
-    files.set("/releases/latest/download/mesh-harness.json", Buffer.from(JSON.stringify(m)));
-  }
-}
+/** The fixture package; its mesh logs its arguments to $FIXTURE_LOG. */
+const fixturePackage = (dir: string, version: string, withUpgrade: boolean): Buffer => fixtureTarball(dir, version, { upgrade: withUpgrade }).bytes;
+const serve = serveRelease;
+const release = addRelease;
 
 interface Run {
   code: number | null;
@@ -149,11 +86,7 @@ async function install(base: string, env: Record<string, string> = {}, setup = f
       MESH_PREFIX: prefix,
       MESH_RELEASE_URL: base,
       FIXTURE_LOG: log,
-      npm_config_userconfig: join(home, "npmrc"),
-      npm_config_globalconfig: join(home, "npmrc-global"),
-      npm_config_cache: join(home, "npm-cache"),
-      npm_config_offline: "true",
-      npm_config_update_notifier: "false",
+      ...isolatedNpmEnv(home),
       ...env,
     },
   });
@@ -186,7 +119,7 @@ describe.skipIf(NODE_BIN === undefined)(`install.sh with a loopback release (RL-
       expect(r.log).not.toMatch(/^setup/m);
       expect(r.systemctl).toBe("");
     } finally {
-      rel.server.close();
+      await rel.close();
     }
   });
 
@@ -202,7 +135,7 @@ describe.skipIf(NODE_BIN === undefined)(`install.sh with a loopback release (RL-
       expect(r.out).not.toContain("Installing into");
       expect(existsSync(join(r.prefix, "bin", "mesh"))).toBe(false);
     } finally {
-      rel.server.close();
+      await rel.close();
     }
   });
 
@@ -224,7 +157,7 @@ describe.skipIf(NODE_BIN === undefined)(`install.sh with a loopback release (RL-
       expect(r.systemctl).toContain("systemctl --user is-active --quiet mesh.service");
       expect(r.systemctl).not.toContain("restart");
     } finally {
-      rel.server.close();
+      await rel.close();
     }
   });
 
@@ -245,7 +178,7 @@ describe.skipIf(NODE_BIN === undefined)(`install.sh with a loopback release (RL-
       expect(bad.code).not.toBe(0);
       expect(bad.out).toContain("MESH_RELEASE_URL must be an https: URL");
     } finally {
-      rel.server.close();
+      await rel.close();
     }
   });
 });

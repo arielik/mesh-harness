@@ -1,0 +1,9 @@
+{
+  "name": "mesh-harness",
+  "version": "0.0.0",
+  "description": "RL-33 test fixture: stands in for the mesh-harness package (no dependencies). test/helpers/release-kit.ts sets version and fixture flags.",
+  "bin": {
+    "mesh": "dist/main.mjs"
+  },
+  "fixture": {}
+}
