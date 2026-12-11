@@ -512,3 +512,19 @@ Review: `docs/plans/reviews/2026-12-11-tui-update-available-r1.md`. Every claim 
 | C-24 | nit | Adopted. The manual notice names the install kind; the 409 carries a reason and the TUI has a text per reason. | Section 3 cases; section 4 table; routes table; AC-05, AC-07 |
 | C-25 | nit | Adopted as "neither": only `\x12`. | Section 4 key; REQ-UPD-9 |
 | C-26 | nit | Adopted. The route is logged and limited to once per 30 s. A caller cannot be named beyond "holds the key", so the log has the time and the request's user agent only. | Step 7; routes table; REQ-UPD-15; Risks; AC-13 |
+
+
+## Rollout result (2026-12-11)
+
+- **Built** by Opus agents, plan steps 1 to 9, on `feat/rl33-update-available`. Fable cold diff reviews: r1 changes requested (1 blocker, 1 major, 6 minor, 2 nit), r2 approved (0 blocker, 0 major, 4 minor, 4 nit); see `reviews/2026-12-11-rl33-diff-r1.md` and `-r2.md`. Final gate: eslint, tsc (root and web), depcruise, vitest 198 files (3391 passed, 121 skipped: Postgres), tsdown.
+- **0.1.51** was tagged, but its release job failed at `gh release create` after both smoke steps passed. The job log is not public, so the cause is unknown. 0.1.51 has no release package.
+- **0.1.52** is 0.1.51 with a release step that retries, finishes a draft left by an earlier attempt, and reports gh's error as a public annotation. It published all five assets on the first attempt.
+- **0.1.53** has no code change. It is the proof release.
+- **Proof on Linux with systemd (ghost2):**
+  - 0.1.50 → 0.1.52 by the installer path (npm into `~/.local`, then `mesh upgrade --restart`, which took the legacy service restart with 0 live runs).
+  - `mesh up --install` and `daemon-reload` gave `KillMode=process`.
+  - `mesh upgrade --restart` restarted the daemon in place (pid unchanged).
+  - `mesh upgrade --check` reported 0.1.53 held by the hub gate (team hub on 0.1.49).
+  - `mesh upgrade --force` downloaded 0.1.53, verified its SHA-256, kept 0.1.52 for rollback, installed it, and restarted the daemon in place (pid 3747044 before and after, service active), then refreshed the setup.
+  - The CLI run under the system Node 18 refused the upgrade at the engines check, changing nothing; the same command under Node 24 succeeded.
+- **Not proven here:** macOS with launchd; Ctrl+R pressed in a real terminal on a public release (the r2 review drove the TUI's Ctrl+R and execve under a pty against a fake daemon); a non-forced upgrade, which needs the team hub on 0.1.53 first.
