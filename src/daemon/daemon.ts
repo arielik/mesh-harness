@@ -368,6 +368,8 @@ export class Daemon {
   /** RL-25: alert notices waiting to be shown together, and the timer that shows them. */
   private alertBatch: InboxMessage[] = [];
   private alertTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The first backfill, 2 s after start; cleared by stop() (RL-33: the process can outlive the stop). */
+  private backfillTimer: ReturnType<typeof setTimeout> | undefined;
   /** MM-3: sessions an in-flight offer picked, so a concurrent offer never picks the same one. */
   /**
    * Sessions reserved for offers (MM-3): the session an auto offer picked, by message id, kept until
@@ -656,7 +658,13 @@ export class Daemon {
       .claudeVersion?.()
       .then((v) => (this.claudeCode = v))
       .catch(() => undefined);
-    if (this.intervals.reconcileMs > 0) setTimeout(() => this.backfill(), 2_000).unref();
+    if (this.intervals.reconcileMs > 0) {
+      this.backfillTimer = setTimeout(() => {
+        this.backfillTimer = undefined;
+        this.backfill();
+      }, 2_000);
+      this.backfillTimer.unref();
+    }
     void this.reconcile().catch((e) => this.deps.log(`error: ${String(e)}`));
     this.deps.log(`mesh daemon listening on 127.0.0.1:${this.port}`);
   }
@@ -666,6 +674,8 @@ export class Daemon {
     this.updates.stop();
     if (this.alertTimer) clearTimeout(this.alertTimer);
     this.alertTimer = undefined;
+    if (this.backfillTimer) clearTimeout(this.backfillTimer);
+    this.backfillTimer = undefined;
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     if (this.server) {
