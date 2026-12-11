@@ -102,6 +102,9 @@ describe("RL-34 AC-02 refusals in order", { timeout: 120_000 }, () => {
     expect(await code(decide(v, "ann", stage, { ...body, review: R.DE }))).toStrictEqual([409, "not-a-review"]);
     const bobs = await assign(v, R.RV, "bob");
     expect(await code(decide(v, "bob", bobs, body))).toStrictEqual([403, "not-reviewer"]);
+    const annsHeldByBob = await assign(v, R.RV, "ann", false);
+    await v.k.k.claim(v.bob, annsHeldByBob);
+    expect(await code(decide(v, "bob", annsHeldByBob, body))).toStrictEqual([403, "not-reviewer"]);
     const s = await v.suspend("ann", { key: DEPUTY.key, reason: "pause" });
     expect(s.status, JSON.stringify(s.json)).toBe(201);
     expect(await code(decide(v, "ann", B, body))).toStrictEqual([409, "decider-suspended"]);

@@ -2395,6 +2395,7 @@ export class HubService {
       const goal = await this.goalOr404(step.goal);
       const reviewGoal = await this.goalOr404(review.goal);
       const assignee = debriefAssignee(review.policy, reviewGoal.ownerId);
+      if (actor.userId !== goal.ownerId) throw refuse(403, "not-reviewer", `only the owner of ${goal.id} (${goal.ownerId}) decides for ${review.id} through ${step.id}`);
       if (goal.ownerId !== reviewGoal.ownerId && goal.ownerId !== assignee)
         throw refuse(403, "not-reviewer", `the owner of ${goal.id} (${goal.ownerId}) is neither the owner of ${reviewGoal.id} nor the assignee of ${review.id}`);
       const decider = await this.deciderOf(step, actor, b.agent);
@@ -2408,6 +2409,7 @@ export class HubService {
       const n = (step.rounds?.length ?? 0) + 1;
       const problems: string[] = [];
       const rows = new Map<string, ItemRow>();
+      const given = new Set<string>();
       for (const d of b.dispositions) {
         const fp = d.fingerprint;
         const row = set.fps.has(fp) ? await this.store.getItem(lineage, fp) : undefined;
@@ -2415,11 +2417,12 @@ export class HubService {
         if (d.requires && d.disposition !== "accepted") problem = "requires is only for accepted";
         else if (!p.may_set?.includes(d.disposition)) problem = `${step.id} may not set ${d.disposition} (may_set: ${p.may_set?.join(", ") ?? "none"})`;
         else if (d.disposition === "deferred" && !d.until) problem = "deferred needs until (YYYY-MM-DD)";
-        else if (rows.has(fp)) problem = "listed twice";
+        else if (given.has(fp)) problem = "listed twice";
         else if (!row) problem = `no item ${fp} in the review of ${review.id}`;
         else if (!consumes.includes(row.state)) problem = `item ${fp} is ${row.state}; ${review.id} acts on ${consumes.join(", ")}`;
         else problem = stageCapProblem(p, row, d, today, step.id) ?? (await this.personDecided(lineage, row, [goal.id, reviewGoal.id]));
-        if (row && !rows.has(fp)) rows.set(fp, row);
+        if (row && !given.has(fp)) rows.set(fp, row);
+        given.add(fp);
         if (problem) problems.push(`disposition of ${fp}: ${problem}`);
       }
       if (problems.length) {
