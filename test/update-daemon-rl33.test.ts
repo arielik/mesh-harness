@@ -246,6 +246,8 @@ describe("AC-04 opt-out", () => {
       expect(k.requests).toStrictEqual([]);
       expect(k.timers).toStrictEqual([]);
       expect((await status(k)).update).toBeUndefined();
+      // mesh status prints the daemon's own reason (MESH_UPDATE_CHECK=off is in its environment only).
+      expect((await status(k)).updateOff).toBe(reason);
       expect(existsSync(k.cacheFile)).toBe(false);
     });
   }
@@ -298,6 +300,10 @@ describe("AC-05 status and the hub gate", () => {
     const st = await status(k);
     expect(st).toMatchObject({ version: "0.1.50", pid: process.pid, node: process.version });
     expect(st.update).toBeUndefined();
+    expect(st.updateOff).toBeUndefined();
+    // bootId: one per daemon start, the same across answers of one daemon.
+    expect(st.bootId).toMatch(/^[0-9a-f-]{36}$/);
+    expect((await status(k)).bootId).toBe(st.bootId);
     await advance(k, 60_000);
     expect((await status(k)).update).toStrictEqual({ current: "0.1.50", latest: "0.1.52", target: "0.1.52", hooksVersion: 4, checkedAt: T0 + 60_000, base: BASE });
     // No hub request outside team mode.

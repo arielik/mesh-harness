@@ -54,12 +54,13 @@ jobs:
           grep -q '^name: mesh$' "$RUNNER_TEMP/skill.md"
       - name: The package reinstalls itself
         run: |
+          set -o pipefail
           v="$(node -p 'require("./package.json").version')"
           dir="$RUNNER_TEMP/mesh/lib/node_modules/mesh-harness"
           before="$(stat -c %Y "$dir")"
           sleep 1
           "$RUNNER_TEMP/mesh/bin/mesh" upgrade --package "$PWD/out/mesh-harness.tgz" --no-restart --no-setup | tee "$RUNNER_TEMP/upgrade.txt"
-          grep -q "reinstalled mesh $v" "$RUNNER_TEMP/upgrade.txt"
+          grep -qF "Reinstalled mesh $v." "$RUNNER_TEMP/upgrade.txt"
           after="$(stat -c %Y "$dir")"
           [ "$after" -gt "$before" ] || { echo "the package folder was not replaced ($before, $after)"; exit 1; }
       - name: GitHub release

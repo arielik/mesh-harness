@@ -39,8 +39,8 @@ describe("release manifest (RL-33 AC-16)", () => {
     expect(wf).toMatch(/sha256sum mesh-harness-\*\.tgz mesh-harness\.tgz install\.sh > SHA256SUMS/);
     const create = wf.split("\n").find((l) => l.includes("gh release create")) ?? "";
     for (const asset of ["out/mesh-harness.json", "out/SHA256SUMS", "out/mesh-harness.tgz", "out/install.sh"]) expect(create).toContain(asset);
-    expect(wf).toMatch(/upgrade --package "\$PWD\/out\/mesh-harness\.tgz" --no-restart --no-setup/);
-    expect(wf).toContain('grep -q "reinstalled mesh $v"');
+    // The smoke step's grep against the engine's real output: src/cli/upgrade.test.ts
+    // test_AC16_release_smoke_step_matches_the_reinstall_line.
   });
 });
 
@@ -177,6 +177,24 @@ describe.skipIf(NODE_BIN === undefined)(`install.sh with a loopback release (RL-
       const bad = await install("http://example.com/releases");
       expect(bad.code).not.toBe(0);
       expect(bad.out).toContain("MESH_RELEASE_URL must be an https: URL");
+    } finally {
+      await rel.close();
+    }
+  });
+
+  it("test_AC16_installer_manifest_without_sums_fails", { timeout: 120_000 }, async () => {
+    // The latest manifest was read (a 0.1.51+ release), so SHA256SUMS must be there: none is a failure.
+    const work = tmp();
+    const files = new Map<string, Buffer>();
+    release(files, "1.1.0", fixturePackage(work, "1.1.0", true), { sums: "none" });
+    const rel = await serve(files);
+    try {
+      const r = await install(rel.url);
+      expect(r.code).not.toBe(0);
+      expect(r.out).toContain("could not download");
+      expect(r.out).toContain("/releases/download/v1.1.0/SHA256SUMS; nothing was installed");
+      expect(r.out).not.toContain("predates");
+      expect(existsSync(join(r.prefix, "bin", "mesh"))).toBe(false);
     } finally {
       await rel.close();
     }

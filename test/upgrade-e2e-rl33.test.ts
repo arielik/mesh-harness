@@ -163,6 +163,9 @@ describe("RL-33 AC-13 the daemon restarts itself", { timeout: 60_000 }, () => {
     const runs = async () => ((await (await call("GET", "/local/runs")).json()) as { runs: RunFile[] }).runs;
 
     const first = await start();
+    const bootOf = async () => ((await (await call("GET", "/local/status")).json()) as { bootId?: string }).bootId;
+    const boot1 = await bootOf();
+    expect(boot1).toBeTruthy();
     expect(logs).toContain(`run r-ac13: adopted (pid ${pid})`);
     expect((await runs()).map((r) => [r.runId, r.state, r.endedAt])).toEqual([["r-ac13", "running", undefined]]);
 
@@ -179,6 +182,8 @@ describe("RL-33 AC-13 the daemon restarts itself", { timeout: 60_000 }, () => {
     // What the re-executed process does: start again on the same store (so it was closed) and port.
     const adopted = logs.length;
     const second = await start();
+    // Same process and version, a new bootId: how mesh upgrade tells the new daemon from the old.
+    expect(await bootOf()).not.toBe(boot1);
     expect(logs.slice(adopted)).toContain(`run r-ac13: adopted (pid ${pid})`);
     expect((await runs()).map((r) => [r.runId, r.state, r.endedAt])).toEqual([["r-ac13", "running", undefined]]);
     // A second request within 30 s is refused, by the new daemon too.

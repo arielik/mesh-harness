@@ -180,6 +180,10 @@ export interface DaemonStatus {
   version?: string;
   pid?: number;
   node?: string;
+  /** RL-33: new at every start of the daemon (in place or not), so a restart shows even on the same version and pid. */
+  bootId?: string;
+  /** RL-33: why the daemon makes no release checks, when it makes none. */
+  updateOff?: UpdateCheckOffReason;
   /** RL-33: a release newer than the daemon, when one is known. */
   update?: UpdateInfo;
 }

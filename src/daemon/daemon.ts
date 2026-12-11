@@ -86,6 +86,7 @@ import {
   type SessionsResponse,
   type FleetPause,
   type UpdateInfo,
+  type UpdateCheckOffReason,
   parseSemver,
 } from "../protocol/index.ts";
 import type { DaemonStore } from "../store/index.ts";
@@ -354,6 +355,8 @@ export class Daemon {
   readonly version: string;
   /** RL-33: the release check (off unless the wiring gives `update` and nothing turns it off). */
   readonly updates: UpdateChecker;
+  /** RL-33: `status.bootId`, new for every Daemon (a re-executed `mesh up` makes a new one). */
+  private readonly bootId = randomUUID();
   private claudeCode: string | undefined;
   private provenanceSent = new Set<string>();
   /** session:step pairs already bound at the hub after a SessionStart. */
@@ -1639,6 +1642,10 @@ export class Daemon {
     pid: number;
     node: string;
     update?: UpdateInfo | undefined;
+    /** New at every start (an in-place restart too), so `mesh upgrade` sees the restart on the same version and pid. */
+    bootId: string;
+    /** Why this daemon makes no release checks, when it makes none. */
+    updateOff?: UpdateCheckOffReason | undefined;
     hub: LinkStatus;
     mode: LinkMode;
     user?: string | undefined;
@@ -1657,7 +1664,8 @@ export class Daemon {
     const oldHooks = this.sessions.filter((x) => x.state !== "ended" && x.hooksVersion !== undefined && x.hooksVersion < HOOKS_VERSION).length;
     const oldPlugin = this.sessions.filter((x) => x.state !== "ended" && x.pluginVersion !== undefined && x.pluginVersion < OPENCODE_PLUGIN_VERSION).length;
     const update = this.updates.info();
-    const self = { version: this.version, pid: process.pid, node: process.version, ...(update ? { update } : {}) };
+    const updateOff = this.updates.enabled ? undefined : this.updates.offReason().reason;
+    const self = { version: this.version, pid: process.pid, node: process.version, bootId: this.bootId, ...(updateOff ? { updateOff } : {}), ...(update ? { update } : {}) };
     if (!this.link) return { ...self, hub: "not-logged-in", mode: "none", outbox: 0, queued: 0, oldHooks, oldPlugin };
     const c = this.link.credentials();
     return {

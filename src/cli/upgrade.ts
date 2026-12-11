@@ -13,8 +13,8 @@
 // refresh, the daemon) is done by starting the new binary.
 
 import { spawn as nodeSpawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { accessSync, closeSync, constants as fsc, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { accessSync, closeSync, constants as fsc, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { inspectSettingsFile } from "../claude/index.ts";
 import { baseProblem, checkRelease, decideUpdate, fetchHubVersion, nodeSatisfies, packageUrl, releaseBase } from "../core/index.ts";
@@ -25,7 +25,8 @@ import type { Command } from "./commands.ts";
 import { parseArgs, type CliEnv, type Io } from "./context.ts";
 import { loadCredentials } from "./hub-client.ts";
 import { LAUNCHD_LABEL } from "./service.ts";
-import { pidAlive, readUpgradeLock, UPGRADE_LOCK_STALE_MS, upgradeLockPath, type UpgradeLock } from "./upgrade-lock.ts";
+import { holdOutput } from "./pipes.ts";
+import { lockLive, pidAlive, readUpgradeLock, UPGRADE_LOCK_STALE_MS, upgradeLockPath, type UpgradeLock } from "./upgrade-lock.ts";
 
 export type Env = Record<string, string | undefined>;
 
@@ -208,13 +209,25 @@ export const processSpawn: Spawn = (file, args, o) =>
 export type LockTake = { ok: true; recovered?: UpgradeLock } | { ok: false; message: string };
 
 /**
- * Create the lock with O_EXCL. A lock whose pid is alive and that is under 15 minutes old means
- * another upgrade runs; a stale one is taken over and returned as `recovered`, so the caller can
- * repair what that run left (section 5, "Recovery").
+ * Create the lock with O_EXCL. A lock whose pid is alive and that was written in the last 15 minutes
+ * means another upgrade runs; a stale one is taken over and returned as `recovered`, so the caller
+ * can repair what that run left (section 5, "Recovery"). The take-over renames the stale file to a
+ * name of its own first: only one process can move a given file away, and what it moved is checked
+ * again (a live lock moved by mistake goes back), so two upgrades never both take one stale lock.
  */
 export function takeUpgradeLock(file: string, lock: UpgradeLock, clock: { now(): number; alive(pid: number): boolean }): LockTake {
   mkdirSync(dirname(file), { recursive: true });
   let recovered: UpgradeLock | undefined;
+  const busy = (l: UpgradeLock | "unreadable"): LockTake => ({ ok: false, message: l === "unreadable" ? "another mesh upgrade is running" : `another mesh upgrade is running (pid ${l.pid})` });
+  /** Live: the holder runs (an unreadable lock: its file is under 15 minutes old). */
+  const live = (l: UpgradeLock | "unreadable", f: string): boolean | undefined => {
+    if (l !== "unreadable") return lockLive(l, clock);
+    try {
+      return clock.now() - statSync(f).mtimeMs < UPGRADE_LOCK_STALE_MS;
+    } catch {
+      return undefined;
+    }
+  };
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const fd = openSync(file, "wx", 0o600);
@@ -229,20 +242,29 @@ export function takeUpgradeLock(file: string, lock: UpgradeLock, clock: { now():
     }
     const cur = readUpgradeLock(file);
     if (cur === undefined) continue;
-    if (cur === "unreadable") {
-      let young: boolean;
-      try {
-        young = clock.now() - statSync(file).mtimeMs < UPGRADE_LOCK_STALE_MS;
-      } catch {
-        continue;
-      }
-      if (young) return { ok: false, message: "another mesh upgrade is running" };
-    } else if (clock.now() - cur.startedAt < UPGRADE_LOCK_STALE_MS && clock.alive(cur.pid)) {
-      return { ok: false, message: `another mesh upgrade is running (pid ${cur.pid})` };
-    } else {
-      recovered = cur;
+    const l = live(cur, file);
+    if (l === undefined) continue;
+    if (l) return busy(cur);
+    const aside = `${file}.stale-${lock.pid}-${randomBytes(4).toString("hex")}`;
+    try {
+      renameSync(file, aside);
+    } catch (e) {
+      if ((e as { code?: string }).code === "ENOENT") continue;
+      throw e;
     }
-    rmSync(file, { force: true });
+    const moved = readUpgradeLock(aside);
+    if (moved !== undefined && live(moved, aside)) {
+      // Another process wrote a fresh lock between the read and the rename: put it back.
+      try {
+        linkSync(aside, file);
+      } catch {
+        // a third process holds the name now; it runs
+      }
+      rmSync(aside, { force: true });
+      return busy(moved);
+    }
+    rmSync(aside, { force: true });
+    if (moved !== undefined && moved !== "unreadable") recovered = moved;
   }
   return { ok: false, message: "could not take the upgrade lock" };
 }
@@ -346,6 +368,7 @@ class Run {
   lock: UpgradeLock | undefined;
   private told = false;
   private restoreSignals: (() => void) | undefined;
+  private releaseOutput: (() => void) | undefined;
 
   constructor(d: UpgradeDeps) {
     this.d = d;
@@ -377,12 +400,16 @@ class Run {
     return (this.d.alive ?? pidAlive)(pid);
   }
 
-  /** Take the lock and start ignoring SIGINT, SIGHUP and SIGTERM. */
+  /**
+   * Take the lock and start ignoring SIGINT, SIGHUP and SIGTERM, and errors of the terminal or
+   * pipe the output goes to (a closed terminal, `mesh upgrade | head -1`): the upgrade runs to its end.
+   */
   take(phase: string): LockTake {
     const lock: UpgradeLock = { pid: this.pid, startedAt: this.d.now(), phase };
     const r = takeUpgradeLock(this.lockFile, lock, { now: () => this.d.now(), alive: (p) => this.alive(p) });
     if (!r.ok) return r;
     this.lock = lock;
+    this.releaseOutput = holdOutput();
     const sigs = this.d.signals ?? process;
     const onSignal = () => {
       if (this.told) return;
@@ -397,9 +424,19 @@ class Run {
     return r;
   }
 
+  /** Is the lock file still this run's (not taken over by another process)? */
+  private ours(): boolean {
+    const cur = readUpgradeLock(this.lockFile);
+    return cur !== undefined && cur !== "unreadable" && this.lock !== undefined && cur.pid === this.lock.pid && cur.startedAt === this.lock.startedAt;
+  }
+
   phase(phase: string, extra: Partial<UpgradeLock> = {}): void {
     if (!this.lock) return;
-    this.lock = { ...this.lock, ...extra, phase };
+    this.lock = { ...this.lock, ...extra, phase, touchedAt: this.d.now() };
+    if (!this.ours()) {
+      this.warn(`mesh: ${this.lockFile} is no longer this upgrade's`);
+      return;
+    }
     try {
       writeFileAtomic(this.lockFile, JSON.stringify(this.lock), { mode: 0o600 });
     } catch (e) {
@@ -407,12 +444,14 @@ class Run {
     }
   }
 
-  /** Remove the lock and restore the signal handling. */
+  /** Remove the lock (only while it is this run's) and restore the signal and output handling. */
   release(): void {
-    if (this.lock) rmSync(this.lockFile, { force: true });
+    if (this.lock && this.ours()) rmSync(this.lockFile, { force: true });
     this.lock = undefined;
     this.restoreSignals?.();
     this.restoreSignals = undefined;
+    this.releaseOutput?.();
+    this.releaseOutput = undefined;
   }
 
   /** Children see the same Node first on PATH (npm's shebang), in their own process group. */
@@ -550,7 +589,15 @@ async function installLocked(run: Run, info: InstallInfo, prefix: string, npm: s
     const bad = baseProblem(base);
     if (bad) return fail(1, bad);
     const pick = await pickTarget(run, { installed, status, base, force: opts.force === true });
-    if (pick.error) return fail(1, pick.error);
+    if (pick.error) {
+      // Offline, but the daemon is behind what is installed: that restart needs no release check.
+      if (status?.version !== undefined && compareSemver(status.version, installed) === -1) {
+        run.warn(pick.error);
+        run.say(`mesh ${installed} is installed; the daemon runs ${status.version}`);
+        return restartAndSetup(run, opts, { target: installed, from: installed, status, agent, restartOnly: true });
+      }
+      return fail(1, pick.error);
+    }
     if (pick.held) return fail(1, `mesh ${pick.held.latest} waits for your hub (${pick.held.hubVersion ?? "version unknown"}). Upgrade the hub first, or run: mesh upgrade --force`);
     if (!pick.target) {
       if (status?.version !== undefined && compareSemver(status.version, installed) === -1) {
@@ -588,9 +635,14 @@ async function installLocked(run: Run, info: InstallInfo, prefix: string, npm: s
   // 2-3. Download and verify (or take the local file).
   mkdirSync(run.dir, { recursive: true });
   run.phase("download", { target, previous: installed });
-  const tgz = run.tarball(target);
+  const prev = run.tarball(installed);
+  let tgz = run.tarball(target);
   if (opts.packageFile !== undefined) {
-    if (resolve(opts.packageFile) !== tgz) copyFileSync(opts.packageFile, tgz);
+    if (resolve(opts.packageFile) !== tgz) {
+      // A reinstall from a local file keeps the cached tarball of that version as the way back.
+      if (tgz === prev) tgz = join(run.dir, `${PACKAGE_NAME}-${target}-local.tgz`);
+      copyFileSync(opts.packageFile, tgz);
+    }
     run.say(`✓ using ${opts.packageFile}`);
   } else if (manifest) {
     const got = await download(run, packageUrl(base, manifest), tgz, manifest.sha256, manifest.package);
@@ -599,7 +651,6 @@ async function installLocked(run: Run, info: InstallInfo, prefix: string, npm: s
   }
 
   // 4. Keep the way back.
-  const prev = run.tarball(installed);
   if (!existsSync(prev) && opts.packageFile === undefined) await keepPrevious(run, base, installed, prev);
   const back = prev !== tgz && existsSync(prev) ? prev : undefined;
 
@@ -1045,7 +1096,7 @@ async function restartDaemon(run: Run, opts: RestartOptions, f: Finish): Promise
     return { ok: false, message: `the daemon did not restart (${errorText(e)})` };
   }
   const oldPid = status.pid ?? pid;
-  const w = await waitFor(run, f.target, oldPid, false);
+  const w = await waitFor(run, f.target, oldPid, false, status.bootId);
   if (!w.ok) return { ok: false, message: await notBackText(run, f, oldPid, w.why) };
   run.say(`✓ daemon restarted (in place, pid ${w.status.pid ?? pid}), now ${f.target}`);
   return { ok: true, oldHooks: w.status.oldHooks };
@@ -1061,7 +1112,7 @@ async function legacyRestart(run: Run, opts: RestartOptions, f: Finish): Promise
   } else if (platform === "darwin" && (await run.spawn("launchctl", ["print", `gui/${uid}/${LAUNCHD_LABEL}`], 10_000)).code === 0) {
     how = { name: LAUNCHD_LABEL, file: "launchctl", args: ["kickstart", "-k", `gui/${uid}/${LAUNCHD_LABEL}`] };
   }
-  if (!how) return { ok: false, message: "the daemon is older than 0.1.51 and does not run as a service: restart the daemon yourself (stop mesh up and start it again)" };
+  if (!how) return { ok: false, message: "the daemon is older than 0.1.51 and does not run as a service: restart the daemon yourself (stop mesh up and start it again), then run mesh upgrade --restart to refresh your setup" };
   let live: number | undefined;
   try {
     live = (await (d.client as UpgradeClient).runs()).filter((r) => r.state === "running").length;
@@ -1069,7 +1120,7 @@ async function legacyRestart(run: Run, opts: RestartOptions, f: Finish): Promise
     live = e instanceof DaemonHttpError && e.status === 404 ? 0 : undefined;
   }
   run.warn(`restarting ${how.name} stops ${live ?? "any"} headless run${live === 1 ? "" : "s"} and any sessions the daemon launched`);
-  if (live !== 0 && !opts.force) return { ok: false, message: "wait for the runs to end, or pass --force" };
+  if (live !== 0 && !opts.force) return { ok: false, message: "wait for the runs to end, then run mesh upgrade --restart (or pass --force to stop them now)" };
   const r = await run.spawn(how.file, how.args, 60_000);
   if (r.code !== 0) return { ok: false, message: `${how.file} ${how.args.join(" ")} failed${r.out.trim() ? `: ${r.out.trim()}` : ""}` };
   const w = await waitFor(run, f.target, undefined, true);
@@ -1082,16 +1133,18 @@ async function legacyRestart(run: Run, opts: RestartOptions, f: Finish): Promise
  * Wait until the daemon answers with `target`. The old version still answering 10 s after the 202
  * fails at once; a silent port is waited on up to 120 s while the old pid lives. `legacy` (a service
  * restart): the old daemon answers until the service manager stops it, so only the 120 s bound holds.
+ * `oldBoot`: the daemon's `bootId` before the restart; an answer with it is the old process still
+ * answering, even on the target version (`--restart` of a current daemon, a `--package` reinstall).
  */
-async function waitFor(run: Run, target: string, oldPid: number | undefined, legacy: boolean): Promise<{ ok: true; status: DaemonStatus } | { ok: false; why: string }> {
+async function waitFor(run: Run, target: string, oldPid: number | undefined, legacy: boolean, oldBoot?: string): Promise<{ ok: true; status: DaemonStatus } | { ok: false; why: string }> {
   const d = run.d;
   const t0 = d.now();
   for (;;) {
     const st = await run.status();
     const t = d.now() - t0;
     if (st) {
-      if (st.version === target) return { ok: true, status: st };
-      const still = `${st.version ? `mesh ${st.version}` : "the older daemon"} still answers`;
+      if (st.version === target && (oldBoot === undefined || st.bootId !== oldBoot)) return { ok: true, status: st };
+      const still = st.version === target ? "the daemon from before the restart still answers" : `${st.version ? `mesh ${st.version}` : "the older daemon"} still answers`;
       if (!legacy && t >= RESTART_OLD_VERSION_MS) return { ok: false, why: still };
       if (t >= RESTART_SILENT_MS) return { ok: false, why: still };
     } else {

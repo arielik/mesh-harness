@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { exitQuietlyOnClosedPipe } from "../src/cli/pipes.ts";
+import { exitQuietlyOnClosedPipe, holdOutput } from "../src/cli/pipes.ts";
 
 const MAIN = join(import.meta.dirname, "..", "src", "main.ts");
 
@@ -40,5 +40,25 @@ describe("output to a pipe its reader closed (`mesh … | head -1`)", () => {
     stderr.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
     expect(exits).toEqual([0, 3]);
     expect(() => stdout.emit("error", Object.assign(new Error("boom"), { code: "EIO" }))).toThrow("boom");
+  });
+
+  it("while an upgrade holds the output, a closed terminal or pipe neither exits nor throws (RL-33 AC-19)", () => {
+    const stdout = new EventEmitter();
+    const stderr = new EventEmitter();
+    const exits: number[] = [];
+    exitQuietlyOnClosedPipe({ stdout, stderr, exitCode: 0, exit: ((c: number) => void exits.push(c)) as (c?: number) => never });
+    const release = holdOutput();
+    expect(() => stdout.emit("error", Object.assign(new Error("write EIO"), { code: "EIO" }))).not.toThrow();
+    stderr.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    expect(exits).toEqual([]);
+    release();
+    release();
+    // A stream that failed while held stays quiet; the others behave as before.
+    expect(() => stdout.emit("error", Object.assign(new Error("write EIO"), { code: "EIO" }))).not.toThrow();
+    expect(exits).toEqual([]);
+    const out2 = new EventEmitter();
+    exitQuietlyOnClosedPipe({ stdout: out2, stderr: new EventEmitter(), exit: ((c: number) => void exits.push(c)) as (c?: number) => never });
+    out2.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    expect(exits).toEqual([0]);
   });
 });

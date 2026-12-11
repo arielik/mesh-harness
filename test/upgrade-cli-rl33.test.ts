@@ -87,6 +87,14 @@ describe("RL-33 setup, status and doctor", () => {
     n.out.length = 0;
     await n.cmd("status").run([]);
     expect(n.out.some((l) => l.startsWith("update"))).toBe(false);
+
+    // Off in the daemon's environment (MESH_UPDATE_CHECK=off): the daemon's reason is printed.
+    const e = env();
+    const ep = await fakeDaemon({ version: "0.1.51", updateOff: "env" });
+    await e.cmd("setup").run(["--port", String(ep)]);
+    e.out.length = 0;
+    await e.cmd("status").run([]);
+    expect(e.out).toContain("update checks: off (MESH_UPDATE_CHECK=off in the daemon's environment)");
   });
 
   it("test_AC15_doctor_lines", async () => {

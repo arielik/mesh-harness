@@ -10,8 +10,18 @@ export interface UpgradeLock {
   pid: number;
   startedAt: number;
   phase: string;
+  /** Refreshed at every phase, so a slow live upgrade is never taken for a stale one. */
+  touchedAt?: number;
   target?: string;
   previous?: string;
+}
+
+/** When the lock was last written by its holder: its last phase, else its start. */
+export const lockTouched = (l: UpgradeLock): number => Math.max(l.startedAt, l.touchedAt ?? 0);
+
+/** A lock whose holder is alive and that was written in the last 15 minutes. */
+export function lockLive(l: UpgradeLock, clock: { now(): number; alive(pid: number): boolean }): boolean {
+  return clock.now() - lockTouched(l) < UPGRADE_LOCK_STALE_MS && clock.alive(l.pid);
 }
 
 export const upgradeLockPath = (stateDir: string): string => join(stateDir, "upgrade.lock");
@@ -37,7 +47,8 @@ export function readUpgradeLock(file: string): UpgradeLock | "unreadable" | unde
   try {
     const v = JSON.parse(text) as Partial<UpgradeLock>;
     if (typeof v.pid !== "number" || !Number.isInteger(v.pid) || v.pid <= 0 || typeof v.startedAt !== "number") return "unreadable";
-    return { ...v, pid: v.pid, startedAt: v.startedAt, phase: typeof v.phase === "string" ? v.phase : "" };
+    const { touchedAt, ...rest } = v;
+    return { ...rest, pid: v.pid, startedAt: v.startedAt, phase: typeof v.phase === "string" ? v.phase : "", ...(typeof touchedAt === "number" ? { touchedAt } : {}) };
   } catch {
     return "unreadable";
   }
@@ -59,5 +70,5 @@ export function upgradeHeld(file: string, clock: LockClock = { now: Date.now, al
       return false;
     }
   }
-  return clock.now() - lock.startedAt < UPGRADE_LOCK_STALE_MS && clock.alive(lock.pid);
+  return lockLive(lock, clock);
 }

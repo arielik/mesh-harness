@@ -27,7 +27,7 @@ import {
 import { findSession, needsLabel, sessionLabel } from "../core/index.ts";
 import { installPlugin, opencodeSupported, opencodeVersion, pluginStatus, uninstallPlugin, type PluginOptions } from "../opencode/index.ts";
 import { bindReturnKey, hasSession, newSession, newWindow, paneSocket, serverFromEnv, type TmuxServer } from "../mux/index.ts";
-import { compareSemver, HOOKS_VERSION, MESH_DEBRIEF_SKILL, MESH_SKILL, MIN_OPENCODE_VERSION, OPENCODE_PLUGIN_VERSION, parseAccept, parseLabels, ShareLevel, type DaemonConfig, type NotifyMode, type GoalDetail, type MessageResult, type Session, type Step } from "../protocol/index.ts";
+import { compareSemver, HOOKS_VERSION, MESH_DEBRIEF_SKILL, MESH_SKILL, MIN_OPENCODE_VERSION, OPENCODE_PLUGIN_VERSION, parseAccept, parseLabels, ShareLevel, type DaemonConfig, type NotifyMode, type GoalDetail, type MessageResult, type Session, type Step, type UpdateCheckOffReason } from "../protocol/index.ts";
 import { DaemonClient } from "./client.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, newConfig, parseArgs, saveConfig, type CliEnv } from "./context.ts";
@@ -777,6 +777,14 @@ export async function stepWorktree(
   return { ok: true, path, branch, created: true, base: exists ? branch : (base ?? "HEAD") };
 }
 
+/** `mesh status`: why the daemon makes no release checks. */
+const UPDATE_OFF_TEXT: Record<UpdateCheckOffReason, string> = {
+  config: "mesh setup --update-check on",
+  env: "MESH_UPDATE_CHECK=off in the daemon's environment",
+  checkout: "the daemon runs from a source checkout",
+  version: "the daemon's version is not a release version",
+};
+
 export function statusCommand(c: CliEnv): Command {
   return {
     name: "status",
@@ -796,13 +804,16 @@ export function statusCommand(c: CliEnv): Command {
       if (u?.target !== undefined && compareSemver(u.target, c.version) === 1) c.io.out(`update: mesh ${u.target} is available; run: mesh upgrade`);
       else if (u?.held !== undefined && compareSemver(u.latest, c.version) === 1) c.io.out(`update: mesh ${u.latest} waits for your hub (${u.hubVersion ?? "version unknown"}) to be upgraded`);
       // RL-26: the owner's consent settings (mesh setup --remote-stop, --team-offers).
+      let off = st.updateOff;
       try {
         const cfg = loadConfig(c.paths);
         c.io.out(`remote stops: ${cfg.remoteStop ? "on" : "off"} · team offers: ${cfg.teamOffers ? "on" : "off"}`);
-        if (cfg.updateCheck === false) c.io.out("update checks: off (mesh setup --update-check on)");
+        if (cfg.updateCheck === false) off ??= "config";
       } catch {
         // No readable daemon.json: nothing to say.
       }
+      // RL-33: the daemon's own reason (MESH_UPDATE_CHECK=off is in its environment, not ours).
+      if (off) c.io.out(`update checks: off (${UPDATE_OFF_TEXT[off]})`);
       return 0;
     },
   };

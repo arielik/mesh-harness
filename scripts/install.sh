@@ -60,6 +60,7 @@ else
   # For "latest", the manifest names the release, and everything else comes from that release's
   # own folder, so the package and its checksums never come from two releases.
   FILE="mesh-harness.tgz"
+  MANIFEST_READ=""
   if [ "$VERSION" = "latest" ]; then
     MANIFEST="$TMP/mesh-harness.json"
     if curl -fsSL "$BASE/latest/download/mesh-harness.json" -o "$MANIFEST" 2>/dev/null; then
@@ -67,6 +68,7 @@ else
       FILE="$(node -p 'const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); /^mesh-harness-[0-9A-Za-z.+-]+\.tgz$/.test(m.package) ? m.package : ""' "$MANIFEST" 2>/dev/null || true)"
       if [ -z "$VERSION" ] || [ -z "$FILE" ]; then fail "$BASE/latest/download/mesh-harness.json is not a mesh release manifest"; fi
       DIR="$BASE/download/v$VERSION"
+      MANIFEST_READ=1
     else
       say "The latest release has no mesh-harness.json (it predates 0.1.51); installing it without a version check."
       VERSION="latest"
@@ -91,6 +93,9 @@ else
     else
       fail "checksum mismatch for $URL: expected $want, got $got (a damaged download or a mirror out of step); nothing was installed"
     fi
+  elif [ -n "$MANIFEST_READ" ]; then
+    # A release with a manifest (0.1.51 and later) always has SHA256SUMS: a missing one is a failure.
+    fail "could not download $DIR/SHA256SUMS; nothing was installed"
   else
     say "This release has no SHA256SUMS (it predates 0.1.51); the package's checksum was not verified."
   fi
@@ -113,7 +118,7 @@ if [ -f "$CONFIG_DIR/daemon.json" ] && [ "${MESH_NO_SETUP:-}" != "1" ]; then
     # 0.1.51 and later: the daemon restarts itself in place (its headless runs and tmux sessions
     # live on), and the setup is refreshed for the agents that are set up.
     say "Restarting the mesh daemon and refreshing your setup"
-    "$MESH" upgrade --restart || say "mesh upgrade --restart failed; run it yourself to see why"
+    "$MESH" upgrade --restart || say "mesh upgrade --restart did not finish; after doing what it asks (such as restarting the daemon yourself), run mesh upgrade --restart again to refresh your setup"
   else
     say "Refreshing your setup (hooks, skill, MCP server)"
     "$MESH" setup >/dev/null || say "mesh setup failed; run it yourself to see why"

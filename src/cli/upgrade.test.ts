@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { MeshPaths, ReleaseManifest, UpdateInfo } from "../protocol/index.ts";
 import { DaemonHttpError, type DaemonStatus } from "./client.ts";
 import { newConfig, type CliEnv } from "./context.ts";
-import { install, installInfo, processSpawn, restartOnly, upgradeCommand, type SpawnOptions, type SpawnResult, type UpgradeDeps } from "./upgrade.ts";
+import { install, installInfo, processSpawn, restartOnly, takeUpgradeLock, upgradeCommand, type SpawnOptions, type SpawnResult, type UpgradeDeps } from "./upgrade.ts";
 import { upgradeLockPath } from "./upgrade-lock.ts";
 
 const dirs: string[] = [];
@@ -42,10 +42,12 @@ interface WorldOpts {
   /** The daemon: undefined means none answers. */
   daemon?: (Omit<Partial<DaemonStatus>, "version"> & { version: string | undefined }) | undefined;
   /** How the daemon behaves after POST /local/restart. */
-  restart?: "inplace" | "stuck" | "silent" | "down-then-up" | "dies";
+  restart?: "inplace" | "stuck" | "same-boot" | "silent" | "down-then-up" | "dies";
   /** How long the port is silent after the restart (ms of the fake clock). */
   downMs?: number;
   npmFails?: string[];
+  /** npm fails for a tarball whose file name matches (a damaged local file). */
+  npmFailsFile?: RegExp;
   broken?: string[];
   env?: Record<string, string | undefined>;
   platform?: NodeJS.Platform;
@@ -125,7 +127,7 @@ function world(o: WorldOpts = {}) {
       hooks.onNpm?.(c);
       const tgz = args[args.length - 1] as string;
       const v = readFileSync(tgz, "utf8").replace(/^fake-tgz:/, "");
-      if (o.npmFails?.includes(v)) return res(1, "npm ERR! something broke");
+      if (o.npmFails?.includes(v) || o.npmFailsFile?.test(tgz)) return res(1, "npm ERR! something broke");
       setVersion(v);
       return res(0);
     }
@@ -158,10 +160,11 @@ function world(o: WorldOpts = {}) {
       const since = t - restartedAt;
       const mode = o.restart ?? "inplace";
       if (mode === "stuck") return daemon;
+      if (mode === "same-boot") return { ...daemon, version: onDisk() };
       if (mode === "silent" || mode === "dies") throw new Error("unreachable");
       if (since < (o.downMs ?? 1_000)) throw new Error("unreachable");
       const { update: _u, ...rest } = daemon;
-      return { ...rest, version: onDisk(), oldHooks: 2 };
+      return { ...rest, version: onDisk(), oldHooks: 2, ...(daemon.bootId !== undefined ? { bootId: `${daemon.bootId}-next` } : {}) };
     },
     restart: async () => {
       if (daemon.version === undefined) throw new DaemonHttpError(404, "not found", {});
@@ -342,6 +345,38 @@ describe("upgrade engine (RL-33)", () => {
     expect(rs).toMatchObject({ code: 0, from: "0.1.52", to: "0.1.52" });
     expect(h.text()).toContain("Reinstalling mesh 0.1.52");
     expect(h.npmCalls()).toHaveLength(before + 1);
+    // The local file goes to a name of its own: the cached 0.1.52 stays as the way back.
+    const cached = join(h.stateDir, "upgrade", "mesh-harness-0.1.52.tgz");
+    expect(h.npmCalls().at(-1)?.args.at(-1)).toBe(join(h.stateDir, "upgrade", "mesh-harness-0.1.52-local.tgz"));
+    expect(readFileSync(cached, "utf8")).toBe("fake-tgz:0.1.52");
+
+    // A damaged local file of the installed version: npm fails, the cached tarball goes back in.
+    const k = world({ installed: "0.1.52", latest: "0.1.52", daemon: { version: "0.1.52" }, npmFailsFile: /-local\.tgz$/ });
+    mkdirSync(join(k.stateDir, "upgrade"), { recursive: true });
+    writeFileSync(join(k.stateDir, "upgrade", "mesh-harness-0.1.52.tgz"), tgzBytes("0.1.52"));
+    const bad = join(k.root, "bad.tgz");
+    writeFileSync(bad, tgzBytes("0.1.52"));
+    const rk = await install({ packageFile: bad, noRestart: true }, k.deps);
+    expect(rk).toMatchObject({ code: 1, message: "the upgrade failed (npm install failed); mesh 0.1.52 is installed again" });
+    expect(k.npmCalls().map((c) => c.args.at(-1))).toEqual([join(k.stateDir, "upgrade", "mesh-harness-0.1.52-local.tgz"), join(k.stateDir, "upgrade", "mesh-harness-0.1.52.tgz")]);
+  });
+
+  it("test_AC16_release_smoke_step_matches_the_reinstall_line", async () => {
+    // The release workflow's smoke step reinstalls the package with --package and greps its output
+    // for a line; that line is what install() prints on stdout for the same call.
+    const wf = readFileSync(join(import.meta.dirname, "..", "..", ".github", "workflows", "release.yml"), "utf8");
+    const step = wf.slice(wf.indexOf("- name: The package reinstalls itself"), wf.indexOf("- name: GitHub release"));
+    expect(step).toContain("set -o pipefail");
+    expect(step).toMatch(/mesh" upgrade --package "\$PWD\/out\/mesh-harness\.tgz" --no-restart --no-setup \| tee "\$RUNNER_TEMP\/upgrade\.txt"/);
+    const m = /grep -qF "([^"]+)" "\$RUNNER_TEMP\/upgrade\.txt"/.exec(step);
+    expect(m, "the step greps its output with grep -qF").not.toBeNull();
+    const w = world({ installed: "0.1.52", latest: "0.1.52", daemon: { version: "0.1.52" }, setUp: true });
+    const same = join(w.root, "same.tgz");
+    writeFileSync(same, tgzBytes("0.1.52"));
+    const r = await install({ packageFile: same, noRestart: true, noSetup: true }, w.deps);
+    expect(r.code).toBe(0);
+    const want = (m?.[1] as string).replaceAll("$v", "0.1.52");
+    expect(w.out.join("\n")).toContain(want);
   });
 
   it("test_AC10_engines_refused_before_install", async () => {
@@ -374,6 +409,50 @@ describe("upgrade engine (RL-33)", () => {
     writeFileSync(upgradeLockPath(v.stateDir), JSON.stringify({ pid: 4242, startedAt: v.now() - 16 * 60_000, phase: "plan" }));
     expect((await install({}, v.deps)).code).toBe(0);
     expect(existsSync(upgradeLockPath(v.stateDir))).toBe(false);
+
+    // A lock started 20 minutes ago whose holder wrote a phase a minute ago is live.
+    const t = world({ daemon: { version: "0.1.51" } });
+    mkdirSync(t.stateDir, { recursive: true });
+    writeFileSync(upgradeLockPath(t.stateDir), JSON.stringify({ pid: 4242, startedAt: t.now() - 20 * 60_000, touchedAt: t.now() - 60_000, phase: "restart" }));
+    expect(await install({}, t.deps)).toMatchObject({ code: 1, message: "another mesh upgrade is running (pid 4242)" });
+
+    // Every phase refreshes touchedAt; a stale take-over leaves no file aside.
+    const p = world({ daemon: { version: "0.1.51" } });
+    const plock = upgradeLockPath(p.stateDir);
+    mkdirSync(p.stateDir, { recursive: true });
+    writeFileSync(plock, JSON.stringify({ pid: 999_999, startedAt: p.now() - 60_000, phase: "download" }));
+    let during: Record<string, unknown> | undefined;
+    p.hooks.onNpm = () => {
+      p.advance(5_000);
+      during = JSON.parse(readFileSync(plock, "utf8")) as Record<string, unknown>;
+    };
+    expect((await install({}, p.deps)).code).toBe(0);
+    expect(during).toMatchObject({ pid: 777, phase: "install" });
+    expect(typeof during?.touchedAt).toBe("number");
+    expect(readdirSync(p.stateDir).filter((f) => f.startsWith("upgrade.lock"))).toEqual([]);
+
+    // A lock another process took over is not removed by this run's release.
+    const o = world({ daemon: { version: "0.1.51" } });
+    const olock = upgradeLockPath(o.stateDir);
+    o.hooks.onNpm = () => writeFileSync(olock, JSON.stringify({ pid: 4242, startedAt: o.now(), phase: "plan" }));
+    await install({}, o.deps);
+    expect(JSON.parse(readFileSync(olock, "utf8"))).toMatchObject({ pid: 4242 });
+  });
+
+  it("test_AC11_lock_take_over_is_atomic", () => {
+    const root = mkdtempSync(join(tmpdir(), "mesh-upgrade-lock-"));
+    dirs.push(root);
+    const file = join(root, "upgrade.lock");
+    const now = 1_800_000_000_000;
+    writeFileSync(file, JSON.stringify({ pid: 999_999, startedAt: now - 60_000, phase: "install" }));
+    const clock = { now: () => now, alive: (pid: number) => pid !== 999_999 };
+    // Two processes that both read the stale lock: the first takes it over, the second finds the first's.
+    const a = takeUpgradeLock(file, { pid: 1001, startedAt: now, phase: "plan" }, clock);
+    expect(a).toMatchObject({ ok: true, recovered: { pid: 999_999, phase: "install" } });
+    const b = takeUpgradeLock(file, { pid: 1002, startedAt: now, phase: "plan" }, clock);
+    expect(b).toEqual({ ok: false, message: "another mesh upgrade is running (pid 1001)" });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ pid: 1001 });
+    expect(readdirSync(root)).toEqual(["upgrade.lock"]);
   });
 
   it("test_AC12_restart_paths", async () => {
@@ -416,7 +495,7 @@ describe("upgrade engine (RL-33)", () => {
     // An older daemon (no version, 404): live runs stop the CLI unless --force; then systemctl.
     const o = world({ daemon: { version: undefined }, service: { active: true }, runs: [{ state: "running" }, { state: "finished" }] });
     const ro = await install({}, o.deps);
-    expect(ro).toMatchObject({ code: 1, message: "wait for the runs to end, or pass --force" });
+    expect(ro).toMatchObject({ code: 1, message: "wait for the runs to end, then run mesh upgrade --restart (or pass --force to stop them now)" });
     expect(o.text()).toContain("restarting mesh.service stops 1 headless run and any sessions the daemon launched");
     expect(o.service().filter((c) => c.args.includes("restart"))).toHaveLength(0);
     const o2 = world({ daemon: { version: undefined }, service: { active: true }, runs: [{ state: "running" }] });
@@ -425,7 +504,7 @@ describe("upgrade engine (RL-33)", () => {
     expect(o2.service().map((c) => [c.file, ...c.args].join(" "))).toContain("systemctl --user restart mesh.service");
     const o3 = world({ daemon: { version: undefined }, service: { active: false } });
     const ro3 = await install({}, o3.deps);
-    expect(ro3.message).toContain("restart the daemon yourself (stop mesh up and start it again)");
+    expect(ro3.message).toContain("restart the daemon yourself (stop mesh up and start it again), then run mesh upgrade --restart to refresh your setup");
     // The terminal UI never takes the service path.
     const o4 = world({ daemon: { version: undefined }, service: { active: true } });
     const ro4 = await restartOnly({ fromTui: true }, o4.deps);
@@ -438,6 +517,31 @@ describe("upgrade engine (RL-33)", () => {
     expect(rp).toMatchObject({ code: 0, restarted: true });
     expect(p.npmCalls()).toHaveLength(0);
     expect(p.restartCalls).toHaveLength(1);
+    // Offline, the daemon behind what is installed: the check failure is said, the restart goes on.
+    const off = world({ installed: "0.1.52", latest: "0.1.52", daemon: { version: "0.1.51" } });
+    off.deps.fetch = (async () => {
+      throw new Error("getaddrinfo ENOTFOUND");
+    }) as typeof fetch;
+    const roff = await install({}, off.deps);
+    expect(roff).toMatchObject({ code: 0, restarted: true, to: "0.1.52" });
+    expect(off.err.join("\n")).toContain("could not check for updates");
+    expect(off.err.join("\n")).toContain("getaddrinfo ENOTFOUND");
+    expect(off.restartCalls).toHaveLength(1);
+    // Offline and the daemon current: the failure.
+    const off2 = world({ installed: "0.1.52", latest: "0.1.52", daemon: { version: "0.1.52" } });
+    off2.deps.fetch = off.deps.fetch;
+    expect((await install({}, off2.deps)).code).toBe(1);
+    expect(off2.restartCalls).toHaveLength(0);
+
+    // The restart of a current daemon: the old process answering on the same version (same bootId)
+    // is not "back"; a new bootId is.
+    const sb = world({ installed: "0.1.52", latest: "0.1.52", daemon: { version: "0.1.52", bootId: "b1" }, restart: "same-boot" });
+    const rsb = await restartOnly({}, sb.deps);
+    expect(rsb.code).toBe(1);
+    expect(rsb.message).toContain("the daemon did not come back on 0.1.52 (the daemon from before the restart still answers)");
+    const nb = world({ installed: "0.1.52", latest: "0.1.52", daemon: { version: "0.1.52", bootId: "b1" } });
+    expect(await restartOnly({}, nb.deps)).toMatchObject({ code: 0, restarted: true });
+
     // Nothing newer and the daemon current: exit 0, nothing done.
     const n = world({ installed: "0.1.52", latest: "0.1.52", daemon: { version: "0.1.52" } });
     expect(await install({}, n.deps)).toMatchObject({ code: 0, message: "mesh 0.1.52 is the latest release" });
