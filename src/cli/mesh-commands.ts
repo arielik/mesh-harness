@@ -27,7 +27,7 @@ import {
 import { findSession, needsLabel, sessionLabel } from "../core/index.ts";
 import { installPlugin, opencodeSupported, opencodeVersion, pluginStatus, uninstallPlugin, type PluginOptions } from "../opencode/index.ts";
 import { bindReturnKey, hasSession, newSession, newWindow, paneSocket, serverFromEnv, type TmuxServer } from "../mux/index.ts";
-import { HOOKS_VERSION, MESH_DEBRIEF_SKILL, MESH_SKILL, MIN_OPENCODE_VERSION, OPENCODE_PLUGIN_VERSION, parseAccept, parseLabels, ShareLevel, type DaemonConfig, type NotifyMode, type GoalDetail, type MessageResult, type Session, type Step } from "../protocol/index.ts";
+import { compareSemver, HOOKS_VERSION, MESH_DEBRIEF_SKILL, MESH_SKILL, MIN_OPENCODE_VERSION, OPENCODE_PLUGIN_VERSION, parseAccept, parseLabels, ShareLevel, type DaemonConfig, type NotifyMode, type GoalDetail, type MessageResult, type Session, type Step } from "../protocol/index.ts";
 import { DaemonClient } from "./client.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, newConfig, parseArgs, saveConfig, type CliEnv } from "./context.ts";
@@ -45,6 +45,7 @@ import { defaultRoots, resolveRepo } from "./repos.ts";
 import { notATopic } from "./machine-commands.ts";
 import { age, groupOf, labelsLine, ordered, since } from "./tui/render.ts";
 import { jump, runTui } from "./tui/tui.ts";
+import { upgradeCommand } from "./upgrade.ts";
 
 
 function client(c: CliEnv): DaemonClient {
@@ -74,7 +75,7 @@ export function setupCommand(c: CliEnv): Command {
     name: "setup",
     summary: "install mesh into Claude Code, or OpenCode with --agent opencode|all (--uninstall to remove)",
     async run(args) {
-      const a = parseArgs(args, ["port", "notify", "agent", "share-sessions", "share", "accept", "assignments", "max-sessions", "remote-stop", "team-offers"]);
+      const a = parseArgs(args, ["port", "notify", "agent", "share-sessions", "share", "accept", "assignments", "max-sessions", "remote-stop", "team-offers", "update-check"]);
       const notifyArg = a.str("notify");
       if (notifyArg !== undefined && !["desktop", "terminal", "both", "off"].includes(notifyArg)) {
         c.io.err("--notify must be desktop, terminal, both or off");
@@ -123,8 +124,10 @@ export function setupCommand(c: CliEnv): Command {
       };
       const remoteStopArg = onOff("remote-stop");
       const teamOffersArg = onOff("team-offers");
-      if (remoteStopArg === "bad" || teamOffersArg === "bad") {
-        c.io.err(`--${remoteStopArg === "bad" ? "remote-stop" : "team-offers"} must be on or off`);
+      // RL-33: whether the daemon looks for new mesh releases (default on).
+      const updateCheckArg = onOff("update-check");
+      if (remoteStopArg === "bad" || teamOffersArg === "bad" || updateCheckArg === "bad") {
+        c.io.err(`--${remoteStopArg === "bad" ? "remote-stop" : teamOffersArg === "bad" ? "team-offers" : "update-check"} must be on or off`);
         return 2;
       }
       const agent = a.has("agent") ? agentChoice(a.str("agent")) : a.has("uninstall") ? "all" : "claude";
@@ -186,6 +189,7 @@ export function setupCommand(c: CliEnv): Command {
       if (assignArg) config = { ...config, assignments: assignArg };
       if (remoteStopArg !== undefined) config = { ...config, remoteStop: remoteStopArg };
       if (teamOffersArg !== undefined) config = { ...config, teamOffers: teamOffersArg };
+      if (updateCheckArg !== undefined) config = { ...config, updateCheck: updateCheckArg };
       if (maxArg === "off") {
         const { maxSessions: _, ...rest } = config;
         config = rest;
@@ -200,6 +204,11 @@ export function setupCommand(c: CliEnv): Command {
       const consentLines = [
         remoteStopArg === undefined ? "" : remoteStopArg ? "Remote stops of this machine's sessions are allowed (a goal's owner or approver may interrupt or end them). Restart the daemon to apply." : "Remote stops of this machine's sessions are not allowed. Restart the daemon to apply.",
         teamOffersArg === undefined ? "" : teamOffersArg ? "Team offers are listed here for you to accept or decline (never auto). Restart the daemon to apply." : "Team offers are not taken. Restart the daemon to apply.",
+        updateCheckArg === undefined
+          ? ""
+          : updateCheckArg
+            ? "Update checks are on: the daemon looks for a new mesh release every 6 hours (it sends nothing about you). Restart the daemon to apply."
+            : "Update checks are off: the daemon does not look for new mesh releases (mesh upgrade --check still does). Restart the daemon to apply.",
       ].filter(Boolean);
       const maxLine =
         maxArg === undefined
@@ -376,6 +385,12 @@ export function doctorCommand(c: CliEnv): Command {
           const old = ds.oldHooks ?? 0;
           if (old > 0) warn(`${old} open session${old === 1 ? "" : "s"} started before the hooks were updated; restart ${old === 1 ? "it" : "them"} (exit, then claude --continue) to pick up the new hooks`);
           const oldPlugin = ds.oldPlugin ?? 0;
+          // RL-33: a daemon behind this mesh, and a release newer than this mesh.
+          if (ds.version === undefined) warn("the daemon is older than 0.1.51; restart it with: mesh upgrade --restart");
+          else if (compareSemver(ds.version, c.version) === -1) warn(`the daemon runs ${ds.version}, this mesh is ${c.version}; restart it (mesh upgrade does)`);
+          const u = ds.update;
+          if (u?.target !== undefined && compareSemver(u.target, c.version) === 1) warn(`mesh ${u.target} is available (this is ${c.version}); run: mesh upgrade`);
+          else if (u?.held !== undefined && compareSemver(u.latest, c.version) === 1) warn(`mesh ${u.latest} is available; it waits for your hub (${u.hubVersion ?? "version unknown"}) to be upgraded`);
           if (oldPlugin > 0) warn(`${oldPlugin} open OpenCode session${oldPlugin === 1 ? "" : "s"} run an older mesh plugin; restart ${oldPlugin === 1 ? "it" : "them"} (exit, then opencode --continue)`);
           const creds = loadCredentials(c.paths);
           if (!creds) {
@@ -764,10 +779,15 @@ export function statusCommand(c: CliEnv): Command {
       // RL-24: the fleet pause of the hub's last sync reply.
       const p = st.fleetPaused;
       if (p) c.io.out(`fleet paused since ${new Date(p.since).toISOString().slice(11, 16)} UTC by @${p.by}${p.via ? ` via ${p.via}` : ""}: ${p.reason} (no pulses or headless offers; running work goes on)`);
+      // RL-33: a known release (the daemon's view; held while a team hub is older).
+      const u = st.update;
+      if (u?.target !== undefined && compareSemver(u.target, c.version) === 1) c.io.out(`update: mesh ${u.target} is available; run: mesh upgrade`);
+      else if (u?.held !== undefined && compareSemver(u.latest, c.version) === 1) c.io.out(`update: mesh ${u.latest} waits for your hub (${u.hubVersion ?? "version unknown"}) to be upgraded`);
       // RL-26: the owner's consent settings (mesh setup --remote-stop, --team-offers).
       try {
         const cfg = loadConfig(c.paths);
         c.io.out(`remote stops: ${cfg.remoteStop ? "on" : "off"} · team offers: ${cfg.teamOffers ? "on" : "off"}`);
+        if (cfg.updateCheck === false) c.io.out("update checks: off (mesh setup --update-check on)");
       } catch {
         // No readable daemon.json: nothing to say.
       }
@@ -782,7 +802,7 @@ export function statusCommand(c: CliEnv): Command {
  * dispatch prints this text for --help or -h.
  */
 const HELP_TEXT: Record<string, string> = {
-  setup: "usage: mesh setup [--port N] [--notify desktop|terminal|both|off] [--share-sessions steps|me|all] [--accept rules|off] [--assignments deliver|launch|off] [--max-sessions N|off] [--remote-stop on|off] [--team-offers on|off] [--agent claude|opencode|all] [--no-mcp] [--uninstall]",
+  setup: "usage: mesh setup [--port N] [--notify desktop|terminal|both|off] [--share-sessions steps|me|all] [--accept rules|off] [--assignments deliver|launch|off] [--max-sessions N|off] [--remote-stop on|off] [--team-offers on|off] [--update-check on|off] [--agent claude|opencode|all] [--no-mcp] [--uninstall]",
   doctor: "usage: mesh doctor     check the installation (config, Claude Code, hooks, MCP, skill, daemon)",
   skill: "usage: mesh skill      print the mesh skill for Claude Code (mesh setup installs it)",
   status: "usage: mesh status     the daemon and hub: team, Solo, or offline and working locally",
@@ -814,6 +834,7 @@ export function meshCommands(c: CliEnv): Command[] {
     jumpCommand(c),
     runCommand(c),
     tuiCommand(c),
+    upgradeCommand(c),
     ledgerCommand(c),
     assetsCommand(c),
     ...hubCommands(c),

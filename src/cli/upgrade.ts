@@ -20,8 +20,9 @@ import { inspectSettingsFile } from "../claude/index.ts";
 import { baseProblem, checkRelease, decideUpdate, fetchHubVersion, nodeSatisfies, packageUrl, releaseBase } from "../core/index.ts";
 import { pluginStatus } from "../opencode/index.ts";
 import { compareSemver, DaemonConfig, HOOKS_VERSION, writeFileAtomic, type MeshPaths, type ReleaseManifest, type UpdateInfo } from "../protocol/index.ts";
-import { DaemonClient, DaemonHttpError, type DaemonStatus } from "./client.ts";
-import type { Io } from "./context.ts";
+import { DaemonClient, DaemonHttpError, updateCheckOffReason, type DaemonStatus } from "./client.ts";
+import type { Command } from "./commands.ts";
+import { parseArgs, type CliEnv, type Io } from "./context.ts";
 import { loadCredentials } from "./hub-client.ts";
 import { LAUNCHD_LABEL } from "./service.ts";
 import { pidAlive, readUpgradeLock, UPGRADE_LOCK_STALE_MS, upgradeLockPath, type UpgradeLock } from "./upgrade-lock.ts";
@@ -259,6 +260,8 @@ export interface UpgradeClient {
   status(): Promise<DaemonStatus>;
   restart(): Promise<{ restarting: boolean; pid: number }>;
   runs(): Promise<{ state: string }[]>;
+  /** `POST /local/update-check` (`mesh upgrade --check`); a 409 when the daemon's checks are off, a 404 from a daemon older than 0.1.51. */
+  updateCheck(): Promise<{ checkedAt: number; update?: UpdateInfo; error?: string }>;
 }
 
 export interface UpgradeDeps {
@@ -793,6 +796,193 @@ async function checkInstalled(run: Run, pkgDir: string): Promise<string | undefi
   if (r.code !== 0) return undefined;
   const lines = r.out.split("\n").map((l) => l.trim()).filter(Boolean);
   return lines[lines.length - 1];
+}
+
+// ---------------------------------------------------------------------------------------------
+// mesh upgrade --check
+
+/** What `mesh upgrade --check --json` prints (section 5, "The command"). */
+export interface CheckReport {
+  /** This mesh's version. */
+  current: string;
+  /** The daemon's version, when one answers and reports it (0.1.51+). */
+  daemon?: string;
+  latest?: string;
+  /** What `mesh upgrade` installs now: newer than `current` and allowed by the hub gate. */
+  target?: string;
+  held?: "hub";
+  hubVersion?: string;
+  install: { kind: InstallKind; prefix?: string };
+  checkedAt: number;
+  /** Why the check could not run. */
+  error?: string;
+}
+
+export interface CheckOutcome {
+  /** 0 when the check ran, 1 when it could not. */
+  code: 0 | 1;
+  report: CheckReport;
+  /** The lines for a person, in order (the last is the answer). */
+  lines: string[];
+  /** Side notes (the daemon's checks are off, an older daemon): stderr. */
+  notes: string[];
+}
+
+/**
+ * `mesh upgrade --check`: ask the daemon to check now (`POST /local/update-check`), or check from
+ * here when no daemon answers, its checks are off, or it is older than 0.1.51. Without a daemon the
+ * hub gate's input comes from the team credentials. Nothing is installed and no lock is taken.
+ */
+export async function checkForUpdate(d: UpgradeDeps): Promise<CheckOutcome> {
+  const info = installInfo(d.self[1] as string, d.uid !== undefined ? { uid: d.uid } : {});
+  const run = new Run(d);
+  const current = d.version;
+  const notes: string[] = [];
+  const status = await run.status();
+  let base = releaseBase(d.env);
+  let latest: string | undefined;
+  let target: string | undefined;
+  let held: "hub" | undefined;
+  let hubVersion: string | undefined;
+  let checkedAt = d.now();
+  let error: string | undefined;
+  let asked = false;
+  if (status && d.client) {
+    try {
+      const r = await d.client.updateCheck();
+      asked = true;
+      checkedAt = r.checkedAt || checkedAt;
+      if (r.error !== undefined) error = r.error;
+      if (r.update) {
+        base = r.update.base;
+        latest = r.update.latest;
+        target = r.update.target;
+        held = r.update.held;
+        hubVersion = r.update.hubVersion;
+      }
+    } catch (e) {
+      if (updateCheckOffReason(e)) {
+        const why = e instanceof DaemonHttpError && typeof e.body.error === "string" ? e.body.error : "update checks are off";
+        notes.push(`the daemon: ${why}; checking from here`);
+      } else if (e instanceof DaemonHttpError && e.status === 404) {
+        notes.push("this daemon is older than 0.1.51; restart it with: mesh upgrade --restart");
+      } else {
+        notes.push(`the daemon did not answer the check (${errorText(e)}); checking from here`);
+      }
+    }
+  }
+  if (!asked) {
+    try {
+      const m = await checkRelease({ fetch: d.fetch, base, version: d.version });
+      latest = m.version;
+      checkedAt = d.now();
+      const gate = await hubGate(run, status);
+      if (gate.mode === "team") hubVersion = gate.hubVersion;
+      const dec = decideUpdate({ current, latest, hubVersion: gate.hubVersion, mode: gate.mode });
+      target = dec?.target;
+      held = dec?.held;
+    } catch (e) {
+      error = errorText(e);
+    }
+  }
+  // The daemon answers for its own version; this mesh may be newer (a daemon not restarted yet).
+  if (target !== undefined && compareSemver(target, current) !== 1) target = undefined;
+  if (held !== undefined && (latest === undefined || compareSemver(latest, current) !== 1)) held = undefined;
+
+  const report: CheckReport = {
+    current,
+    ...(status?.version !== undefined ? { daemon: status.version } : {}),
+    ...(latest !== undefined ? { latest } : {}),
+    ...(target !== undefined ? { target } : {}),
+    ...(held !== undefined ? { held } : {}),
+    ...(hubVersion !== undefined ? { hubVersion } : {}),
+    install: { kind: info.kind, ...(info.prefix !== undefined ? { prefix: info.prefix } : {}) },
+    checkedAt,
+    ...(error !== undefined ? { error } : {}),
+  };
+  const lines: string[] = [];
+  const daemonV = status?.version;
+  if (daemonV !== undefined) {
+    const cmp = compareSemver(daemonV, current);
+    if (cmp === -1) lines.push(`the daemon runs ${daemonV}, this mesh is ${current}; restart it with: mesh upgrade --restart`);
+    else if (cmp === 1) lines.push(`the daemon runs ${daemonV}, newer than this mesh (${current}); start mesh again to use it`);
+  }
+  if (error !== undefined) {
+    lines.push(`could not check for updates: ${error}`);
+    return { code: 1, report, lines, notes };
+  }
+  if (target !== undefined) {
+    lines.push(info.kind === "prefix" ? `mesh ${target} is available (this is ${current}). Run: mesh upgrade` : `mesh ${target} is available (this is ${current}). ${installText(info)}`);
+    lines.push(`Release notes: ${base}/tag/v${target}`);
+  } else if (held !== undefined && latest !== undefined) {
+    lines.push(`mesh ${latest} is available (this is ${current}); it waits for your hub (${hubVersion ?? "version unknown"}) to be upgraded. Upgrade the hub first, or run: mesh upgrade --force`);
+  } else if (compareSemver(current, current) === undefined) {
+    lines.push(`this mesh's version (${current}) is not a release${latest !== undefined ? `; the latest release is ${latest}` : ""}`);
+  } else if (latest !== undefined && compareSemver(latest, current) === -1) {
+    lines.push(`mesh ${current} is newer than the latest release (${latest})`);
+  } else {
+    lines.push(`mesh ${current} is the latest release`);
+  }
+  return { code: 0, report, lines, notes };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The command
+
+export const UPGRADE_USAGE = [
+  "usage: mesh upgrade [--check] [--json] [--restart] [--package FILE] [--force] [--no-setup] [--no-restart]",
+  "  mesh upgrade                 install the newest release mesh may have, restart the daemon in place, refresh the setup",
+  "  mesh upgrade --check         only look (--json for a machine-readable answer); exit 1 when the check could not run",
+  "  mesh upgrade --restart       restart the daemon on what is installed and refresh the setup (any install)",
+  "  --package FILE               install a local mesh-harness .tgz (no download, no checksum, no hub gate)",
+  "  --force                      do not wait for the team hub; with a daemon older than 0.1.51, restart its service although runs are live",
+  "  --no-setup                   do not run mesh setup afterwards (also MESH_NO_SETUP=1)",
+  "  --no-restart                 do not restart the daemon",
+  "exit: 0 upgraded or already current, 1 failed, 2 usage or a refused downgrade, 3 this install does not upgrade itself",
+].join("\n");
+
+const UPGRADE_FLAGS = new Set(["check", "json", "restart", "package", "force", "no-setup", "no-restart"]);
+
+/** `mesh upgrade`: the CLI face of `install`, `restartOnly` and `checkForUpdate`. Typing it is the consent; there is no prompt. */
+export function upgradeCommand(c: CliEnv, makeDeps: (c: CliEnv) => UpgradeDeps = processUpgradeDeps): Command {
+  return {
+    name: "upgrade",
+    summary: "install the newest mesh release and restart the daemon in place (--check to only look)",
+    help: UPGRADE_USAGE,
+    async run(args) {
+      const a = parseArgs(args, ["package"]);
+      const usage = (why: string) => {
+        c.io.err(`mesh upgrade: ${why}\n${UPGRADE_USAGE.split("\n")[0]}`);
+        return 2;
+      };
+      const unknown = [...a.flags.keys()].find((f) => !UPGRADE_FLAGS.has(f));
+      if (unknown !== undefined) return usage(`unknown option --${unknown}`);
+      if (a.positional.length > 0) return usage(`unexpected argument ${a.positional[0]}`);
+      const pkg = a.flags.get("package");
+      if (pkg === true || pkg === "") return usage("--package needs a file");
+      const others = ["restart", "package", "force", "no-setup", "no-restart"].filter((f) => a.has(f));
+      if (a.has("check") && others.length > 0) return usage(`--check does not go with --${others[0]}`);
+      if (a.has("json") && !a.has("check")) return usage("--json goes with --check");
+      if (a.has("restart") && a.has("package")) return usage("--restart does not go with --package");
+      if (a.has("restart") && a.has("no-restart")) return usage("--restart does not go with --no-restart");
+      const d = makeDeps(c);
+      if (a.has("check")) {
+        const r = await checkForUpdate(d);
+        for (const n of r.notes) c.io.err(n);
+        if (a.has("json")) c.io.out(JSON.stringify(r.report, null, 2));
+        else if (r.code === 0) for (const l of r.lines) c.io.out(l);
+        else for (const l of r.lines) c.io.err(l);
+        return r.code;
+      }
+      const opts: RestartOptions = {
+        ...(a.has("force") ? { force: true } : {}),
+        ...(a.has("no-setup") ? { noSetup: true } : {}),
+        ...(a.has("no-restart") ? { noRestart: true } : {}),
+      };
+      if (a.has("restart")) return (await restartOnly(opts, d)).code;
+      return (await install({ ...opts, ...(typeof pkg === "string" ? { packageFile: pkg } : {}) }, d)).code;
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { MeshPaths, ReleaseManifest, UpdateInfo } from "../protocol/index.ts";
 import { DaemonHttpError, type DaemonStatus } from "./client.ts";
-import { newConfig } from "./context.ts";
-import { install, installInfo, processSpawn, restartOnly, type SpawnOptions, type SpawnResult, type UpgradeDeps } from "./upgrade.ts";
+import { newConfig, type CliEnv } from "./context.ts";
+import { install, installInfo, processSpawn, restartOnly, upgradeCommand, type SpawnOptions, type SpawnResult, type UpgradeDeps } from "./upgrade.ts";
 import { upgradeLockPath } from "./upgrade-lock.ts";
 
 const dirs: string[] = [];
@@ -55,6 +55,8 @@ interface WorldOpts {
   setUp?: boolean;
   manifests?: Record<string, ReleaseManifest>;
   tamper?: string[];
+  /** What the daemon's POST /local/update-check answers, or the HTTP error it throws. */
+  check?: { answer?: { checkedAt: number; update?: UpdateInfo; error?: string }; fail?: { status: number; body?: Record<string, unknown> } };
 }
 
 function world(o: WorldOpts = {}) {
@@ -168,7 +170,13 @@ function world(o: WorldOpts = {}) {
       return { restarting: true, pid: 4242 };
     },
     runs: async () => o.runs ?? [],
+    updateCheck: async () => {
+      checkCalls++;
+      if (o.check?.fail) throw new DaemonHttpError(o.check.fail.status, "error", o.check.fail.body ?? {});
+      return o.check?.answer ?? { checkedAt: t };
+    },
   };
+  let checkCalls = 0;
   const out: string[] = [];
   const err: string[] = [];
   const deps: UpgradeDeps = {
@@ -193,7 +201,7 @@ function world(o: WorldOpts = {}) {
   };
   const npmCalls = () => calls.filter((c) => c.file.endsWith("/npm"));
   const service = () => calls.filter((c) => c.file === "systemctl" || c.file === "launchctl");
-  return { root, prefix, pkgDir, paths, deps, calls, npmCalls, service, fetched, out, err, signals, hooks, restartCalls, onDisk, stateDir, advance: (ms: number) => (t += ms), now: () => t, text: () => [...out, ...err].join("\n") };
+  return { root, prefix, pkgDir, paths, deps, calls, npmCalls, service, fetched, out, err, signals, hooks, restartCalls, checkCalls: () => checkCalls, onDisk, stateDir, advance: (ms: number) => (t += ms), now: () => t, text: () => [...out, ...err].join("\n") };
 }
 
 const fresh = (w: ReturnType<typeof world>, u: Partial<UpdateInfo>): UpdateInfo => ({ current: "0.1.51", latest: "0.1.52", target: "0.1.52", checkedAt: w.now() - 60_000, base: BASE, ...u });
@@ -500,5 +508,131 @@ describe("upgrade engine (RL-33)", () => {
     expect(rc).toMatchObject({ code: 0, restarted: true, to: "0.1.52" });
     expect(c.npmCalls()).toHaveLength(0);
     expect(c.restartCalls).toHaveLength(1);
+  });
+});
+
+describe("mesh upgrade command (RL-33)", () => {
+  /** The command over a world: its own io (shared with the engine), the world's deps. */
+  const cmd = (w: ReturnType<typeof world>) => {
+    const c: CliEnv = { io: w.deps.io, paths: w.paths, env: w.deps.env, cwd: w.root, self: [...w.deps.self], version: w.deps.version };
+    const up = upgradeCommand(c, () => w.deps);
+    return (...args: string[]) => up.run(args);
+  };
+  const writeCreds = (w: ReturnType<typeof world>) => {
+    mkdirSync(w.paths.configDir, { recursive: true });
+    writeFileSync(w.paths.credentials, JSON.stringify({ hub: "https://hub.invalid", token: "t", user: { id: "ann", name: "Ann", roles: [] } }));
+  };
+
+  it("test_AC15_command", async () => {
+    // --check through the daemon: available, with the release page; nothing installed, no lock.
+    const a = world({ daemon: { version: "0.1.51" } });
+    const a2 = world({ daemon: { version: "0.1.51" }, check: { answer: { checkedAt: 1_800_000_000_000, update: { current: "0.1.51", latest: "0.1.52", target: "0.1.52", checkedAt: 1, base: BASE } } } });
+    expect(await cmd(a2)("--check")).toBe(0);
+    expect(a2.checkCalls()).toBe(1);
+    expect(a2.out).toEqual(["mesh 0.1.52 is available (this is 0.1.51). Run: mesh upgrade", `Release notes: ${BASE}/tag/v0.1.52`]);
+    expect(a2.npmCalls()).toHaveLength(0);
+    expect(a2.fetched).toEqual([]);
+    expect(existsSync(upgradeLockPath(a2.stateDir))).toBe(false);
+    // The daemon knows nothing newer: the latest release.
+    expect(await cmd(a)("--check")).toBe(0);
+    expect(a.out).toEqual(["mesh 0.1.51 is the latest release"]);
+
+    // --json shape.
+    expect(await cmd(a2)("--check", "--json")).toBe(0);
+    const j = JSON.parse(a2.out.at(-1) as string);
+    expect(j).toEqual({ current: "0.1.51", daemon: "0.1.51", latest: "0.1.52", target: "0.1.52", install: { kind: "prefix", prefix: a2.prefix }, checkedAt: 1_800_000_000_000 });
+
+    // The daemon's check failed: the error, exit 1.
+    const e = world({ daemon: { version: "0.1.51" }, check: { answer: { checkedAt: 5, error: "https://x: HTTP 404" } } });
+    expect(await cmd(e)("--check")).toBe(1);
+    expect(e.err).toEqual(["could not check for updates: https://x: HTTP 404"]);
+    expect(await cmd(e)("--check", "--json")).toBe(1);
+    expect(JSON.parse(e.out.at(-1) as string)).toMatchObject({ error: "https://x: HTTP 404" });
+
+    // Held by the hub (the daemon's answer).
+    const h = world({ daemon: { version: "0.1.51", mode: "team" }, check: { answer: { checkedAt: 5, update: { current: "0.1.51", latest: "0.1.52", held: "hub", hubVersion: "0.1.50", checkedAt: 5, base: BASE } } } });
+    expect(await cmd(h)("--check")).toBe(0);
+    expect(h.out).toEqual(["mesh 0.1.52 is available (this is 0.1.51); it waits for your hub (0.1.50) to be upgraded. Upgrade the hub first, or run: mesh upgrade --force"]);
+
+    // A daemon behind this mesh: said first.
+    const b = world({ installed: "0.1.52", latest: "0.1.52", daemon: { version: "0.1.51" } });
+    expect(await cmd(b)("--check")).toBe(0);
+    expect(b.out).toEqual(["the daemon runs 0.1.51, this mesh is 0.1.52; restart it with: mesh upgrade --restart", "mesh 0.1.52 is the latest release"]);
+
+    // No daemon, no team credentials: checks from here, no gate (no /healthz).
+    const n = world({});
+    expect(await cmd(n)("--check")).toBe(0);
+    expect(n.fetched).toEqual([`${BASE}/latest/download/mesh-harness.json`]);
+    expect(n.out[0]).toBe("mesh 0.1.52 is available (this is 0.1.51). Run: mesh upgrade");
+    // No daemon, team credentials: the hub's /healthz is the gate (the fake hub runs 0.1.0).
+    const t = world({});
+    writeCreds(t);
+    expect(await cmd(t)("--check", "--json")).toBe(0);
+    expect(t.fetched).toContain("https://hub.invalid/healthz");
+    expect(JSON.parse(t.out.at(-1) as string)).toMatchObject({ current: "0.1.51", latest: "0.1.52", held: "hub", hubVersion: "0.1.0" });
+    expect(JSON.parse(t.out.at(-1) as string).target).toBeUndefined();
+    // No daemon and no route to the releases: exit 1.
+    const off = world({ env: { MESH_RELEASE_URL: "http://releases.invalid" } });
+    expect(await cmd(off)("--check")).toBe(1);
+    expect(off.err[0]).toMatch(/^could not check for updates: the releases URL .* must use https/);
+
+    // The daemon's checks are off (409), or it is older than 0.1.51 (404): a note, then a check from here.
+    const c409 = world({ daemon: { version: "0.1.51" }, check: { fail: { status: 409, body: { reason: "config", error: "update checks are off (updateCheck: false in daemon.json)" } } } });
+    expect(await cmd(c409)("--check")).toBe(0);
+    expect(c409.err).toEqual(["the daemon: update checks are off (updateCheck: false in daemon.json); checking from here"]);
+    expect(c409.out[0]).toBe("mesh 0.1.52 is available (this is 0.1.51). Run: mesh upgrade");
+    const c404 = world({ daemon: { version: undefined }, check: { fail: { status: 404 } } });
+    expect(await cmd(c404)("--check")).toBe(0);
+    expect(c404.err).toEqual(["this daemon is older than 0.1.51; restart it with: mesh upgrade --restart"]);
+
+    // An install that does not upgrade itself: the kind's text with the answer.
+    const r = world({});
+    r.deps.uid = 0;
+    expect(await cmd(r)("--check")).toBe(0);
+    expect(r.out[0]).toBe("mesh 0.1.52 is available (this is 0.1.51). mesh does not upgrade itself when run as root. Update it the way it was installed.");
+    expect(await cmd(r)()).toBe(3);
+
+    // Usage errors: exit 2, nothing done.
+    const u = world({ daemon: { version: "0.1.51" } });
+    for (const args of [["--bogus"], ["now"], ["--json"], ["--check", "--force"], ["--check", "--restart"], ["--package"], ["--restart", "--package", "x.tgz"], ["--restart", "--no-restart"]]) {
+      expect(await cmd(u)(...args), args.join(" ")).toBe(2);
+    }
+    expect(u.calls).toHaveLength(0);
+    expect(u.checkCalls()).toBe(0);
+    expect(u.err.every((l) => l.startsWith("mesh upgrade: "))).toBe(true);
+
+    // mesh upgrade: steps 1 to 9.
+    const i = world({ daemon: { version: "0.1.51" } });
+    expect(await cmd(i)()).toBe(0);
+    expect(i.onDisk()).toBe("0.1.52");
+    expect(i.restartCalls).toHaveLength(1);
+
+    // --force past the hub gate.
+    const f = world({ daemon: { version: "0.1.51", mode: "team", hubUrl: "https://hub.invalid" } });
+    expect(await cmd(f)()).toBe(1);
+    expect(f.npmCalls()).toHaveLength(0);
+    expect(await cmd(f)("--force")).toBe(0);
+    expect(f.onDisk()).toBe("0.1.52");
+
+    // --restart: the daemon only, no npm.
+    const s = world({ installed: "0.1.52", latest: "0.1.52", daemon: { version: "0.1.51" } });
+    expect(await cmd(s)("--restart")).toBe(0);
+    expect(s.restartCalls).toHaveLength(1);
+    expect(s.npmCalls()).toHaveLength(0);
+
+    // --package with --no-restart --no-setup: a reinstall of a local file, no restart.
+    const p = world({ daemon: { version: "0.1.51" }, setUp: true });
+    const file = join(p.root, "mesh-harness-0.1.51.tgz");
+    writeFileSync(file, tgzBytes("0.1.51"));
+    expect(await cmd(p)("--package", file, "--no-restart", "--no-setup")).toBe(0);
+    expect(p.npmCalls()).toHaveLength(1);
+    expect(p.restartCalls).toHaveLength(0);
+    expect(p.calls.find((x) => x.args[1] === "setup")).toBeUndefined();
+    expect(p.fetched).toEqual([]);
+    // A refused downgrade is exit 2.
+    const dn = world({ installed: "0.1.52", latest: "0.1.52", daemon: { version: "0.1.52" } });
+    const old = join(dn.root, "mesh-harness-0.1.50.tgz");
+    writeFileSync(old, tgzBytes("0.1.50"));
+    expect(await cmd(dn)("--package", old)).toBe(2);
   });
 });
