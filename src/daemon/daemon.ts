@@ -140,6 +140,13 @@ export interface DaemonDeps {
    * `mesh run <repo> --step <step> --no-tui`, detached. Without it a launch counts as failed.
    */
   launchStep?(repo: string, step: string): Promise<{ ok: boolean; error?: string }>;
+  /**
+   * RL-33: shut down as on SIGTERM and re-execute this process on the installed mesh
+   * (`POST /local/restart`). Given by the daemon wiring (src/up.ts); without it the route is 501.
+   */
+  restart?(): void;
+  /** RL-33: an upgrade holds the lock: start no headless run and launch no session for an offer. */
+  upgradeHeld?(): boolean;
   /** RL-1: the process runner of headless runs. Without it (or `runsDir`) headless offers are declined. */
   headless?: HeadlessRunner;
   /** RL-1: where run directories live (`<stateDir>/runs`). */

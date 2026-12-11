@@ -5,8 +5,8 @@ import { mkdirSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { resolve } from "node:path";
 import { listAgents, processRunner, stopBackground, toolShells, wakeBackground } from "./claude/index.ts";
-import { installService, loadConfig, parseArgs, webRootFor, type Command, type Io } from "./cli/index.ts";
-import { Daemon, defaultDeps } from "./daemon/index.ts";
+import { installService, loadConfig, parseArgs, pidAlive, reexec as realReexec, upgradeHeld, upgradeLockPath, webRootFor, type Command, type Io } from "./cli/index.ts";
+import { Daemon, defaultDeps, type DaemonDeps } from "./daemon/index.ts";
 import { buildHubConfig, startHub, type RunningHub } from "./hub/index.ts";
 import { desktopNotify, paneText, pasteToPane, sendKeyToPane, spawnDetached, terminalNotify } from "./mux/index.ts";
 import { notifyChannels, writeFileAtomic, type Credentials, type MeshPaths } from "./protocol/index.ts";
@@ -22,6 +22,50 @@ export interface UpDeps {
   /** Default: `process.platform` and `homedir()` (for `--install`). */
   platform?: NodeJS.Platform;
   home?: string;
+  /** Node's own flags, kept when the daemon re-executes itself. Default: `process.execArgv`. */
+  execArgv?: readonly string[];
+  /** RL-33: replace this process with `argv` (src/cli/reexec.ts); resolves only on the fallback path. */
+  reexec?(argv: readonly string[], env: Record<string, string | undefined>): Promise<number>;
+  /** Where SIGINT and SIGTERM arrive. Default: the process (tests: an EventEmitter). */
+  signals?: Signals;
+  /** Tests: daemon deps that replace the real ones (no `claude`, tmux or desktop calls). */
+  overrides?: Partial<DaemonDeps>;
+  /** Tests: called once the daemon listens. */
+  onStarted?(ctx: { daemon: Daemon; restart(): void; upgradeHeld(): boolean }): void;
+}
+
+interface Signals {
+  once(sig: "SIGINT" | "SIGTERM", fn: () => void): unknown;
+  off(sig: "SIGINT" | "SIGTERM", fn: () => void): unknown;
+}
+
+/**
+ * Wait until a signal or a restart request ends the daemon. `request` may fire before the wait
+ * starts; the wait then ends at once. A restart ends it on the next turn of the event loop, so the
+ * route's 202 is written before the server closes.
+ */
+export function stopWaiter(signals: Signals): { request(): void; wait(): Promise<"signal" | "restart"> } {
+  let requested = false;
+  let wake: (() => void) | undefined;
+  return {
+    request() {
+      requested = true;
+      wake?.();
+    },
+    wait: () =>
+      new Promise((done) => {
+        const sigs = ["SIGINT", "SIGTERM"] as const;
+        const finish = (why: "signal" | "restart") => {
+          for (const sig of sigs) signals.off(sig, onSignal);
+          wake = undefined;
+          done(why);
+        };
+        const onSignal = () => finish("signal");
+        for (const sig of sigs) signals.once(sig, onSignal);
+        wake = () => setImmediate(() => finish("restart"));
+        if (requested) wake();
+      }),
+  };
 }
 
 const UP_HELP = [
@@ -51,6 +95,9 @@ export function upCommand(deps: UpDeps): Command {
         return 0;
       }
       const store = await DaemonStore.open(p.daemonDb);
+      const stopping = stopWaiter(deps.signals ?? process);
+      const lockFile = upgradeLockPath(p.stateDir);
+      const held = () => upgradeHeld(lockFile, { now: Date.now, alive: pidAlive });
       // Solo (M4): a local hub on loopback, used whenever no team hub is configured. Everything works
       // without a team hub; `mesh login` switches to it, `mesh logout` back to Solo.
       let solo: { hub: RunningHub; creds: Credentials } | undefined;
@@ -93,6 +140,10 @@ export function upCommand(deps: UpDeps): Command {
           meshCommand: [self[0] as string, resolve(self[1] as string)],
           // MESH_BACKFILL=off: don't import past workflow runs (test daemons; privacy-minded setups).
           ...(env.MESH_BACKFILL === "off" ? { scanRuns: () => [] } : {}),
+          // RL-33: `POST /local/restart` ends the wait below; a live upgrade lock holds new runs.
+          restart: () => stopping.request(),
+          upgradeHeld: held,
+          ...deps.overrides,
         }),
       });
       try {
@@ -103,13 +154,22 @@ export function upCommand(deps: UpDeps): Command {
         store.close();
         return 1;
       }
-      await new Promise<void>((resolve) => {
-        for (const sig of ["SIGINT", "SIGTERM"] as const) process.once(sig, () => resolve());
-      });
+      deps.onStarted?.({ daemon, restart: () => stopping.request(), upgradeHeld: held });
+      const why = await stopping.wait();
       await daemon.stop();
       await solo?.hub.stop();
       store.close();
-      return 0;
+      if (why === "signal") return 0;
+      // RL-33: come back as the installed mesh in this same process (same pid, terminal, unit), so
+      // the service manager sees no stop and the runs and tmux servers this daemon started live on.
+      const argv = [self[0] as string, ...(deps.execArgv ?? process.execArgv), self[1] as string, "up", ...args];
+      io.err(`mesh: restarting the daemon in place (pid ${process.pid})`);
+      try {
+        return await (deps.reexec ?? ((a, e) => realReexec(a, e)))(argv, env);
+      } catch (e) {
+        io.err(`mesh: the daemon could not restart itself (${e instanceof Error ? e.message : String(e)}); start it again with: mesh up`);
+        return 1;
+      }
     },
   };
 }

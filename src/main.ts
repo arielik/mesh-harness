@@ -14,11 +14,12 @@ import * as tls from "node:tls";
 // `mesh … | head -1`: the reader closing the pipe early ends mesh quietly, not with a stack trace.
 exitQuietlyOnClosedPipe(process);
 
-// node:sqlite is still flagged experimental; keep that one warning out of the user's terminal.
+// node:sqlite is still flagged experimental, and process.execve (RL-33 reexec) may be too; keep those
+// warnings out of the user's terminal.
 const emit = process.emitWarning.bind(process);
 process.emitWarning = ((warning: string | Error, ...rest: unknown[]) => {
   const text = typeof warning === "string" ? warning : warning.message;
-  if (/SQLite/i.test(text)) return;
+  if (/SQLite|process\.execve/i.test(text)) return;
   (emit as (...a: unknown[]) => void)(warning, ...rest);
 }) as typeof process.emitWarning;
 

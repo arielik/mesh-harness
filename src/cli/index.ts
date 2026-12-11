@@ -6,4 +6,6 @@ export { exitQuietlyOnClosedPipe } from "./pipes.ts";
 export { meshCommands, type CliEnv } from "./mesh-commands.ts";
 export { installService, launchdPlist, systemdUnit, type ServiceSpec } from "./service.ts";
 export { hubInit } from "./hub-commands.ts";
+export { checkReexecReady, processReexecDeps, reexec, ReexecNotReady, selfArgv, type ReexecDeps } from "./reexec.ts";
+export { pidAlive, readUpgradeLock, UPGRADE_LOCK_STALE_MS, upgradeHeld, upgradeLockPath, type UpgradeLock } from "./upgrade-lock.ts";
 export { HubClient, loadCredentials } from "./hub-client.ts";
