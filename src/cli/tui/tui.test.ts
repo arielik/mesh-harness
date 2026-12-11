@@ -4,9 +4,9 @@
 // entries, the status texts and the badge. Nothing here talks to a daemon, tmux or `claude`.
 
 import { PassThrough } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DaemonClient } from "../client.ts";
-import { runTui } from "./tui.ts";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { DaemonHttpError, type DaemonClient } from "../client.ts";
+import { runTui, type TuiUpgradeResult } from "./tui.ts";
 
 const FP = "abcdefghijklmn27";
 const NOW = Date.now();
@@ -330,5 +330,294 @@ describe("RL-3 TUI pulses panel", () => {
     expect(count(f, "pulses")).toBe(1);
     expect(closed).not.toContain("PULSES");
     expect(closed).toContain("p pulses");
+  });
+});
+
+describe("RL-33 update notice and Ctrl+R", () => {
+  beforeEach(() => {
+    restore = [];
+  });
+  const CTRL_R = "\x12";
+  const ESC = "\x1b";
+  const upd = (over: Record<string, unknown> = {}) => ({ current: "0.1.50", latest: "0.1.52", target: "0.1.52", checkedAt: NOW, base: "https://example.invalid/releases", ...over });
+
+  interface Rec {
+    install: Mock<() => Promise<TuiUpgradeResult>>;
+    restartOnly: Mock<() => Promise<TuiUpgradeResult>>;
+    reexec: Mock<(argv: readonly string[], env: Record<string, string | undefined>) => Promise<number>>;
+    seen: { raw?: boolean | undefined; dataListeners: number; paused: boolean; sessionsCalls: number; argv: readonly string[]; env: Record<string, string | undefined> }[];
+  }
+  const ARGV = ["/node", "/prefix/bin/mesh", "tui"];
+
+  async function startUpdate(
+    status: Record<string, unknown>,
+    o: {
+      version?: string;
+      env?: Record<string, string | undefined>;
+      install?: { selfUpgrades: boolean; label?: string; text?: string };
+      installResult?: { code: number; message: string; to?: string };
+      updateCheck?: () => Promise<unknown>;
+      runs?: () => Promise<unknown>;
+    } = {},
+  ) {
+    const f = fakeClient();
+    const c = f.client as unknown as Record<string, unknown>;
+    c.status = async () => {
+      f.calls.push({ name: "status", args: [] });
+      return { hub: "online", outbox: 0, host: "h", ...status };
+    };
+    c.updateCheck = async () => {
+      f.calls.push({ name: "updateCheck", args: [] });
+      return (o.updateCheck ?? (async () => ({ checkedAt: NOW })))();
+    };
+    c.runs = async () => {
+      f.calls.push({ name: "runs", args: [] });
+      return (o.runs ?? (async () => [{ state: "running" }, { state: "running" }, { state: "done" }]))();
+    };
+    const t = fakeTerminal();
+    const rec: Rec = {
+      install: vi.fn(async () => o.installResult ?? { code: 0, message: "Upgraded to mesh 0.1.52.", to: "0.1.52", installed: true }),
+      restartOnly: vi.fn(async () => ({ code: 0, message: "The daemon runs mesh 0.1.52.", to: "0.1.52" })),
+      reexec: vi.fn(async (argv: readonly string[], env: Record<string, string | undefined>) => {
+        rec.seen.push({ raw: t.input.isRaw, dataListeners: t.input.listenerCount("data"), paused: t.input.isPaused(), sessionsCalls: count(f, "sessions"), argv, env });
+        return 0;
+      }),
+      seen: [],
+    };
+    const done = runTui(f.client, {
+      header: "mesh test",
+      env: o.env ?? {},
+      version: o.version ?? "0.1.50",
+      install: o.install ?? { selfUpgrades: true },
+      upgrade: { install: rec.install, restartOnly: rec.restartOnly },
+      reexec: rec.reexec,
+      argv: ARGV,
+    });
+    let result: number | undefined;
+    done.then((r) => (result = r)).catch(() => undefined);
+    await sleep(150);
+    return {
+      f,
+      t,
+      rec,
+      result: () => result,
+      stop: async () => {
+        t.input.write("q");
+        await Promise.race([done.catch(() => 0), sleep(500)]);
+      },
+    };
+  }
+  const AVAILABLE = "▲ mesh 0.1.52 is available (this is 0.1.50) · Ctrl+R upgrades and restarts mesh";
+
+  it("test_AC07_notice_and_confirm", async () => {
+    const s = await startUpdate({ version: "0.1.50", update: upd() });
+    expect(s.t.since()).toContain(AVAILABLE);
+    // The notice shows on every panel.
+    for (const k of ["o", "p", "m", "g"]) {
+      s.t.mark();
+      await s.t.press(k);
+      await sleep(80);
+      expect(s.t.since(), k).toContain(AVAILABLE);
+      await s.t.press(k);
+    }
+    // Ctrl+R opens the confirm line with the live runs; Esc cancels.
+    s.t.mark();
+    await s.t.press(CTRL_R);
+    await sleep(60);
+    expect(s.t.since()).toContain("Upgrade mesh 0.1.50 → 0.1.52 and restart the daemon? 2 headless runs keep running. ⏎ upgrade · Esc cancel");
+    s.t.mark();
+    await s.t.press(ESC);
+    await sleep(60);
+    expect(s.t.since()).toContain("⏎ jump");
+    // Any other key cancels too, Ctrl+C included (it does not quit).
+    await s.t.press(CTRL_R, "\x03");
+    await sleep(60);
+    expect(s.result()).toBeUndefined();
+    await s.stop();
+    expect(s.rec.install).not.toHaveBeenCalled();
+    expect(s.rec.reexec).not.toHaveBeenCalled();
+  });
+
+  it("test_AC07_prompt_held_manual_none", async () => {
+    // Ctrl+R inside the say prompt: nothing (needs a session to open it).
+    const f = await startUpdate({ version: "0.1.50", update: upd() });
+    const c = f.f.client as unknown as Record<string, unknown>;
+    c.sessions = async () => ({ sessions: [{ sid: "s1", claudeSessionIds: [], cwd: "/w", kind: "interactive", state: "idle", quiet: false, startedAt: NOW, lastEventAt: NOW, turns: 1, humanPrompts: 1, seenByReconciler: true }], messages: [] });
+    await sleep(1_100);
+    f.t.mark();
+    await f.t.press("s");
+    expect(f.t.since()).toContain("say to s1");
+    f.t.mark();
+    await f.t.press(CTRL_R);
+    await sleep(60);
+    const inPrompt = f.t.since();
+    await f.t.press(ESC);
+    await f.stop();
+    expect(inPrompt).not.toContain("Upgrade mesh");
+    expect(count(f.f, "runs")).toBe(0);
+
+    // Held: the status text.
+    const h = await startUpdate({ version: "0.1.50", update: upd({ latest: "0.1.53", target: undefined, held: "hub", hubVersion: "0.1.51" }) });
+    expect(h.t.since()).toContain("mesh 0.1.53 is available · it waits for your hub (0.1.51) to be upgraded");
+    h.t.mark();
+    await h.t.press(CTRL_R);
+    await sleep(60);
+    const held = h.t.since();
+    await h.stop();
+    expect(held).toContain("mesh 0.1.53 waits for your hub (0.1.51). Upgrade the hub first, or run: mesh upgrade --force");
+    expect(h.rec.install).not.toHaveBeenCalled();
+
+    // Manual: the install kind's text.
+    const m = await startUpdate({ version: "0.1.50", update: upd() }, { install: { selfUpgrades: false, label: "source checkout", text: "mesh runs from a source checkout (/src/mesh). Update it with git and pnpm build." } });
+    expect(m.t.since()).toContain("this install does not upgrade itself (source checkout)");
+    m.t.mark();
+    await m.t.press(CTRL_R);
+    await sleep(60);
+    const manual = m.t.since();
+    await m.stop();
+    expect(manual).toContain("mesh runs from a source checkout (/src/mesh). Update it with git and pnpm build.");
+    expect(m.rec.install).not.toHaveBeenCalled();
+
+    // None: Ctrl+R asks the daemon to check; the answers and each 409 reason.
+    const answers: [() => Promise<unknown>, string][] = [
+      [async () => ({ checkedAt: NOW }), "mesh 0.1.50 is the latest release"],
+      [async () => ({ checkedAt: NOW, error: "HTTP 404" }), "could not check for updates: HTTP 404"],
+      [async () => { throw new DaemonHttpError(409, "off", { error: "off", reason: "config" }); }, "update checks are off (mesh setup --update-check on)"],
+      [async () => { throw new DaemonHttpError(409, "off", { error: "off", reason: "env" }); }, "update checks are off (MESH_UPDATE_CHECK=off)"],
+      [async () => { throw new DaemonHttpError(409, "off", { error: "off", reason: "checkout" }); }, "a source checkout is not checked for updates"],
+      [async () => ({ checkedAt: NOW, update: upd() }), AVAILABLE],
+    ];
+    for (const [answer, text] of answers) {
+      const n = await startUpdate({ version: "0.1.50" }, { updateCheck: answer });
+      expect(n.t.since()).not.toContain("▲");
+      n.t.mark();
+      await n.t.press(CTRL_R);
+      await sleep(60);
+      const got = n.t.since();
+      await n.stop();
+      expect(got, text).toContain("checking for updates…");
+      expect(got, text).toContain(text);
+      expect(count(n.f, "updateCheck")).toBe(1);
+    }
+  });
+
+  it("test_AC07_window_behind", async () => {
+    const s = await startUpdate({ version: "0.1.52", update: undefined });
+    expect(s.t.since()).toContain("▲ this window runs 0.1.50, mesh is 0.1.52 · Ctrl+R reloads it");
+    await s.t.press(CTRL_R);
+    await sleep(80);
+    expect(s.rec.reexec).toHaveBeenCalledTimes(1);
+    expect(s.rec.install).not.toHaveBeenCalled();
+    expect(s.rec.restartOnly).not.toHaveBeenCalled();
+    const seen = s.rec.seen[0];
+    expect(seen?.raw).toBe(false);
+    expect(seen?.dataListeners).toBe(0);
+    expect(seen?.paused).toBe(true);
+    expect(seen?.argv).toEqual(ARGV);
+    expect(seen?.env.MESH_UPGRADED_FROM).toBeUndefined();
+    expect(s.result()).toBe(0);
+  });
+
+  it("test_AC08_upgrade_from_the_tui", async () => {
+    const s = await startUpdate({ version: "0.1.50", update: upd() }, { env: { HOME: "/h" } });
+    s.t.mark();
+    await s.t.press(CTRL_R);
+    await sleep(60);
+    await s.t.press("\r");
+    await sleep(80);
+    const raw = s.t.frames.join("");
+    expect(s.rec.install).toHaveBeenCalledTimes(1);
+    expect(s.rec.reexec).toHaveBeenCalledTimes(1);
+    const seen = s.rec.seen[0];
+    expect(seen?.raw).toBe(false);
+    expect(seen?.dataListeners).toBe(0);
+    expect(seen?.paused).toBe(true);
+    expect(seen?.argv).toEqual(ARGV);
+    expect(seen?.env).toEqual({ HOME: "/h", MESH_UPGRADED_FROM: "0.1.50" });
+    expect(raw).toContain("\x1b[?25h\x1b[?1049l");
+    expect(s.t.since()).toContain("Restarting the mesh terminal UI…");
+    expect(s.result()).toBe(0);
+    // Timers are cleared: no refresh after the hand-over.
+    await sleep(1_300);
+    expect(count(s.f, "sessions")).toBe(seen?.sessionsCalls);
+  });
+
+  it("test_AC08_failed_upgrade_and_daemon_behind", async () => {
+    const reason = "the upgrade failed (npm exited 1); mesh 0.1.50 is installed again";
+    const s = await startUpdate({ version: "0.1.50", update: upd() }, { installResult: { code: 1, message: reason } });
+    await s.t.press(CTRL_R);
+    await sleep(60);
+    s.t.mark();
+    await s.t.press("\r");
+    await sleep(80);
+    expect(s.t.since()).toContain("Press any key to go back to mesh.");
+    const before = s.t.frames.length;
+    await s.t.press("x");
+    await sleep(120);
+    const after = s.t.frames.slice(before).join("");
+    expect(after).toContain("\x1b[?1049h");
+    expect(s.t.since()).toContain(reason);
+    expect(s.rec.reexec).not.toHaveBeenCalled();
+    expect(s.result()).toBeUndefined();
+    // The TUI is live again: keys work and it quits.
+    await s.stop();
+    expect(s.result()).toBe(0);
+
+    // Daemon behind: confirm, restartOnly, no re-execution.
+    const d = await startUpdate({ version: "0.1.50" }, { version: "0.1.52" });
+    expect(d.t.since()).toContain("▲ the daemon runs 0.1.50, this mesh is 0.1.52 · Ctrl+R restarts it");
+    d.t.mark();
+    await d.t.press(CTRL_R);
+    await sleep(60);
+    expect(d.t.since()).toContain("Restart the daemon on mesh 0.1.52? It runs 0.1.50. ⏎ restart · Esc cancel");
+    d.t.mark();
+    await d.t.press("\r");
+    await sleep(120);
+    const back = d.t.since();
+    await d.stop();
+    expect(d.rec.restartOnly).toHaveBeenCalledTimes(1);
+    expect(d.rec.install).not.toHaveBeenCalled();
+    expect(d.rec.reexec).not.toHaveBeenCalled();
+    expect(back).toContain("The daemon runs mesh 0.1.52.");
+  });
+
+  it("test_AC08_first_status_line_and_no_color", async () => {
+    const env: Record<string, string | undefined> = { MESH_UPGRADED_FROM: "0.1.50", NO_COLOR: "1" };
+    process.env.MESH_UPGRADED_FROM = "0.1.50";
+    const s = await startUpdate({ version: "0.1.52", oldHooks: 3 }, { version: "0.1.52", env });
+    const raw = s.t.frames.join("");
+    const text = s.t.since();
+    await s.stop();
+    expect(text).toContain("Upgraded to mesh 0.1.52. 3 open sessions keep their old hooks until you restart them.");
+    expect("MESH_UPGRADED_FROM" in env).toBe(false);
+    expect(process.env.MESH_UPGRADED_FROM).toBeUndefined();
+    // eslint-disable-next-line no-control-regex -- colour codes
+    expect(raw).not.toMatch(/\x1b\[[0-9;]*m/);
+    // With colour (no NO_COLOR) the same TUI paints.
+    const c = await startUpdate({ version: "0.1.50", update: upd() });
+    const painted = c.t.frames.join("");
+    await c.stop();
+    expect(painted).toContain(`\x1b[32m\x1b[1m${AVAILABLE}`);
+    const d = await startUpdate({ version: "0.1.50", update: upd() }, { env: { TERM: "dumb" } });
+    const dumb = d.t.frames.join("");
+    await d.stop();
+    expect(dumb).toContain(AVAILABLE);
+    // eslint-disable-next-line no-control-regex -- colour codes
+    expect(dumb).not.toMatch(/\x1b\[[0-9;]*m/);
+  });
+
+  it("test_AC18_older_daemon", async () => {
+    const s = await startUpdate({});
+    expect(s.t.since()).not.toContain("▲");
+    s.t.mark();
+    await s.t.press(CTRL_R);
+    await sleep(60);
+    const text = s.t.since();
+    await s.stop();
+    expect(text).toContain("this daemon is older than 0.1.51; restart it with: mesh upgrade --restart");
+    expect(count(s.f, "updateCheck")).toBe(0);
+    expect(s.rec.install).not.toHaveBeenCalled();
+    expect(s.rec.restartOnly).not.toHaveBeenCalled();
+    expect(s.rec.reexec).not.toHaveBeenCalled();
   });
 });

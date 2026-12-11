@@ -1,7 +1,7 @@
 // Pure rendering of the session list (plan §9). No I/O, so it can be snapshot-tested.
 
 import { age, messageStage, needsLabel, offerLine, renderFleet, SESSION_STAGES, sessionLabel, sessionStage, type SessionStage } from "../../core/index.ts";
-import type { DebriefSummary, DecidedView, FleetView, Message, OfferView, PulseView, Session } from "../../protocol/index.ts";
+import { compareSemver, type DebriefSummary, type DecidedView, type FleetView, type Message, type OfferView, type PulseView, type Session, type UpdateInfo } from "../../protocol/index.ts";
 
 /** Session groups come from the stage table in core (one source for every panel). */
 export type Group = SessionStage;
@@ -84,6 +84,10 @@ export interface View {
   color: boolean;
   /** MM-3: how many steps are offered to this machine (header badge when > 0). */
   offers?: number | undefined;
+  /** RL-33: the update notice (from `updateNotice`), in place of the empty line above the hints. */
+  notice?: string | undefined;
+  /** RL-33: the Ctrl+R confirm line, in place of the hints. */
+  confirm?: string | undefined;
 }
 
 const C = { reset: "\x1b[0m", bold: "\x1b[1m", dim: "\x1b[2m", inverse: "\x1b[7m", yellow: "\x1b[33m", green: "\x1b[32m", red: "\x1b[31m" };
@@ -129,13 +133,110 @@ export function render(v: View): string[] {
 
   const footer: string[] = [];
   if (v.input) footer.push(paint(C.bold, `${v.input.label}${v.input.value}▌`));
+  else if (v.confirm) footer.push(paint(C.bold, fit(v.confirm, v.width)));
   else footer.push(paint(C.dim, "⏎ jump · s say · a autopilot · L labels · n next step · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · q quit"));
   if (failedDeliveries.length) footer.push(paint(C.red, fit(`${failedDeliveries.length} message(s) could not be delivered: ${failedDeliveries.map((m) => m.error ?? "?").slice(0, 2).join("; ")}`, v.width)));
   if (v.status) footer.push(fit(v.status, v.width));
   const room = v.height - footer.length - 1;
   const body = lines.length > room ? [...lines.slice(0, Math.max(0, room - 1)), paint(C.dim, "  …")] : lines;
   while (body.length < room) body.push("");
-  return [...body, "", ...footer];
+  return [...body, noticeLine(v) ?? "", ...footer];
+}
+
+// ---------------------------------------------------------------------------------------------
+// RL-33: the update notice
+
+/** Colour unless `NO_COLOR` is set to a non-empty value or `TERM` is `dumb`. */
+export function useColor(env: Record<string, string | undefined>): boolean {
+  return !env.NO_COLOR && env.TERM !== "dumb";
+}
+
+/** What the notice is built from. */
+export interface NoticeInput {
+  /** This terminal UI's own version. */
+  version: string;
+  /** The daemon's version (`status.version`; absent from daemons older than 0.1.51). */
+  daemon?: string | undefined;
+  /** `status.update`. */
+  update?: UpdateInfo | undefined;
+  /** The notice's name for this install's kind when it does not upgrade itself (`installKindLabel`). */
+  manual?: string | undefined;
+}
+
+export type NoticeCase =
+  | { kind: "window-behind"; daemon: string }
+  | { kind: "daemon-behind"; daemon: string }
+  | { kind: "available"; target: string }
+  | { kind: "manual"; target: string; label: string }
+  | { kind: "held"; latest: string; hubVersion?: string | undefined };
+
+/** Which notice applies (plan section 3); the first match wins. A daemon with no version gives none. */
+export function noticeCase(n: NoticeInput): NoticeCase | undefined {
+  if (n.daemon === undefined) return undefined;
+  const d = compareSemver(n.daemon, n.version);
+  if (d === 1) return { kind: "window-behind", daemon: n.daemon };
+  if (d === -1) return { kind: "daemon-behind", daemon: n.daemon };
+  const u = n.update;
+  if (u?.target !== undefined && compareSemver(u.target, n.version) === 1) {
+    return n.manual === undefined ? { kind: "available", target: u.target } : { kind: "manual", target: u.target, label: n.manual };
+  }
+  if (u?.held === "hub" && compareSemver(u.latest, n.version) === 1) return { kind: "held", latest: u.latest, hubVersion: u.hubVersion };
+  return undefined;
+}
+
+/** Below this width the notice takes its short form. */
+export const NOTICE_FULL_WIDTH = 70;
+/** Below this height there is no notice: sessions come first. */
+export const NOTICE_MIN_HEIGHT = 8;
+
+/** The notice's text at a width, without colour (cut with `clip` when even the short form is too long). */
+export function noticeText(c: NoticeCase, n: NoticeInput, width: number): string {
+  const full = width >= NOTICE_FULL_WIDTH;
+  switch (c.kind) {
+    case "window-behind":
+      return clip(full ? `▲ this window runs ${n.version}, mesh is ${c.daemon} · Ctrl+R reloads it` : `▲ mesh is ${c.daemon} · Ctrl+R reload`, width);
+    case "daemon-behind":
+      return clip(full ? `▲ the daemon runs ${c.daemon}, this mesh is ${n.version} · Ctrl+R restarts it` : `▲ daemon on ${c.daemon} · Ctrl+R restart`, width);
+    case "available":
+      return clip(full ? `▲ mesh ${c.target} is available (this is ${n.version}) · Ctrl+R upgrades and restarts mesh` : `▲ mesh ${c.target} available · Ctrl+R upgrade`, width);
+    case "manual":
+      return clip(full ? `▲ mesh ${c.target} is available (this is ${n.version}) · this install does not upgrade itself (${c.label})` : `▲ mesh ${c.target} available`, width);
+    case "held":
+      return clip(full ? `mesh ${c.latest} is available · it waits for your hub (${c.hubVersion ?? "version unknown"}) to be upgraded` : `mesh ${c.latest} waits for your hub`, width);
+  }
+}
+
+/**
+ * The update notice line (RL-33, plan section 3), or undefined when there is none. Green, bold where
+ * Ctrl+R acts; the held state dim. Without colour the same text (the `▲` keeps it findable).
+ */
+export function updateNotice(n: NoticeInput, width: number, color: boolean): string | undefined {
+  const c = noticeCase(n);
+  if (!c) return undefined;
+  const text = noticeText(c, n, width);
+  if (!text || !color) return text || undefined;
+  const code = c.kind === "held" ? C.dim : c.kind === "manual" ? C.green : `${C.green}${C.bold}`;
+  return `${code}${text}${C.reset}`;
+}
+
+/** The notice a view shows: none under NOTICE_MIN_HEIGHT rows. */
+function noticeLine(v: { height: number; notice?: string | undefined }): string | undefined {
+  return v.notice && v.height >= NOTICE_MIN_HEIGHT ? v.notice : undefined;
+}
+
+/**
+ * The bottom lines of the offers, pulses and machines panels: notice, status, footer (or the confirm
+ * line in its place). The notice comes painted and cut already, so it is not clipped again.
+ */
+function panelFooter(v: { width: number; height: number; status?: string | undefined; notice?: string | undefined; confirm?: string | undefined }, footer: string): string[] {
+  const notice = noticeLine(v);
+  return [...(notice ? [notice] : []), ...[...(v.status ? [v.status] : []), v.confirm ?? footer].map((l) => clip(l, v.width))];
+}
+
+/** The pulses and machines "loading…" frames: the same order as their panels, not padded. */
+export function renderLoading(title: string, footer: string, v: { width: number; height: number; header: string; status?: string | undefined; notice?: string | undefined; confirm?: string | undefined }): string[] {
+  const notice = noticeLine(v);
+  return [v.header, "", title, "  loading…", ...(notice ? [notice] : []), ...(v.status ? [v.status] : []), v.confirm ?? footer];
 }
 
 export interface GoalRow {
@@ -160,11 +261,11 @@ export const MACHINES_FOOTER = "m back to sessions · g goals · details: mesh m
  * The My machines panel of the TUI (`m`, MM-1): the person's other machines and their sessions.
  * Exactly `height` lines; the footer is the last line and a status, when given, the one above it.
  */
-export function renderMachines(fleet: FleetView, v: { width: number; height: number; header: string; status?: string | undefined }): string[] {
+export function renderMachines(fleet: FleetView, v: { width: number; height: number; header: string; status?: string | undefined; notice?: string | undefined; confirm?: string | undefined }): string[] {
   const lines = [v.header, "", "MY MACHINES"];
   if (fleet.machines.every((m) => m.current)) lines.push("  No other machines. Run mesh login on your other machines.");
   else for (const l of renderFleet(fleet, { skipCurrent: true }).split("\n")) lines.push(l === "" ? "" : `  ${l}`);
-  const footer = [...(v.status ? [v.status] : []), MACHINES_FOOTER].map((l) => clip(l, v.width));
+  const footer = panelFooter(v, MACHINES_FOOTER);
   const room = Math.max(0, v.height - footer.length);
   const body = lines.slice(0, room).map((l) => clip(l, v.width));
   while (body.length < room) body.push("");
@@ -189,6 +290,8 @@ export function renderOffers(
     status?: string | undefined;
     debriefs?: readonly DebriefSummary[] | undefined;
     decided?: readonly DecidedView[] | undefined;
+    notice?: string | undefined;
+    confirm?: string | undefined;
   },
 ): string[] {
   const sel = (id: string) => (id === v.selected ? "› " : "  ");
@@ -203,7 +306,7 @@ export function renderOffers(
     lines.push("DECIDED IN DEBRIEF");
     for (const e of v.decided) lines.push(`${sel(`decided:${e.step}:${e.fp}`)}${e.fp}  ${e.disposition} (was ${e.from})  ${e.step}  "${e.title}"`);
   }
-  const footer = [...(v.status ? [v.status] : []), OFFERS_FOOTER].map((l) => clip(l, v.width));
+  const footer = panelFooter(v, OFFERS_FOOTER);
   const room = Math.max(0, v.height - footer.length);
   const body = lines.slice(0, room).map((l) => clip(l, v.width));
   while (body.length < room) body.push("");
@@ -211,7 +314,7 @@ export function renderOffers(
 }
 
 /** The goals view of the TUI (`g`). */
-export function renderGoals(goals: readonly GoalRow[], v: { width: number; height: number; header: string; status?: string | undefined }): string[] {
+export function renderGoals(goals: readonly GoalRow[], v: { width: number; height: number; header: string; status?: string | undefined; notice?: string | undefined; confirm?: string | undefined }): string[] {
   const lines = [v.header, "", "GOALS"];
   if (goals.length === 0) lines.push("  No goals. Create one: mesh goal new \"<title>\"");
   for (const g of goals) {
@@ -219,11 +322,11 @@ export function renderGoals(goals: readonly GoalRow[], v: { width: number; heigh
     const row = `  ${g.id.padEnd(5)} ${fit(g.title, 32)}  ${g.state.replace(/_/g, " ").padEnd(17)} ${bar} ${`${g.done}/${g.total}`.padEnd(5)} ${g.holders.map((h) => `@${h}`).join(" ")}`;
     lines.push(fit(row, v.width));
   }
-  const footer = ["g back to sessions · details: mesh show <goal>", ...(v.status ? [fit(v.status, v.width)] : [])];
+  const footer = [v.confirm ? fit(v.confirm, v.width) : "g back to sessions · details: mesh show <goal>", ...(v.status ? [fit(v.status, v.width)] : [])];
   const room = v.height - footer.length - 1;
   const body = lines.slice(0, room);
   while (body.length < room) body.push("");
-  return [...body, "", ...footer];
+  return [...body, noticeLine(v) ?? "", ...footer];
 }
 
 export const PULSES_FOOTER = "p back to sessions · details: mesh pulse show <id> · fire now: mesh pulse fire <id>";
@@ -242,7 +345,7 @@ function when(at: number | undefined, now: number): string {
 export function renderPulses(
   pulses: readonly PulseView[],
   goals: Readonly<Record<string, string>>,
-  v: { width: number; height: number; header: string; now: number; me?: string | undefined; status?: string | undefined },
+  v: { width: number; height: number; header: string; now: number; me?: string | undefined; status?: string | undefined; notice?: string | undefined; confirm?: string | undefined },
 ): string[] {
   const lines = [v.header, "", "PULSES"];
   if (pulses.length === 0) lines.push("  No pulses. Create one: mesh pulse add --preset <name> --repo <repo> --every 7d");
@@ -258,7 +361,7 @@ export function renderPulses(
     const lastText = last ? `${last.state}${last.reason ? ` (${last.reason})` : ""} ${when(last.firedAt ?? last.decidedAt, v.now)}${goal ? ` → ${goal}` : ""}` : "never ran";
     lines.push(`  ${p.id.padEnd(idW)}  ${fit(p.title, titleW)}  ${fit(stateOf(p), stateW)}  ${fit(p.schedule, schedW)}  next ${fit(when(p.nextAt, v.now), 9)}  last ${lastText}  @${p.owner}`);
   }
-  const footer = [...(v.status ? [v.status] : []), PULSES_FOOTER].map((l) => clip(l, v.width));
+  const footer = panelFooter(v, PULSES_FOOTER);
   const room = Math.max(0, v.height - footer.length);
   const body = lines.slice(0, room).map((l) => clip(l, v.width));
   while (body.length < room) body.push("");

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { renderFleet } from "../../core/index.ts";
 import type { FleetMachine, FleetSession, FleetView, Session } from "../../protocol/index.ts";
 import * as coreModule from "../../core/index.ts";
-import { age, groupOf, ordered, PULSES_FOOTER, render, renderMachines, renderPulses } from "./render.ts";
+import { age, groupOf, MACHINES_FOOTER, noticeCase, OFFERS_FOOTER, ordered, PULSES_FOOTER, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, updateNotice, useColor } from "./render.ts";
 import * as renderModule from "./render.ts";
 
 const NOW = 10_000_000;
@@ -462,5 +462,99 @@ describe("running shells", () => {
     expect(row("one-shell")).toContain("working · turn 2 · 1m · 1 shell running");
     expect(row("two-shells")).toContain("· 2 shells running");
     expect(row("no-shells")).not.toContain("running");
+  });
+});
+
+describe("RL-33 update notice", () => {
+  const upd = (over: Record<string, unknown> = {}) => ({ current: "0.1.50", latest: "0.1.52", target: "0.1.52", checkedAt: NOW, base: "https://example.invalid/releases", ...over });
+  const cases = {
+    window: { version: "0.1.50", daemon: "0.1.52" },
+    daemon: { version: "0.1.52", daemon: "0.1.50", update: upd() },
+    available: { version: "0.1.50", daemon: "0.1.50", update: upd() },
+    manual: { version: "0.1.50", daemon: "0.1.50", update: upd(), manual: "source checkout" },
+    held: { version: "0.1.50", daemon: "0.1.50", update: upd({ latest: "0.1.53", target: undefined, held: "hub", hubVersion: "0.1.51" }) },
+  };
+  // eslint-disable-next-line no-control-regex -- escape bytes
+  const ESC = /\x1b\[/;
+
+  it("test_AC06_notice_text_and_place", () => {
+    // The five cases, window behind first, at widths 100 and 60.
+    expect(updateNotice(cases.window, 100, false)).toBe("▲ this window runs 0.1.50, mesh is 0.1.52 · Ctrl+R reloads it");
+    expect(updateNotice(cases.daemon, 100, false)).toBe("▲ the daemon runs 0.1.50, this mesh is 0.1.52 · Ctrl+R restarts it");
+    expect(updateNotice(cases.available, 100, false)).toBe("▲ mesh 0.1.52 is available (this is 0.1.50) · Ctrl+R upgrades and restarts mesh");
+    expect(updateNotice(cases.manual, 100, false)).toBe("▲ mesh 0.1.52 is available (this is 0.1.50) · this install does not upgrade itself (source checkout)");
+    expect(updateNotice(cases.held, 100, false)).toBe("mesh 0.1.53 is available · it waits for your hub (0.1.51) to be upgraded");
+    expect(updateNotice(cases.window, 60, false)).toBe("▲ mesh is 0.1.52 · Ctrl+R reload");
+    expect(updateNotice(cases.daemon, 60, false)).toBe("▲ daemon on 0.1.50 · Ctrl+R restart");
+    expect(updateNotice(cases.available, 60, false)).toBe("▲ mesh 0.1.52 available · Ctrl+R upgrade");
+    expect(updateNotice(cases.manual, 60, false)).toBe("▲ mesh 0.1.52 available");
+    expect(updateNotice(cases.held, 60, false)).toBe("mesh 0.1.53 waits for your hub");
+    // Window behind wins over an update; clipped at 20.
+    expect(noticeCase({ ...cases.window, update: upd() })?.kind).toBe("window-behind");
+    for (const n of Object.values(cases)) expect((updateNotice(n, 20, false) ?? "").length).toBeLessThanOrEqual(20);
+    expect(updateNotice(cases.available, 20, false)).toBe("▲ mesh 0.1.52 avail…");
+    // None: same versions, an older daemon (no version), a target not newer, a dev build.
+    expect(updateNotice({ version: "0.1.50", daemon: "0.1.50" }, 100, true)).toBeUndefined();
+    expect(updateNotice({ version: "0.1.50", update: upd() }, 100, true)).toBeUndefined();
+    expect(updateNotice({ version: "0.1.52", daemon: "0.1.52", update: upd() }, 100, true)).toBeUndefined();
+    expect(updateNotice({ version: "dev", daemon: "0.1.52" }, 100, true)).toBeUndefined();
+    // Colour: green and bold where the key acts, green for manual, dim for held; off gives no escapes.
+    expect(updateNotice(cases.available, 100, true)).toBe("\x1b[32m\x1b[1m▲ mesh 0.1.52 is available (this is 0.1.50) · Ctrl+R upgrades and restarts mesh\x1b[0m");
+    expect(updateNotice(cases.manual, 100, true)?.startsWith("\x1b[32m▲")).toBe(true);
+    expect(updateNotice(cases.held, 100, true)?.startsWith("\x1b[2m")).toBe(true);
+    for (const n of Object.values(cases)) expect(updateNotice(n, 100, false)).not.toMatch(ESC);
+
+    // Placement in each of the five views and both loading frames.
+    const notice = updateNotice(cases.available, 100, false) as string;
+    const sessionsBase = { sessions, messages: [], now: NOW, width: 100, height: 24, header: "h", color: false, status: "st" };
+    const s0 = render(sessionsBase);
+    const s1 = render({ ...sessionsBase, notice });
+    expect(s1).toHaveLength(s0.length);
+    const hintsAt = s1.findIndex((l) => l.startsWith("⏎ jump"));
+    expect(s1[hintsAt - 1]).toBe(notice);
+    expect(s0[hintsAt - 1]).toBe("");
+    expect(s1.at(-1)?.trimEnd()).toBe("st");
+    expect(s1.filter((l, i) => i !== hintsAt - 1)).toEqual(s0.filter((l, i) => i !== hintsAt - 1));
+
+    const g = { width: 100, height: 20, header: "h", status: "st" };
+    const g0 = renderGoals([], g);
+    const g1 = renderGoals([], { ...g, notice });
+    expect(g1).toHaveLength(g0.length);
+    expect(g1[g1.length - 3]).toBe(notice);
+    expect(g1[g1.length - 2]).toMatch(/^g back to sessions/);
+    expect(g1.at(-1)?.trimEnd()).toBe("st");
+
+    const panel = (lines: string[], footer: string) => {
+      expect(lines).toHaveLength(20);
+      expect(lines.at(-1)).toBe(footer);
+      expect(lines.at(-2)).toBe("st");
+      expect(lines.at(-3)).toBe(notice);
+    };
+    panel(renderOffers([], { ...g, now: NOW, notice }), OFFERS_FOOTER);
+    panel(renderPulses([], {}, { ...g, now: NOW, notice }), PULSES_FOOTER);
+    panel(renderMachines({ machines: [] } as unknown as FleetView, { ...g, notice }), MACHINES_FOOTER);
+    expect(renderLoading("PULSES", PULSES_FOOTER, { ...g, notice })).toEqual(["h", "", "PULSES", "  loading…", notice, "st", PULSES_FOOTER]);
+    expect(renderLoading("MY MACHINES", MACHINES_FOOTER, g)).toEqual(["h", "", "MY MACHINES", "  loading…", "st", MACHINES_FOOTER]);
+
+    // Under 8 rows: no notice, the same frame as without one.
+    const short = { ...g, height: 7 };
+    expect(renderGoals([], { ...short, notice })).toEqual(renderGoals([], short));
+    expect(renderOffers([], { ...short, now: NOW, notice })).toEqual(renderOffers([], { ...short, now: NOW }));
+    expect(renderPulses([], {}, { ...short, now: NOW, notice })).toEqual(renderPulses([], {}, { ...short, now: NOW }));
+    expect(render({ ...sessionsBase, height: 7, notice })).toEqual(render({ ...sessionsBase, height: 7 }));
+    expect(renderLoading("PULSES", PULSES_FOOTER, { ...short, notice })).toEqual(renderLoading("PULSES", PULSES_FOOTER, short));
+
+    // The confirm line takes the hints' place.
+    const c1 = render({ ...sessionsBase, confirm: "Upgrade? ⏎ upgrade · Esc cancel" });
+    expect(c1[hintsAt]?.trimEnd()).toBe("Upgrade? ⏎ upgrade · Esc cancel");
+    expect(renderOffers([], { ...g, now: NOW, confirm: "Upgrade?" }).at(-1)).toBe("Upgrade?");
+  });
+
+  it("useColor honours NO_COLOR and TERM=dumb", () => {
+    expect(useColor({})).toBe(true);
+    expect(useColor({ NO_COLOR: "" })).toBe(true);
+    expect(useColor({ NO_COLOR: "1" })).toBe(false);
+    expect(useColor({ TERM: "dumb" })).toBe(false);
+    expect(useColor({ TERM: "xterm-256color" })).toBe(true);
   });
 });

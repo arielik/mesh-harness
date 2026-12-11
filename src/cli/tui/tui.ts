@@ -4,9 +4,10 @@
 import { spawn } from "node:child_process";
 import { attachCommand } from "../../claude/index.ts";
 import { jumpToPane, serverFromEnv } from "../../mux/index.ts";
-import { parseLabels, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
-import type { DaemonClient, DaemonStatus } from "../client.ts";
-import { labelsLine, MACHINES_FOOTER, ordered, render, renderGoals, renderMachines, renderOffers, renderPulses, PULSES_FOOTER, whoOf, type GoalRow } from "./render.ts";
+import { HOOKS_VERSION, parseLabels, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
+import { DaemonHttpError, updateCheckOffReason, type DaemonClient, type DaemonStatus } from "../client.ts";
+import { selfArgv } from "../reexec.ts";
+import { labelsLine, MACHINES_FOOTER, noticeCase, ordered, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, PULSES_FOOTER, updateNotice, useColor, whoOf, type GoalRow, type NoticeCase, type NoticeInput } from "./render.ts";
 
 const ALT_ON = "\x1b[?1049h\x1b[?25l";
 const ALT_OFF = "\x1b[?25h\x1b[?1049l";
@@ -54,14 +55,70 @@ export function hubLabel(st: DaemonStatus): string {
   return "";
 }
 
-export async function runTui(client: DaemonClient, opts: { header: string; env: Record<string, string | undefined> }): Promise<number> {
+/** RL-33: what an upgrade run from the TUI reports (the part of `UpgradeResult` the TUI reads). */
+export interface TuiUpgradeResult {
+  code: number;
+  message: string;
+  to?: string | undefined;
+  installed?: boolean | undefined;
+}
+
+/** RL-33: the upgrade and re-execute functions `runTui` takes, so tests can pass fakes. */
+export interface TuiOptions {
+  header: string;
+  env: Record<string, string | undefined>;
+  /** This terminal UI's own mesh version (no notice without it). */
+  version?: string | undefined;
+  /** How this mesh is installed: `label` (the notice's kind name) and `text` (the refusal) when it does not upgrade itself. */
+  install?: { selfUpgrades: boolean; label?: string | undefined; text?: string | undefined } | undefined;
+  /** `install` and `restartOnly` of src/cli/upgrade.ts; they print to the normal screen. */
+  upgrade?: { install(): Promise<TuiUpgradeResult>; restartOnly(): Promise<TuiUpgradeResult> } | undefined;
+  /** Replace this process with `argv` (src/cli/reexec.ts); resolves with a child's exit code when it cannot. */
+  reexec?: ((argv: readonly string[], env: Record<string, string | undefined>) => Promise<number>) | undefined;
+  /** This process's own command line, for `reexec`. */
+  argv?: readonly string[] | undefined;
+}
+
+const OLD_DAEMON = "this daemon is older than 0.1.51; restart it with: mesh upgrade --restart";
+
+/** RL-33: the status text for a 409 from `POST /local/update-check`, by its reason. */
+export function updateCheckOffText(reason: string): string {
+  switch (reason) {
+    case "config":
+      return "update checks are off (mesh setup --update-check on)";
+    case "env":
+      return "update checks are off (MESH_UPDATE_CHECK=off)";
+    case "checkout":
+      return "a source checkout is not checked for updates";
+    default:
+      return "update checks are off";
+  }
+}
+
+/** RL-33: the first status line of a TUI that an upgrade re-executed. */
+export function upgradedLine(version: string, oldHooks: number | undefined): string {
+  const n = oldHooks ?? 0;
+  return n > 0 ? `Upgraded to mesh ${version}. ${n} open session${n === 1 ? "" : "s"} keep${n === 1 ? "s" : ""} their old hooks until you restart them.` : `Upgraded to mesh ${version}.`;
+}
+
+export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<number> {
   const out = process.stdout;
   const input = process.stdin;
   if (!input.isTTY || !out.isTTY) throw new Error("the mesh TUI needs a terminal; use `mesh ls` instead");
+  const color = useColor(opts.env);
+  // RL-33: set by the upgrade for the re-executed TUI; read once and removed so no child sees it.
+  const upgradedFrom = opts.env.MESH_UPGRADED_FROM;
+  delete opts.env.MESH_UPGRADED_FROM;
+  delete process.env.MESH_UPGRADED_FROM;
+  let upgradedPending = upgradedFrom !== undefined && opts.version !== undefined;
 
   let data: SessionsResponse = { sessions: [], messages: [] };
   let selected: string | undefined;
-  let status: string | undefined = undefined;
+  let status: string | undefined = upgradedPending ? upgradedLine(opts.version as string, undefined) : undefined;
+  /** RL-33: the daemon's last status (version, update) and the open Ctrl+R confirm line. */
+  let daemonStatus: DaemonStatus | undefined;
+  let confirm: { kind: "install" | "restart"; text: string } | undefined;
+  let upgrading = false;
   let prompt: { kind: "say" | "labels"; label: string; value: string; target: string } | undefined;
   let paused = false;
   let goals: GoalRow[] | undefined;
@@ -86,29 +143,40 @@ export async function runTui(client: DaemonClient, opts: { header: string; env: 
   let hubTag = "";
   let ticks = 0;
 
+  const noticeInput = (): NoticeInput => ({
+    version: opts.version ?? "",
+    daemon: daemonStatus?.version,
+    update: daemonStatus?.update,
+    manual: opts.install && !opts.install.selfUpgrades ? (opts.install.label ?? "not installed by npm") : undefined,
+  });
+  const currentNotice = (): NoticeCase | undefined => (opts.version === undefined ? undefined : noticeCase(noticeInput()));
+
   const draw = () => {
     if (paused || stopped) return;
+    const width = out.columns ?? 100;
+    const notice = opts.version === undefined ? undefined : updateNotice(noticeInput(), width, color);
+    const extra = { notice, confirm: confirm?.text };
     if (offersOpen) {
       const ids = panelIds();
       if (selectedOffer === undefined || !ids.includes(selectedOffer)) selectedOffer = ids[0];
-      const lines = renderOffers(offers, { width: out.columns ?? 100, height: out.rows ?? 30, header: opts.header + hubTag, now: Date.now(), selected: selectedOffer, status, debriefs, decided });
+      const lines = renderOffers(offers, { width: out.columns ?? 100, height: out.rows ?? 30, header: opts.header + hubTag, now: Date.now(), selected: selectedOffer, status, debriefs, decided, ...extra });
       out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
       return;
     }
     if (pulsesOpen) {
-      const v = { width: out.columns ?? 100, height: out.rows ?? 30, header: opts.header + hubTag, now: Date.now(), status };
-      const lines = pulseList ? renderPulses(pulseList.pulses, pulseList.goals, v) : [v.header, "", "PULSES", "  loading…", ...(status ? [status] : []), PULSES_FOOTER];
+      const v = { width: out.columns ?? 100, height: out.rows ?? 30, header: opts.header + hubTag, now: Date.now(), status, ...extra };
+      const lines = pulseList ? renderPulses(pulseList.pulses, pulseList.goals, v) : renderLoading("PULSES", PULSES_FOOTER, v);
       out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
       return;
     }
     if (machines) {
-      const v = { width: out.columns ?? 100, height: out.rows ?? 30, header: opts.header + hubTag, status };
-      const lines = fleet ? renderMachines(fleet, v) : [v.header, "", "MY MACHINES", "  loading…", ...(status ? [status] : []), MACHINES_FOOTER];
+      const v = { width: out.columns ?? 100, height: out.rows ?? 30, header: opts.header + hubTag, status, ...extra };
+      const lines = fleet ? renderMachines(fleet, v) : renderLoading("MY MACHINES", MACHINES_FOOTER, v);
       out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
       return;
     }
     if (goals) {
-      const lines = renderGoals(goals, { width: out.columns ?? 100, height: out.rows ?? 30, header: opts.header + hubTag, status });
+      const lines = renderGoals(goals, { width: out.columns ?? 100, height: out.rows ?? 30, header: opts.header + hubTag, status, ...extra });
       out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
       return;
     }
@@ -124,8 +192,9 @@ export async function runTui(client: DaemonClient, opts: { header: string; env: 
       header: opts.header + hubTag,
       status,
       input: prompt ? { label: prompt.label, value: prompt.value } : undefined,
-      color: true,
+      color,
       offers: offers.length + debriefs.length,
+      ...extra,
     });
     out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
   };
@@ -133,7 +202,14 @@ export async function runTui(client: DaemonClient, opts: { header: string; env: 
   const refresh = async (reconcile = false) => {
     try {
       data = reconcile ? await client.reconcile() : await client.sessions();
-      if (ticks++ % 5 === 0) hubTag = hubLabel(await client.status());
+      if (ticks++ % 5 === 0) {
+        daemonStatus = await client.status();
+        hubTag = hubLabel(daemonStatus);
+        if (upgradedPending) {
+          upgradedPending = false;
+          if (status === upgradedLine(opts.version as string, undefined)) status = upgradedLine(opts.version as string, daemonStatus.oldHooks);
+        }
+      }
       if (status?.startsWith("daemon")) status = undefined;
     } catch (e) {
       status = `daemon: ${e instanceof Error ? e.message : String(e)}`;
@@ -220,25 +296,201 @@ export async function runTui(client: DaemonClient, opts: { header: string; env: 
   };
 
   return new Promise<number>((resolve) => {
-    const timer = setInterval(() => void refresh(), 1_000);
-    const offersTimer = setInterval(() => void loadOffers(), 5_000);
-    const onResize = () => draw();
-    const quit = () => {
-      stopped = true;
-      clearInterval(timer);
-      clearInterval(offersTimer);
+    let timer: NodeJS.Timeout | undefined;
+    let offersTimer: NodeJS.Timeout | undefined;
+    const startTimers = () => {
+      timer = setInterval(() => void refresh(), 1_000);
+      offersTimer = setInterval(() => void loadOffers(), 5_000);
+      if (machines && !fleetTimer) fleetTimer = setInterval(() => void (machines ? loadFleet() : undefined), 5_000);
+      if (pulsesOpen && !pulsesTimer) pulsesTimer = setInterval(() => void (pulsesOpen ? loadPulses() : undefined), 10_000);
+    };
+    const stopTimers = () => {
+      if (timer) clearInterval(timer);
+      if (offersTimer) clearInterval(offersTimer);
       if (fleetTimer) clearInterval(fleetTimer);
       if (pulsesTimer) clearInterval(pulsesTimer);
+      timer = offersTimer = fleetTimer = pulsesTimer = undefined;
+    };
+    startTimers();
+    const onResize = () => draw();
+    /** Leave the alternate screen with nothing of the TUI left running: no timer, no listener, stdin paused. */
+    const shutdown = () => {
+      stopTimers();
       out.off("resize", onResize);
       input.off("data", onData);
       leave();
       input.pause();
+    };
+    const quit = () => {
+      stopped = true;
+      shutdown();
       resolve(0);
+    };
+    /** Back from the normal screen: listeners, timers, the alternate screen. */
+    const resume = () => {
+      input.on("data", onData);
+      out.on("resize", onResize);
+      startTimers();
+      enter();
+    };
+    const say = (line: string) => {
+      try {
+        out.write(`${line}\n`);
+      } catch {
+        // the terminal is gone
+      }
+    };
+    /** One key in raw mode, without the alternate screen. */
+    const anyKey = () =>
+      new Promise<void>((done) => {
+        input.setRawMode(true);
+        input.resume();
+        input.once("data", () => {
+          input.setRawMode(false);
+          input.pause();
+          done();
+        });
+      });
+
+    /** RL-33: replace this TUI with the installed mesh (no confirm for a window that is behind). */
+    const reload = async (env: Record<string, string | undefined>): Promise<boolean> => {
+      if (!opts.reexec) return false;
+      try {
+        const code = await opts.reexec(opts.argv ?? selfArgv(), env);
+        stopped = true;
+        resolve(code);
+        return true;
+      } catch (e) {
+        say(`could not restart the mesh terminal UI: ${e instanceof Error ? e.message : String(e)}`);
+        return false;
+      }
+    };
+
+    /** RL-33: run the upgrade (or the daemon restart) in the normal screen, then re-execute or come back. */
+    const runUpgrade = async (kind: "install" | "restart") => {
+      const up = opts.upgrade;
+      if (!up || upgrading) return;
+      upgrading = true;
+      shutdown();
+      out.write("\n");
+      let r: TuiUpgradeResult;
+      try {
+        if (kind === "restart") say(`Restarting the daemon on mesh ${opts.version ?? "?"}…`);
+        r = kind === "install" ? await up.install() : await up.restartOnly();
+      } catch (e) {
+        r = { code: 1, message: e instanceof Error ? e.message : String(e) };
+        say(r.message);
+      }
+      upgrading = false;
+      if (r.code === 0 && kind === "install" && r.to !== undefined && r.to !== opts.version) {
+        say("Restarting the mesh terminal UI…");
+        if (await reload({ ...opts.env, MESH_UPGRADED_FROM: opts.version ?? "" })) return;
+        r = { code: 1, message: `mesh ${r.to} is installed; quit and start mesh again to use it` };
+      }
+      if (r.code !== 0) {
+        say("Press any key to go back to mesh.");
+        await anyKey();
+      }
+      status = r.message.split("\n")[0];
+      daemonStatus = undefined;
+      ticks = 0;
+      resume();
+      void refresh();
+    };
+
+    /** RL-33: Ctrl+R, on every panel (plan section 4). */
+    const ctrlR = async () => {
+      if (!daemonStatus) {
+        try {
+          daemonStatus = await client.status();
+        } catch (e) {
+          status = `daemon: ${e instanceof Error ? e.message : String(e)}`;
+          return draw();
+        }
+      }
+      if (daemonStatus.version === undefined) {
+        status = OLD_DAEMON;
+        return draw();
+      }
+      const c = currentNotice();
+      const from = opts.version ?? "?";
+      if (c?.kind === "window-behind") {
+        if (!opts.reexec) {
+          status = `mesh ${c.daemon} is running; quit and start mesh again to use it`;
+          return draw();
+        }
+        shutdown();
+        say(`Restarting the mesh terminal UI on mesh ${c.daemon}…`);
+        if (await reload({ ...opts.env })) return;
+        say("Press any key to go back to mesh.");
+        await anyKey();
+        status = "could not restart the mesh terminal UI; quit and start mesh again";
+        resume();
+        return;
+      }
+      if (c?.kind === "daemon-behind") {
+        if (!opts.upgrade) {
+          status = "restart the daemon with: mesh upgrade --restart";
+          return draw();
+        }
+        confirm = { kind: "restart", text: `Restart the daemon on mesh ${from}? It runs ${c.daemon}. ⏎ restart · Esc cancel` };
+        return draw();
+      }
+      if (c?.kind === "available") {
+        if (!opts.upgrade) {
+          status = `mesh ${c.target} is available; run: mesh upgrade`;
+          return draw();
+        }
+        let middle = "";
+        const hooks = daemonStatus.update?.hooksVersion;
+        if (hooks !== undefined && hooks > HOOKS_VERSION) middle = ` Hooks change (v${HOOKS_VERSION} → v${hooks}): open sessions keep theirs until restarted.`;
+        else {
+          try {
+            const live = (await client.runs()).filter((r) => r.state === "running").length;
+            if (live > 0) middle = ` ${live} headless run${live === 1 ? "" : "s"} keep${live === 1 ? "s" : ""} running.`;
+          } catch {
+            // no count: no sentence
+          }
+        }
+        confirm = { kind: "install", text: `Upgrade mesh ${from} → ${c.target} and restart the daemon?${middle} ⏎ upgrade · Esc cancel` };
+        return draw();
+      }
+      if (c?.kind === "manual") {
+        status = opts.install?.text ?? `this install does not upgrade itself (${c.label})`;
+        return draw();
+      }
+      if (c?.kind === "held") {
+        status = `mesh ${c.latest} waits for your hub (${c.hubVersion ?? "version unknown"}). Upgrade the hub first, or run: mesh upgrade --force`;
+        return draw();
+      }
+      status = "checking for updates…";
+      draw();
+      try {
+        const r = await client.updateCheck();
+        daemonStatus = { ...daemonStatus, ...(r.update ? { update: r.update } : {}) };
+        if (currentNotice()) status = undefined;
+        else if (r.error !== undefined) status = `could not check for updates: ${r.error}`;
+        else status = `mesh ${from} is the latest release`;
+      } catch (e) {
+        const reason = updateCheckOffReason(e);
+        if (reason) status = updateCheckOffText(reason);
+        else if (e instanceof DaemonHttpError && e.status === 404) status = OLD_DAEMON;
+        else status = `could not check for updates: ${e instanceof Error ? e.message : String(e)}`;
+      }
+      draw();
     };
 
     const onData = (b: Buffer) => void onKey(b);
     const onKey = async (buf: Buffer) => {
       const key = buf.toString("utf8");
+      if (upgrading) return;
+      if (confirm) {
+        // Enter starts; any other key (Esc and Ctrl+C included) cancels.
+        const c = confirm;
+        confirm = undefined;
+        if (key === "\r") return await runUpgrade(c.kind);
+        return draw();
+      }
       if (prompt) {
         if (key === "\r") {
           const p = prompt;
@@ -277,6 +529,7 @@ export async function runTui(client: DaemonClient, opts: { header: string; env: 
         }
         return;
       }
+      if (key === "\x12") return await ctrlR();
       if (key === "q" || key === "\x03") return quit();
       if (key === "o") {
         if (offersOpen) {

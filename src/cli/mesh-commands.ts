@@ -45,7 +45,8 @@ import { defaultRoots, resolveRepo } from "./repos.ts";
 import { notATopic } from "./machine-commands.ts";
 import { age, groupOf, labelsLine, ordered, since } from "./tui/render.ts";
 import { jump, runTui } from "./tui/tui.ts";
-import { upgradeCommand } from "./upgrade.ts";
+import { install, installInfo, installKindLabel, installText, processUpgradeDeps, restartOnly, upgradeCommand } from "./upgrade.ts";
+import { reexec, selfArgv } from "./reexec.ts";
 
 
 function client(c: CliEnv): DaemonClient {
@@ -534,7 +535,18 @@ export function tuiCommand(c: CliEnv): Command {
     summary: "the live session list (also: plain `mesh`)",
     async run() {
       const config = loadConfig(c.paths);
-      return runTui(new DaemonClient(config), { header: `mesh ${c.version} · ${c.env.USER ?? ""}`, env: c.env });
+      // RL-33: the notice needs this mesh's version and install kind; Ctrl+R runs the same upgrade as `mesh upgrade`.
+      const info = installInfo(c.self[1] ?? process.argv[1] ?? "");
+      const deps = () => processUpgradeDeps({ io: c.io, paths: c.paths, env: c.env, self: c.self, version: c.version });
+      return runTui(new DaemonClient(config), {
+        header: `mesh ${c.version} · ${c.env.USER ?? ""}`,
+        env: c.env,
+        version: c.version,
+        install: { selfUpgrades: info.kind === "prefix", label: installKindLabel(info.kind), text: installText(info) },
+        upgrade: { install: () => install({ fromTui: true }, deps()), restartOnly: () => restartOnly({ fromTui: true }, deps()) },
+        reexec: (argv, env) => reexec(argv, env),
+        argv: selfArgv(),
+      });
     },
   };
 }
