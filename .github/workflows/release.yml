@@ -66,7 +66,24 @@ jobs:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" out/mesh-harness-*.tgz out/mesh-harness.tgz out/install.sh out/mesh-harness.json out/SHA256SUMS --title "$GITHUB_REF_NAME" --generate-notes
+        # Retries, and finishes a release that an earlier attempt left as a draft (gh creates the
+        # release as a draft, uploads the assets, then publishes it). A failure is reported as an
+        # annotation, which anyone can read without the job log.
+        run: |
+          ls -la out
+          tag="$GITHUB_REF_NAME"
+          for attempt in 1 2 3; do
+            if gh release view "$tag" > /dev/null 2>&1; then
+              gh release upload "$tag" out/mesh-harness-*.tgz out/mesh-harness.tgz out/install.sh out/mesh-harness.json out/SHA256SUMS --clobber 2> gh-err.txt \
+                && gh release edit "$tag" --draft=false 2>> gh-err.txt && exit 0
+            else
+              gh release create "$tag" out/mesh-harness-*.tgz out/mesh-harness.tgz out/install.sh out/mesh-harness.json out/SHA256SUMS --title "$tag" --generate-notes 2> gh-err.txt && exit 0
+            fi
+            echo "::warning title=GitHub release attempt $attempt::$(tr '\n' ' ' < gh-err.txt | cut -c1-900)"
+            sleep 15
+          done
+          echo "::error title=GitHub release failed::$(tr '\n' ' ' < gh-err.txt | cut -c1-900)"
+          exit 1
       - name: npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
