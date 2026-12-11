@@ -455,6 +455,38 @@ describe("upgrade engine (RL-33)", () => {
     expect(readdirSync(root)).toEqual(["upgrade.lock"]);
   });
 
+  it("test_AC11_lock_lost_and_keep_previous_r2", async () => {
+    // The lock taken over by another process before npm: this run stops before installing.
+    const w = world({ daemon: { version: "0.1.51" } });
+    const lock = upgradeLockPath(w.stateDir);
+    const f0 = w.deps.fetch;
+    w.deps.fetch = (async (input: string | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/mesh-harness-0.1.52.tgz")) writeFileSync(lock, JSON.stringify({ pid: 4242, startedAt: w.now(), phase: "plan" }));
+      return f0(input, init);
+    }) as typeof fetch;
+    const r = await install({}, w.deps);
+    expect(r).toMatchObject({ code: 1, message: "another mesh upgrade took over the upgrade lock; this one stopped before installing, and nothing was changed" });
+    expect(w.npmCalls()).toHaveLength(0);
+    expect(JSON.parse(readFileSync(lock, "utf8"))).toMatchObject({ pid: 4242 });
+
+    // The previous release's manifest fails with a 5xx: no unverified download, the upgrade goes on.
+    const v = world({ daemon: { version: "0.1.51" } });
+    const f1 = v.deps.fetch;
+    v.deps.fetch = (async (input: string | URL, init?: RequestInit) =>
+      String(input).endsWith("/v0.1.51/mesh-harness.json") ? new Response("down", { status: 503 }) : f1(input, init)) as typeof fetch;
+    expect((await install({}, v.deps)).code).toBe(0);
+    expect(v.fetched.some((u) => u.endsWith("/mesh-harness-0.1.51.tgz"))).toBe(false);
+    expect(v.text()).toMatch(/could not keep mesh 0\.1\.51 to go back to \(.*HTTP 503\)/);
+
+    // A 404 manifest (a release before manifests): its package, unverified.
+    const u = world({ daemon: { version: "0.1.51" } });
+    const f2 = u.deps.fetch;
+    u.deps.fetch = (async (input: string | URL, init?: RequestInit) =>
+      String(input).endsWith("/v0.1.51/mesh-harness.json") ? new Response("no", { status: 404 }) : f2(input, init)) as typeof fetch;
+    expect((await install({}, u.deps)).code).toBe(0);
+    expect(u.text()).toContain("✓ kept mesh 0.1.51 to go back to");
+  });
+
   it("test_AC12_restart_paths", async () => {
     // A daemon that reports a version restarts through the route, never through the service manager.
     for (const platform of ["linux", "darwin"] as const) {
@@ -588,7 +620,11 @@ describe("upgrade engine (RL-33)", () => {
     writeFileSync(join(a.stateDir, "upgrade", "mesh-harness-0.1.52.tgz"), tgzBytes("0.1.52"));
     writeFileSync(join(a.stateDir, "upgrade", "mesh-harness-0.1.51.tgz"), tgzBytes("0.1.51"));
     writeFileSync(upgradeLockPath(a.stateDir), JSON.stringify({ pid: 999_999, startedAt: a.now() - 60_000, phase: "install", target: "0.1.52", previous: "0.1.51" }));
+    // The repair runs under a lock that carries the cut-short run's phase, target and previous.
+    let during: Record<string, unknown> | undefined;
+    a.hooks.onNpm = () => (during = JSON.parse(readFileSync(upgradeLockPath(a.stateDir), "utf8")) as Record<string, unknown>);
     const ra = await install({}, a.deps);
+    expect(during).toMatchObject({ pid: 777, phase: "install", target: "0.1.52", previous: "0.1.51" });
     expect(a.npmCalls().map((c) => c.args.at(-1))).toEqual([join(a.stateDir, "upgrade", "mesh-harness-0.1.52.tgz")]);
     expect(a.onDisk()).toBe("0.1.52");
     expect(ra).toMatchObject({ code: 0, message: "mesh 0.1.52 is the latest release" });

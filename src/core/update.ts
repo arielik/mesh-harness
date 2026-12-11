@@ -88,7 +88,7 @@ export async function checkRelease(o: {
   }
   if (!res.ok) {
     await res.body?.cancel().catch(() => undefined);
-    throw new Error(`${url}: HTTP ${res.status}`);
+    throw Object.assign(new Error(`${url}: HTTP ${res.status}`), { status: res.status });
   }
   let body: unknown;
   try {

@@ -430,18 +430,20 @@ class Run {
     return cur !== undefined && cur !== "unreadable" && this.lock !== undefined && cur.pid === this.lock.pid && cur.startedAt === this.lock.startedAt;
   }
 
-  phase(phase: string, extra: Partial<UpgradeLock> = {}): void {
-    if (!this.lock) return;
+  /** Record the phase in the lock; false when the lock is no longer this run's (another upgrade took it over). */
+  phase(phase: string, extra: Partial<UpgradeLock> = {}): boolean {
+    if (!this.lock) return true;
     this.lock = { ...this.lock, ...extra, phase, touchedAt: this.d.now() };
     if (!this.ours()) {
       this.warn(`mesh: ${this.lockFile} is no longer this upgrade's`);
-      return;
+      return false;
     }
     try {
       writeFileAtomic(this.lockFile, JSON.stringify(this.lock), { mode: 0o600 });
     } catch (e) {
       this.warn(`mesh: could not update ${this.lockFile}: ${e instanceof Error ? e.message : String(e)}`);
     }
+    return true;
   }
 
   /** Remove the lock (only while it is this run's) and restore the signal and output handling. */
@@ -542,6 +544,8 @@ export async function restartOnly(opts: RestartOptions, d: UpgradeDeps): Promise
   const taken = run.take("restart");
   if (!taken.ok) return done(run, fail(1, taken.message));
   try {
+    // Worked out before repair can run npm (REQ-UPD-25).
+    const agent = setupAgent(d.paths, d.self);
     if (taken.recovered) {
       run.say(`an earlier upgrade was cut short (pid ${taken.recovered.pid}, phase ${taken.recovered.phase || "unknown"}); finishing it`);
       const npm = findNpm(d.self[0] as string, d.env.PATH);
@@ -551,7 +555,7 @@ export async function restartOnly(opts: RestartOptions, d: UpgradeDeps): Promise
     }
     const installed = readPackageVersion(packageRoot(info)) ?? d.version;
     const status = await run.status();
-    return done(run, await restartAndSetup(run, opts, { target: installed, from: installed, status, agent: setupAgent(d.paths, d.self), restartOnly: true }));
+    return done(run, await restartAndSetup(run, opts, { target: installed, from: installed, status, agent, restartOnly: true }));
   } finally {
     run.release();
   }
@@ -561,11 +565,13 @@ async function installLocked(run: Run, info: InstallInfo, prefix: string, npm: s
   const d = run.d;
   const base = releaseBase(d.env);
   const pkgDir = packageRoot(info);
+  // Worked out before repair or npm runs (REQ-UPD-25).
+  const agent = setupAgent(d.paths, d.self);
   if (recovered) {
     run.say(`an earlier upgrade was cut short (pid ${recovered.pid}, phase ${recovered.phase || "unknown"}); repairing it`);
     if (recovered.phase === "restart" || recovered.phase === "setup") {
       const installed = readPackageVersion(pkgDir) ?? d.version;
-      return restartAndSetup(run, opts, { target: installed, from: installed, status: await run.status(), agent: setupAgent(d.paths, d.self), restartOnly: true });
+      return restartAndSetup(run, opts, { target: installed, from: installed, status: await run.status(), agent, restartOnly: true });
     }
     if (recovered.phase === "install" && !(await repair(run, prefix, npm, recovered))) return fail(1, brokenText(base, recovered.previous ?? d.version, prefix));
   }
@@ -574,7 +580,6 @@ async function installLocked(run: Run, info: InstallInfo, prefix: string, npm: s
   const installed = readPackageVersion(pkgDir);
   if (!installed) return fail(1, `cannot read the installed version in ${pkgDir}`);
   const status = await run.status();
-  const agent = setupAgent(d.paths, d.self);
   let target: string;
   let manifest: ReleaseManifest | undefined;
   let engines: string | undefined;
@@ -655,7 +660,7 @@ async function installLocked(run: Run, info: InstallInfo, prefix: string, npm: s
   const back = prev !== tgz && existsSync(prev) ? prev : undefined;
 
   // 5-6. Install and check; roll back on failure. From here on: built-ins and code already run.
-  run.phase("install");
+  if (!run.phase("install")) return fail(1, "another mesh upgrade took over the upgrade lock; this one stopped before installing, and nothing was changed", { from: installed });
   const r = await npmInstall(run, npm, prefix, tgz);
   let why = r.code === 0 ? undefined : r.timedOut ? "npm install timed out" : `npm install failed${r.error ? `: ${r.error}` : ""}`;
   if (!why) {
@@ -689,6 +694,8 @@ async function installLocked(run: Run, info: InstallInfo, prefix: string, npm: s
 
 /** Repair what an upgrade cut short in its `install` phase left: check what is installed, else reinstall the target's or the previous tarball. */
 async function repair(run: Run, prefix: string, npm: string, lock: UpgradeLock): Promise<boolean> {
+  // Carry the cut-short run's install phase into this run's lock, so a run killed during repair can be repaired too.
+  run.phase("install", { ...(lock.target !== undefined ? { target: lock.target } : {}), ...(lock.previous !== undefined ? { previous: lock.previous } : {}) });
   const pkgDir = join(prefix, ...PKG_IN_PREFIX);
   const onDisk = readPackageVersion(pkgDir);
   if (onDisk && (await checkInstalled(run, pkgDir)) === onDisk) {
@@ -827,8 +834,12 @@ async function keepPrevious(run: Run, base: string, version: string, dest: strin
   try {
     const m = await checkRelease({ fetch: d.fetch, base, tag: version, version: d.version });
     got = m.version === version ? await download(run, packageUrl(base, m), dest, m.sha256, m.package) : { ok: false, message: `the manifest names ${m.version}` };
-  } catch {
-    // A release made before manifests existed: its package, unverified.
+  } catch (e) {
+    if ((e as { status?: number }).status !== 404) {
+      run.warn(`could not keep mesh ${version} to go back to (${errorText(e)}); a failed install ends with the installer command`);
+      return;
+    }
+    // A release made before manifests existed (its manifest is a 404): its package, unverified.
     const name = `${PACKAGE_NAME}-${version}.tgz`;
     got = await download(run, packageUrl(base, { version, package: name }), dest, undefined, name);
   }

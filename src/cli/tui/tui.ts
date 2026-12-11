@@ -425,7 +425,10 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         say("Press any key to go back to mesh.");
         await anyKey();
         status = "could not restart the mesh terminal UI; quit and start mesh again";
+        daemonStatus = undefined;
+        ticks = 0;
         resume();
+        void refresh();
         return;
       }
       if (c?.kind === "daemon-behind") {
