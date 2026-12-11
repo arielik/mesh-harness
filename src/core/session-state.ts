@@ -10,7 +10,7 @@ import type { AgentEntry, HookEvent, Needs, Repo, Session, SessionKind } from ".
 export interface Rules {
   /** Idle with an unfinished step for this long → stalled. */
   stallAfterMs: number;
-  /** Working but the transcript hasn't changed for this long → quiet flag. */
+  /** Working but the transcript hasn't changed for this long, and no shell runs → quiet flag. */
   quietAfterMs: number;
   /** No hooks, unchanged transcript and never seen by the reconciler for this long → ended (presumed). */
   presumedEndAfterMs: number;
@@ -239,7 +239,10 @@ export function applyHook(sessions: Session[], ev: HookEvent, ctx: Ctx): Result 
       if (stale) break;
       const msg = preview(ev.lastAssistantMessage);
       if (msg !== undefined) s.lastMessage = msg;
+      if (ev.shells !== undefined) setShells(s, ev.shells);
       if (s.asked || endsWithQuestion(ev.lastAssistantMessage)) setNeeds(s, "question");
+      // The turn ended with a command still running (sent to the background): still at work.
+      else if (runsShells(s)) setWorking(s);
       else setIdle(s);
       break;
     }
@@ -267,7 +270,17 @@ function kindOf(entry: AgentEntry): SessionKind {
   return entry.kind === "interactive" || entry.kind === "background" ? entry.kind : "unknown";
 }
 
-function applyEntry(s: Session, e: AgentEntry, now: number): void {
+function setShells(s: Session, n: number): void {
+  if (n > 0) s.shells = n;
+  else delete s.shells;
+}
+
+/** The session's Claude runs a Bash tool command right now (the last sample said so). */
+export function runsShells(s: Session): boolean {
+  return (s.shells ?? 0) > 0;
+}
+
+function applyEntry(s: Session, e: AgentEntry, now: number, shells?: number): void {
   s.seenByReconciler = true;
   // A headless run's session (RL-7 `print`) keeps its kind for the same process: `claude agents`
   // lists a `-p` process as interactive. Another pid (a resumed session) takes the entry's kind.
@@ -280,6 +293,7 @@ function applyEntry(s: Session, e: AgentEntry, now: number): void {
   addClaudeId(s, e.sessionId);
   s.observed = { at: now };
   if (e.status !== undefined) s.observed.status = e.status;
+  if (shells !== undefined) setShells(s, shells);
   if (e.waitingFor !== undefined) s.observed.waitingFor = e.waitingFor;
   if (e.state !== undefined) s.observed.state = e.state;
 
@@ -292,7 +306,10 @@ function applyEntry(s: Session, e: AgentEntry, now: number): void {
       setNeeds(s, w === "permission prompt" ? "permission" : w === "dialog open" ? "dialog" : "input");
     } else if (e.status === "idle") {
       // A question asked in plain text also reads idle; keep it (spike S7).
-      if (!(s.state === "needs_you" && s.needs === "question")) setIdle(s);
+      if (s.state === "needs_you" && s.needs === "question") return;
+      // A command still running under Claude: the session is at work, not free.
+      if (runsShells(s)) setWorking(s);
+      else setIdle(s);
     }
     return;
   }
@@ -319,9 +336,10 @@ function applyEntry(s: Session, e: AgentEntry, now: number): void {
 
 /**
  * Apply one full `claude agents --json --all` listing. Sessions previously seen by the reconciler
- * whose process is no longer listed have ended (crash without SessionEnd included).
+ * whose process is no longer listed have ended (crash without SessionEnd included). `shells`: the
+ * Bash tool commands each listed Claude pid runs now (a pid absent: unknown, the last count stays).
  */
-export function applyObservation(sessions: Session[], entries: AgentEntry[], ctx: Ctx): Result {
+export function applyObservation(sessions: Session[], entries: AgentEntry[], ctx: Ctx, shells?: ReadonlyMap<number, number>): Result {
   const next = sessions.map((x) => structuredClone(x));
   const changed = new Set<string>();
   const touched = new Set<string>();
@@ -346,7 +364,7 @@ export function applyObservation(sessions: Session[], entries: AgentEntry[], ctx
       }
     }
     const before = JSON.stringify(s);
-    applyEntry(s, e, ctx.now);
+    applyEntry(s, e, ctx.now, e.pid !== undefined ? shells?.get(e.pid) : undefined);
     touched.add(s.sid);
     if (JSON.stringify(s) !== before) changed.add(s.sid);
   }
@@ -511,13 +529,14 @@ export function applyTick(sessions: Session[], ctx: Ctx, keep?: ReadonlySet<stri
     const s = structuredClone(orig);
     const activity = Math.max(s.lastEventAt, s.transcriptMtime ?? 0);
     if (s.state === "working") {
-      const quiet = s.transcriptMtime !== undefined && ctx.now - activity > rules.quietAfterMs;
+      // A long command (a build, a test run, a wait) writes nothing to the transcript while it runs.
+      const quiet = s.transcriptMtime !== undefined && ctx.now - activity > rules.quietAfterMs && !runsShells(s);
       s.quiet = quiet;
     } else {
       s.quiet = false;
     }
     const kept = keep?.has(s.sid) === true;
-    if (!kept && s.state === "idle" && s.step !== undefined && ctx.now - (s.lastStopAt ?? s.lastEventAt) > rules.stallAfterMs) {
+    if (!kept && s.state === "idle" && s.step !== undefined && !runsShells(s) && ctx.now - (s.lastStopAt ?? s.lastEventAt) > rules.stallAfterMs) {
       s.state = "stalled";
     }
     if (!kept && !s.seenByReconciler && ctx.now - activity > rules.presumedEndAfterMs) {

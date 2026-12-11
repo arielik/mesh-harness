@@ -934,6 +934,11 @@
                         "transcriptMtime": {
                           "type": "number"
                         },
+                        "shells": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
                         "turns": {
                           "type": "integer",
                           "minimum": -9007199254740991,

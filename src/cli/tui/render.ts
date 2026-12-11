@@ -31,7 +31,7 @@ function detail(s: Session, now: number): string {
       if (s.launching) return "starting Claude…";
       // No hook yet: the session started before `mesh setup`, so mesh only sees what Claude reports.
       if (s.hooksVersion === undefined && s.turns === 0) return "working · started before mesh setup (restart it to count turns)";
-      return `working · turn ${s.turns} · ${age(now - (s.lastTurnStartAt ?? s.lastEventAt))}`;
+      return `working · turn ${s.turns} · ${age(now - (s.lastTurnStartAt ?? s.lastEventAt))}${shellsNote(s)}`;
     case "STALLED / QUIET":
       return s.state === "stalled"
         ? "stopped with its step open"
@@ -41,6 +41,12 @@ function detail(s: Session, now: number): string {
     default:
       return s.lastMessage ? `done: ${s.lastMessage}` : "idle";
   }
+}
+
+/** ` · 2 shells running` when the session's Claude runs Bash tool commands, else "". */
+function shellsNote(s: Session): string {
+  const n = s.shells ?? 0;
+  return n === 0 ? "" : ` · ${n} ${n === 1 ? "shell" : "shells"} running`;
 }
 
 /** How a session is named in messages: its name, else its repo, else the start of its sid. */

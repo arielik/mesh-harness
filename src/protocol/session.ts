@@ -111,6 +111,11 @@ export const Session = z.object({
   lastMessage: z.string().optional(),
   transcriptPath: z.string().optional(),
   transcriptMtime: z.number().optional(),
+  /**
+   * Bash tool commands the session's Claude runs now (a build, a test run, a command sent to the
+   * background), at the last sample; absent when none. A running command keeps the session working.
+   */
+  shells: z.number().int().min(1).optional(),
   turns: z.number().int(),
   humanPrompts: z.number().int(),
   /** Latest `claude agents --json` view of this session. */

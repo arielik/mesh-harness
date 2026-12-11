@@ -442,3 +442,25 @@ describe("RL-3 renderPulses", () => {
     expect(lines.every((l) => l.length <= 30)).toBe(true);
   });
 });
+
+describe("running shells", () => {
+  it("a working session says how many commands its Claude runs", () => {
+    const lines = render({
+      sessions: [
+        base("s1", { name: "one-shell", state: "working", turns: 2, lastTurnStartAt: NOW - 60_000, shells: 1 }),
+        base("s2", { name: "two-shells", state: "working", turns: 2, lastTurnStartAt: NOW - 60_000, shells: 2 }),
+        base("s3", { name: "no-shells", state: "working", turns: 2, lastTurnStartAt: NOW - 60_000 }),
+      ],
+      messages: [],
+      now: NOW,
+      width: 140,
+      height: 20,
+      header: "mesh",
+      color: false,
+    });
+    const row = (name: string) => lines.find((l) => l.includes(name)) ?? "";
+    expect(row("one-shell")).toContain("working · turn 2 · 1m · 1 shell running");
+    expect(row("two-shells")).toContain("· 2 shells running");
+    expect(row("no-shells")).not.toContain("running");
+  });
+});

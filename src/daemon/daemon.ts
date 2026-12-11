@@ -122,6 +122,11 @@ export interface DaemonDeps {
   scanRuns?(since: number): AgentRun[];
   /** Hub call timeout (tests use a short one). */
   hubTimeoutMs?: number;
+  /**
+   * Bash tool commands each of these Claude processes runs now (absent pid: unknown). A running
+   * command keeps its session working (not idle, quiet or stalled). Default: none known.
+   */
+  shells?(pids: readonly number[]): ReadonlyMap<number, number>;
   /** Is this process alive? (OpenCode sessions end when their server's process is gone.) */
   alive?(pid: number): boolean;
   /** MM-1: the repos of the checkouts under the workspace roots (ids and names only). */
@@ -1646,9 +1651,25 @@ export class Daemon {
     return { now: this.deps.now(), newId: this.deps.newId, rules: this.rules };
   }
 
+  /** Bash tool commands per Claude pid, or undefined when the daemon can't sample them. */
+  private shellsOf(pids: readonly number[]): ReadonlyMap<number, number> | undefined {
+    if (!this.deps.shells || pids.length === 0) return undefined;
+    try {
+      return this.deps.shells(pids);
+    } catch (e) {
+      this.deps.log(`shell sample failed: ${String(e)}`);
+      return undefined;
+    }
+  }
+
   handleHook(kind: HookKind, input: HookInput, headers: HookHeaders): object {
     const now = this.deps.now();
     const ev: HookEvent = toHookEvent(kind, input, headers, now);
+    // A turn that ends with a command still running (sent to the background) is not idle.
+    if (kind === "Stop" && ev.pid !== undefined && ev.agent !== "opencode") {
+      const n = this.shellsOf([ev.pid])?.get(ev.pid);
+      if (n !== undefined) ev.shells = n;
+    }
     if (kind === "SubagentStart" || kind === "SubagentStop") {
       // A subagent never changes its session's state; it is captured for the ledger only.
       try {
@@ -1810,7 +1831,7 @@ export class Daemon {
   private async reconcileOnce(): Promise<void> {
     const entries = await this.deps.listAgents();
     if (entries !== null) {
-      this.commit(applyObservation(this.sessions, entries, this.ctx()));
+      this.commit(applyObservation(this.sessions, entries, this.ctx(), this.shellsOf(entries.flatMap((e) => (e.pid !== undefined ? [e.pid] : [])))));
       await this.checkLaunches();
     }
     // RL-1: queue, budgets and ends of headless runs. An ended run waiting for the hub gets a

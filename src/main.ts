@@ -3,7 +3,7 @@ import pkg from "../package.json" with { type: "json" };
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { resolve } from "node:path";
-import { listAgents, processRunner, stopBackground, wakeBackground } from "./claude/index.ts";
+import { listAgents, processRunner, stopBackground, toolShells, wakeBackground } from "./claude/index.ts";
 import { dispatch, exitQuietlyOnClosedPipe, webRootFor, hubInit, installService, loadConfig, meshCommands, parseArgs, paths, stdio, type CliEnv, type Command } from "./cli/index.ts";
 import { buildHubConfig, HubService, loadHubConfig, startHub, type RunningHub } from "./hub/index.ts";
 import { runShim } from "./mcp/index.ts";
@@ -74,6 +74,7 @@ const up: Command = {
       version: pkg.version,
       deps: defaultDeps({
         listAgents: () => listAgents(),
+        shells: (pids) => toolShells(pids),
         paste: (pane, text, server) => pasteToPane(pane, text, server),
         paneText: (pane, server) => paneText(pane, server),
         wakeBackground: (t, text) => wakeBackground(t, text),

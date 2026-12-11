@@ -121,6 +121,8 @@ export interface HookEvent {
    * order; the window lets the core ignore a state change that is certainly older than the current one.
    */
   sentWindow?: [number, number];
+  /** Stop: Bash tool commands the session's Claude still runs (sampled by the daemon; Linux). */
+  shells?: number;
   /** True when the prompt was typed by mesh (a delivery), so it is not counted as a human prompt. */
   delivered?: boolean;
   /** Stop: the effort level and permission mode of the turn. */

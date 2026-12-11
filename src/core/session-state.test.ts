@@ -196,6 +196,57 @@ describe("time rules", () => {
   });
 });
 
+describe("running shells", () => {
+  it("a turn that ends with a command still running stays working", () => {
+    const s = only(run([hook("UserPromptSubmit", 1), hook("Stop", 2, { shells: 1, lastAssistantMessage: "Build started." })]));
+    expect(s).toMatchObject({ state: "working", shells: 1, lastStopAt: 2 });
+  });
+
+  it("a question still waits for the person, shells or not", () => {
+    const s = only(run([hook("UserPromptSubmit", 1), hook("Stop", 2, { shells: 1, lastAssistantMessage: "Which one?" })]));
+    expect(s).toMatchObject({ state: "needs_you", needs: "question" });
+  });
+
+  it("a turn that ends with no command running is idle and forgets the count", () => {
+    const s = only(run([hook("UserPromptSubmit", 1), hook("Stop", 2, { shells: 1 }), hook("UserPromptSubmit", 3), hook("Stop", 4, { shells: 0 })]));
+    expect(s.state).toBe("idle");
+    expect(s.shells).toBeUndefined();
+  });
+
+  it("an idle observation with a command running keeps the session working", () => {
+    counter = 0;
+    let sessions = run([hook("UserPromptSubmit", 1), hook("Stop", 2)]);
+    const entry: AgentEntry = { kind: "interactive", pid: 100, sessionId: "c1", status: "idle" };
+    sessions = applyObservation(sessions, [entry], ctx(3), new Map([[100, 2]])).sessions;
+    expect(only(sessions)).toMatchObject({ state: "working", shells: 2 });
+    sessions = applyObservation(sessions, [entry], ctx(4), new Map([[100, 0]])).sessions;
+    expect(only(sessions).state).toBe("idle");
+    expect(only(sessions).shells).toBeUndefined();
+  });
+
+  it("an observation without a sample keeps the last count", () => {
+    let sessions = run([hook("UserPromptSubmit", 1), hook("Stop", 2, { shells: 1 })]);
+    sessions = applyObservation(sessions, [{ kind: "interactive", pid: 100, sessionId: "c1", status: "busy" }], ctx(3)).sessions;
+    expect(only(sessions).shells).toBe(1);
+  });
+
+  it("a working session running a long command is not quiet", () => {
+    let sessions = run([hook("UserPromptSubmit", 0)]);
+    sessions = applyTranscriptMtime(sessions, "sid-1", 1000).sessions;
+    const late = 1000 + DEFAULT_RULES.quietAfterMs + 1;
+    sessions = applyObservation(sessions, [{ kind: "interactive", pid: 100, sessionId: "c1", status: "busy" }], ctx(late), new Map([[100, 1]])).sessions;
+    expect(only(applyTick(sessions, ctx(late)).sessions).quiet).toBe(false);
+    sessions = applyObservation(sessions, [{ kind: "interactive", pid: 100, sessionId: "c1", status: "busy" }], ctx(late), new Map([[100, 0]])).sessions;
+    expect(only(applyTick(sessions, ctx(late)).sessions).quiet).toBe(true);
+  });
+
+  it("an idle session holding a step does not stall while a command runs", () => {
+    let sessions = run([hook("Stop", 0)]);
+    sessions = sessions.map((s) => ({ ...s, step: "G1.a", shells: 1 }));
+    expect(only(applyTick(sessions, ctx(DEFAULT_RULES.stallAfterMs + 1)).sessions).state).toBe("idle");
+  });
+});
+
 describe("helpers", () => {
   it.each([
     ["Is it blue?", true],
