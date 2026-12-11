@@ -37,6 +37,8 @@ mesh setup --uninstall   # removes the hooks, restoring your settings file byte 
 
 Sessions you start yourself with `claude` show up too. With the hooks, mesh knows their tmux pane, so jump and say work; without them they still appear (from `claude agents --json`) but mesh can't type into them.
 
+**Updates** (0.1.51 and later). When a newer release is out, the list shows `▲ mesh 0.1.52 is available (this is 0.1.51) · Ctrl+R upgrades and restarts mesh` above its key hints. Ctrl+R, then Enter, verifies and installs the release, restarts the daemon in place (running work keeps going) and reopens the list; `mesh upgrade` does the same from a shell (`--check` only looks). On a team hub, upgrade the hub first: a daemon is offered a release only once its hub runs it. The daemon checks every 6 hours with one request to this repository's releases; `mesh setup --update-check off` or `MESH_UPDATE_CHECK=off` turns that off. Details: [install](docs/guide/install.md#install).
+
 Nothing in your agents, skills or workflows needs mesh: without it they run as before. With `mesh up` and no team hub, everything (goals, plans, steps, records) runs on a local hub (Solo). With a team hub that goes away, the steps you hold keep working, records are written locally, and everything is sent once when the hub is back.
 
 How messages reach a session: during a turn, mesh hands them over when the turn ends (Stop hook). At an idle prompt, it pastes them into the tmux pane, but only when Claude reports no dialog open. For background sessions, it wakes them in place. Prompts typed by mesh are not counted as human prompts.

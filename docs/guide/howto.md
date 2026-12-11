@@ -78,6 +78,25 @@ mesh autopilot payments-api chain
 
 Sessions you start yourself with `claude` show up too. With the hooks installed, jump and say work for them.
 
+**When a new mesh is out** (0.1.51 and later), a green line appears above the key hints, on every panel:
+
+```
+▲ mesh 0.1.52 is available (this is 0.1.51) · Ctrl+R upgrades and restarts mesh
+```
+
+- **Ctrl+R** asks once (`Upgrade mesh 0.1.51 → 0.1.52 and restart the daemon? … ⏎ upgrade · Esc cancel`), then downloads and verifies the release, installs it, restarts the daemon in place (running headless runs and launched sessions keep going), refreshes the hooks and reopens this window on the new version. A failure puts the previous version back and returns to the list with the reason.
+- `this window runs 0.1.51, mesh is 0.1.52 · Ctrl+R reloads it`: mesh was upgraded from another window or a shell; Ctrl+R reloads this one at once.
+- `mesh 0.1.53 is available · it waits for your hub (0.1.52) to be upgraded` (dim): on a team hub, upgrade the hub first; a daemon is offered only releases its hub already runs.
+- Ctrl+R with no line checks now. The daemon checks every 6 hours; turn it off with `mesh setup --update-check off` or `MESH_UPDATE_CHECK=off` ([install](install.md#install)).
+
+The same from the shell:
+
+```bash
+mesh upgrade --check     # mesh 0.1.52 is available (this is 0.1.51). Run: mesh upgrade
+mesh upgrade             # install, restart the daemon in place, refresh the setup
+mesh upgrade --restart   # only restart the daemon on what is installed
+```
+
 **OpenCode.** After `mesh setup --agent opencode` ([install](install.md#opencode)), OpenCode sessions show up as well, marked `[oc]`/`·oc`, with the same states. Start them from mesh with `--agent opencode`; every `mesh run` form below works, except `--bg`:
 
 ```bash
