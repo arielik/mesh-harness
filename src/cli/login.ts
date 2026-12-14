@@ -45,8 +45,22 @@ export interface LoginOptions {
   choose?: ((list: readonly ProviderInfo[]) => Promise<string>) | undefined;
 }
 
-export async function providers(hub: string): Promise<ProviderInfo[]> {
-  return (await hubFetch<{ providers: ProviderInfo[] }>(hub, "GET", "/auth/providers")).json.providers;
+export async function providers(hub: string, signal?: AbortSignal): Promise<ProviderInfo[]> {
+  return (await hubFetch<{ providers: ProviderInfo[] }>(hub, "GET", "/auth/providers", signal ? { signal } : {})).json.providers;
+}
+
+/** Throws `LoginCancelled` once the login's signal aborted: a cancel stops the flow, not only the wait. */
+function stopIfCancelled(o: Pick<LoginOptions, "signal">): void {
+  if (o.signal?.aborted) throw new LoginCancelled();
+}
+
+/** `hubFetch` for the login: its signal ends the request, which then rejects with `LoginCancelled`. */
+async function loginFetch<T>(o: LoginOptions, method: "GET" | "POST", path: string, body?: unknown): Promise<{ status: number; json: T }> {
+  try {
+    return await hubFetch<T>(o.hub, method, path, { ...(body !== undefined ? { body } : {}), ...(o.signal ? { signal: o.signal } : {}) });
+  } finally {
+    stopIfCancelled(o);
+  }
 }
 
 /**
@@ -93,6 +107,8 @@ async function browserLogin(o: LoginOptions, providerId: string): Promise<LoginR
     resolveCode = res;
     rejectCode = rej;
   });
+  // A cancel or the timeout can reject it before anything awaits it (while the browser opens).
+  codeP.catch(() => undefined);
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const code = url.searchParams.get("code");
@@ -124,6 +140,7 @@ async function browserLogin(o: LoginOptions, providerId: string): Promise<LoginR
         prompt = "Then paste the code the page shows (or the whole address your browser ended on): ";
       } else {
         const opened = o.noBrowser ? false : await openBrowser(url, o.runner ?? run);
+        stopIfCancelled(o);
         o.io.out(opened ? "Opened your browser to log in. Waiting…" : `Open this URL to log in:\n  ${url}`);
         prompt = "Waiting. If the browser ends on a page that can't be reached, paste its address here: ";
       }
@@ -131,7 +148,7 @@ async function browserLogin(o: LoginOptions, providerId: string): Promise<LoginR
       const pasted = (async () => {
         for (;;) {
           const line = await o.readLine?.(prompt, stop.signal);
-          if (stop.signal.aborted) return new Promise<string>(() => undefined);
+          if (stop.signal.aborted || o.signal?.aborted) return new Promise<string>(() => undefined);
           if (!line?.trim()) continue;
           const code = pastedCode(line);
           if (code) return code;
@@ -146,6 +163,7 @@ async function browserLogin(o: LoginOptions, providerId: string): Promise<LoginR
       }
     }
     const opened = o.noBrowser || o.paste ? false : await openBrowser(url, o.runner ?? run);
+    stopIfCancelled(o);
     o.io.out(opened ? "Opened your browser to log in. Waiting…" : `Open this URL to log in:\n  ${url}`);
     return await exchange(o, await codeP, verifier, host);
   } finally {
@@ -159,7 +177,7 @@ const inst = (o: LoginOptions) => (o.install ? { install: o.install } : {});
 
 async function exchange(o: LoginOptions, code: string, verifier: string, host: string): Promise<LoginResult> {
   try {
-    return (await hubFetch<LoginResult>(o.hub, "POST", "/auth/cli/exchange", { body: { code, verifier, hostname: host, ...inst(o) } })).json;
+    return (await loginFetch<LoginResult>(o, "POST", "/auth/cli/exchange", { code, verifier, hostname: host, ...inst(o) })).json;
   } catch (e) {
     if (e instanceof HubCallError && e.status === 401) throw new Error("the hub did not accept that code (it works once, for 5 minutes); run mesh login again", { cause: e });
     throw e;
@@ -168,29 +186,43 @@ async function exchange(o: LoginOptions, code: string, verifier: string, host: s
 
 async function deviceLogin(o: LoginOptions, providerId: string): Promise<LoginResult> {
   const host = o.hostname ?? osHostname();
-  const start = (await hubFetch<{ userCode: string; verifyUrl: string; verifyUrlComplete?: string; pollId: string; interval: number; expiresIn: number }>(o.hub, "POST", `/auth/${encodeURIComponent(providerId)}/device`, { body: { hostname: host } })).json;
+  const start = (await loginFetch<{ userCode: string; verifyUrl: string; verifyUrlComplete?: string; pollId: string; interval: number; expiresIn: number }>(o, "POST", `/auth/${encodeURIComponent(providerId)}/device`, { hostname: host })).json;
   o.io.out(`To log in, open ${start.verifyUrlComplete ?? start.verifyUrl}\nand enter the code: ${start.userCode}`);
   o.onBrowserUrl?.(start.userCode);
   const deadline = Date.now() + start.expiresIn * 1000;
   while (Date.now() < deadline) {
     await new Promise<void>((r) => {
-      const t = setTimeout(r, Math.max(1, start.interval) * 1000);
-      o.signal?.addEventListener("abort", () => (clearTimeout(t), r()), { once: true });
+      const onAbort = () => {
+        clearTimeout(t);
+        r();
+      };
+      const t = setTimeout(() => {
+        o.signal?.removeEventListener("abort", onAbort);
+        r();
+      }, Math.max(1, start.interval) * 1000);
+      o.signal?.addEventListener("abort", onAbort, { once: true });
     });
-    if (o.signal?.aborted) throw new LoginCancelled();
-    const r = await hubFetch<LoginResult | { pending: true }>(o.hub, "POST", `/auth/${encodeURIComponent(providerId)}/device/poll`, { body: { pollId: start.pollId, hostname: host, ...inst(o) } });
+    stopIfCancelled(o);
+    const r = await loginFetch<LoginResult | { pending: true }>(o, "POST", `/auth/${encodeURIComponent(providerId)}/device/poll`, { pollId: start.pollId, hostname: host, ...inst(o) });
     if (r.status === 200) return r.json as LoginResult;
   }
   throw new Error("the device login expired; try again");
 }
 
 export async function login(o: LoginOptions): Promise<LoginResult> {
-  const list = await providers(o.hub);
+  stopIfCancelled(o);
+  let list: ProviderInfo[];
+  try {
+    list = await providers(o.hub, o.signal);
+  } finally {
+    stopIfCancelled(o);
+  }
   if (list.length === 0) throw new Error("the hub has no login providers configured");
   let p = o.provider ? list.find((x) => x.id === o.provider) : list.length === 1 ? list[0] : undefined;
   if (!p && o.token) p = list.find((x) => x.flows.includes("token"));
   if (!p && o.choose) {
     const id = (await o.choose(list)).trim();
+    stopIfCancelled(o);
     p = list.find((x) => x.id === id);
   }
   if (!p) {
@@ -198,18 +230,20 @@ export async function login(o: LoginOptions): Promise<LoginResult> {
   }
   const host = o.hostname ?? osHostname();
   if (p.flows.includes("none")) {
-    return (await hubFetch<LoginResult>(o.hub, "POST", `/auth/${encodeURIComponent(p.id)}/login`, { body: { hostname: host, ...inst(o) } })).json;
+    return (await loginFetch<LoginResult>(o, "POST", `/auth/${encodeURIComponent(p.id)}/login`, { hostname: host, ...inst(o) })).json;
   }
   if (p.flows.includes("token")) {
     const token = o.token ?? (o.ask ? (await o.ask(`Token for ${p.label}: `)).trim() : undefined);
+    stopIfCancelled(o);
     if (!token) throw new Error("a token is required (--token)");
     try {
-      return (await hubFetch<LoginResult>(o.hub, "POST", `/auth/${encodeURIComponent(p.id)}/login`, { body: { token, hostname: host, ...inst(o) } })).json;
+      return (await loginFetch<LoginResult>(o, "POST", `/auth/${encodeURIComponent(p.id)}/login`, { token, hostname: host, ...inst(o) })).json;
     } catch (e) {
       if (e instanceof HubCallError && e.status === 401) throw new Error("the hub did not accept that token", { cause: e });
       throw e;
     }
   }
+  stopIfCancelled(o);
   if (o.device && p.flows.includes("device")) return deviceLogin(o, p.id);
   if (p.flows.includes("redirect")) return browserLogin(o, p.id);
   if (p.flows.includes("device")) return deviceLogin(o, p.id);
@@ -226,8 +260,9 @@ export interface LoginFlow {
   noBrowser?: boolean | undefined;
   local?: boolean | undefined;
   /**
-   * The terminal UI's login: Ctrl+C (at a prompt, or the terminal's SIGINT while none is open) aborts
-   * it; the login then rejects with `LoginCancelled` and saves nothing. Absent for `mesh login`.
+   * The terminal UI's login: aborting it stops the flow (requests, prompts, the browser wait) and the
+   * login rejects with `LoginCancelled` and saves nothing. Ctrl+C at one of its prompts aborts it; the
+   * caller owns the terminal's SIGINT while no prompt is open. Absent for `mesh login`.
    */
   cancel?: AbortController | undefined;
   /** Several providers and none named: ask which one instead of failing. */
@@ -242,11 +277,16 @@ export interface LoginFlow {
 export async function loginAndSave(c: Pick<CliEnv, "paths" | "env" | "io" | "runner" | "readLine">, f: LoginFlow): Promise<LoginResult & { hub: string }> {
   const cancel = f.cancel;
   const question = async (q: string, signal: AbortSignal | undefined) => {
+    // Never open a readline on stdin after a cancel: it would take the terminal from the caller.
+    if (cancel?.signal.aborted || signal?.aborted) throw new LoginCancelled();
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     // With a prompt open the terminal is raw: Ctrl+C reaches readline, not the process.
     if (cancel) rl.on("SIGINT", () => cancel.abort());
     try {
       return await (signal ? rl.question(q, { signal }) : rl.question(q));
+    } catch (e) {
+      if (cancel?.signal.aborted || signal?.aborted) throw new LoginCancelled();
+      throw e;
     } finally {
       rl.close();
     }
@@ -263,39 +303,22 @@ export async function loginAndSave(c: Pick<CliEnv, "paths" | "env" | "io" | "run
     }
   };
   const hub = f.hub.replace(/\/+$/, "");
-  const onSigint = () => cancel?.abort();
-  if (cancel) process.on("SIGINT", onSigint);
-  try {
-    const run = login({
-      hub: f.hub,
-      provider: f.provider,
-      token: f.token ?? c.env.MESH_TOKEN,
-      device: f.device === true,
-      paste,
-      install: installId(c.paths),
-      io: c.io,
-      ...(c.runner ? { runner: c.runner } : {}),
-      ...(c.readLine ? { readLine: c.readLine } : process.stdin.isTTY ? { readLine } : {}),
-      ask,
-      ...(cancel ? { signal: cancel.signal } : {}),
-      ...(f.choose ? { choose: (list: readonly ProviderInfo[]) => ask(`Log in with which provider? ${list.map((x) => `${x.id} (${x.label})`).join(", ")}: `) } : {}),
-    });
-    let r: LoginResult;
-    if (cancel) {
-      run.catch(() => undefined);
-      r = await Promise.race([run, aborted(cancel.signal)]);
-    } else r = await run;
-    saveCredentials(c.paths, { hub, token: r.token, user: r.user, ...(r.machine ? { machine: r.machine } : {}) });
-    return { ...r, hub };
-  } finally {
-    if (cancel) process.off("SIGINT", onSigint);
-  }
-}
-
-/** Rejects with `LoginCancelled` when `signal` aborts. */
-function aborted(signal: AbortSignal): Promise<never> {
-  return new Promise<never>((_, reject) => {
-    if (signal.aborted) reject(new LoginCancelled());
-    else signal.addEventListener("abort", () => reject(new LoginCancelled()), { once: true });
+  const r = await login({
+    hub: f.hub,
+    provider: f.provider,
+    token: f.token ?? c.env.MESH_TOKEN,
+    device: f.device === true,
+    paste,
+    install: installId(c.paths),
+    io: c.io,
+    ...(c.runner ? { runner: c.runner } : {}),
+    ...(c.readLine ? { readLine: c.readLine } : process.stdin.isTTY ? { readLine } : {}),
+    ask,
+    ...(cancel ? { signal: cancel.signal } : {}),
+    ...(f.choose ? { choose: (list: readonly ProviderInfo[]) => ask(`Log in with which provider? ${list.map((x) => `${x.id} (${x.label})`).join(", ")}: `) } : {}),
   });
+  // A cancel that came as the hub answered: nothing is saved.
+  if (cancel?.signal.aborted) throw new LoginCancelled();
+  saveCredentials(c.paths, { hub, token: r.token, user: r.user, ...(r.machine ? { machine: r.machine } : {}) });
+  return { ...r, hub };
 }

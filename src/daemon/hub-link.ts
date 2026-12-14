@@ -214,7 +214,7 @@ export class HubLink {
       const parsed = Credentials.safeParse(raw);
       this.creds = parsed.success ? parsed.data : undefined;
       const named = raw !== null && typeof raw === "object" ? (raw as { hub?: unknown }).hub : undefined;
-      this.namedHub = !this.creds && typeof named === "string" && /^https?:\/\/\S+$/.test(named) ? named.replace(/\/+$/, "") : undefined;
+      this.namedHub = !this.creds && typeof named === "string" ? httpUrl(named) : undefined;
       this.status = this.creds ? "ok" : "not-logged-in";
       if (this.creds) this.deps.log(`hub ${this.creds.hub} as ${this.creds.user.id}`);
       this.streamAbort?.abort();
@@ -539,3 +539,13 @@ export class HubLink {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms).unref());
+
+/** `s` when it parses as an http(s) URL, normalised and without a trailing slash; else undefined. */
+function httpUrl(s: string): string | undefined {
+  try {
+    const u = new URL(s);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href.replace(/\/+$/, "") : undefined;
+  } catch {
+    return undefined;
+  }
+}

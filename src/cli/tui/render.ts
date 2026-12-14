@@ -265,21 +265,42 @@ export function loginCase(n: LoginInput): LoginCase | undefined {
   if (n.mode === "solo") return undefined;
   let c: LoginCase | undefined;
   if (n.hub === "auth-failed") {
-    const hub = n.hubUrl ?? n.envHub;
+    const hub = httpUrl(n.hubUrl) ?? httpUrl(n.envHub);
     if (hub) c = { kind: "refused", hub };
   } else if (n.hub === "not-logged-in") {
-    const hub = (n.mode === "team" ? n.loginHub : undefined) ?? n.envHub;
+    const hub = (n.mode === "team" ? httpUrl(n.loginHub) : undefined) ?? httpUrl(n.envHub);
     if (hub) c = { kind: "no-login", hub };
   }
-  return c && n.pending ? { kind: "pending", hub: n.pending } : c;
+  const pending = httpUrl(n.pending);
+  return c && pending ? { kind: "pending", hub: pending } : c;
 }
 
-/** The host of a hub URL (the URL itself when it does not parse). */
+/** `s` when it parses as an http(s) URL, normalised and without a trailing slash; else undefined. */
+export function httpUrl(s: string | undefined): string | undefined {
+  if (!s) return undefined;
+  try {
+    const u = new URL(s);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href.replace(/\/+$/, "") : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The host of a hub URL (from `httpUrl`). */
 export function hubHost(url: string): string {
   try {
-    return new URL(url).host || url;
+    return new URL(url).host;
   } catch {
-    return url;
+    return "?";
+  }
+}
+
+/** The origin of a hub URL (from `httpUrl`), the form the terminal prints. */
+export function hubOrigin(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return "?";
   }
 }
 

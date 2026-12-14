@@ -588,6 +588,11 @@ describe("login notice", () => {
     expect(loginCase({ hub: "not-logged-in", mode: "none", loginHub: HUB })).toBeUndefined();
     expect(loginCase({ ...noLogin, pending: HUB })?.kind).toBe("pending");
     expect(loginCase({ hub: "ok", mode: "team", hubUrl: HUB, pending: HUB })).toBeUndefined();
+    // L5: only http(s) URLs name a hub; they come normalised (no trailing slash).
+    expect(loginCase({ hub: "not-logged-in", mode: "none", envHub: "ftp://hub.example" })).toBeUndefined();
+    expect(loginCase({ hub: "not-logged-in", mode: "none", envHub: "hub.example" })).toBeUndefined();
+    expect(loginCase({ hub: "not-logged-in", mode: "none", envHub: "https://hub.example\x1b[2J" })?.hub ?? "").not.toContain("\x1b");
+    expect(loginCase({ hub: "auth-failed", mode: "team", hubUrl: "https://hub.example/mesh/" })).toEqual({ kind: "refused", hub: "https://hub.example/mesh" });
   });
 
   it("is short on a narrow terminal and clipped below that", () => {

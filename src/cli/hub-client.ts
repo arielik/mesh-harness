@@ -54,7 +54,7 @@ export function clearCredentials(p: MeshPaths): void {
 }
 
 /** Unauthenticated or authenticated JSON calls to a hub. */
-export async function hubFetch<T>(base: string, method: "GET" | "POST", path: string, opts: { token?: string | undefined; body?: unknown; idempotent?: boolean } = {}): Promise<{ status: number; json: T }> {
+export async function hubFetch<T>(base: string, method: "GET" | "POST", path: string, opts: { token?: string | undefined; body?: unknown; idempotent?: boolean; signal?: AbortSignal | undefined } = {}): Promise<{ status: number; json: T }> {
   let res: Response;
   try {
     res = await fetch(base.replace(/\/+$/, "") + path, {
@@ -66,7 +66,8 @@ export async function hubFetch<T>(base: string, method: "GET" | "POST", path: st
         ...(opts.idempotent ? { [IDEMPOTENCY_HEADER]: randomUUID() } : {}),
       },
       ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
-      signal: AbortSignal.timeout(20_000),
+      // `signal` (a cancelled login) ends the request at once.
+      signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
     });
   } catch {
     throw new HubCallError(503, `cannot reach the hub at ${base}`);

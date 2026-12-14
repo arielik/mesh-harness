@@ -1,9 +1,11 @@
 // `mesh login` against a real hub: token, OIDC browser (hub-mediated, CLI PKCE) and device flows.
 
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { PassThrough } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { sha256 } from "../src/auth/index.ts";
 import { isRemoteShell, login, LoginCancelled, loginAndSave, pastedCode } from "../src/cli/login.ts";
 import { hubCommands } from "../src/cli/hub-commands.ts";
@@ -390,7 +392,7 @@ describe("loginAndSave, the terminal UI's login (l)", () => {
     });
   });
 
-  it("a cancel (Ctrl+C) stops a waiting browser login and saves nothing", async () => {
+  it("a cancel stops a waiting browser login and saves nothing", async () => {
     await withPaths(async (c) => {
       const sigint = process.listenerCount("SIGINT");
       const cancel = new AbortController();
@@ -408,9 +410,9 @@ describe("loginAndSave, the terminal UI's login (l)", () => {
       };
       const p = loginAndSave(env, { hub: hub.url, provider: "kanidm", noBrowser: true, cancel });
       await new Promise((r) => setTimeout(r, 150));
-      expect(process.listenerCount("SIGINT")).toBe(sigint + 1);
-      // The terminal's Ctrl+C while no prompt has it.
-      (process as NodeJS.EventEmitter).emit("SIGINT");
+      // L6: the caller (the TUI) owns the terminal's SIGINT; loginAndSave adds no listener.
+      expect(process.listenerCount("SIGINT")).toBe(sigint);
+      cancel.abort();
       await expect(p).rejects.toBeInstanceOf(LoginCancelled);
       expect(cancel.signal.aborted).toBe(true);
       expect(readerStopped).toBe(true);
@@ -433,5 +435,144 @@ describe("loginAndSave, the terminal UI's login (l)", () => {
     const r = await login({ hub: hub.url, io, choose: async () => "team", ask: async () => "alice-token" });
     expect(r.user.id).toBe("alice");
     await expect(login({ hub: hub.url, io, choose: async () => "nope" })).rejects.toThrow(/--provider: team \(Token\), kanidm \(Kanidm\)/);
+  });
+
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  /** A fake terminal on stdin (and, with `tty`, stdout): what readline does to it, in order. */
+  function fakeStdin(tty: { stdout?: boolean } = {}) {
+    const events: string[] = [];
+    const input = new PassThrough() as PassThrough & { isTTY?: boolean; setRawMode?: (b: boolean) => unknown };
+    input.isTTY = true;
+    input.setRawMode = (b: boolean) => {
+      events.push(`raw:${b}`);
+      return input;
+    };
+    const pause = input.pause.bind(input);
+    const resume = input.resume.bind(input);
+    input.pause = () => (events.push("pause"), pause());
+    input.resume = () => (events.push("resume"), resume());
+    const desc = Object.getOwnPropertyDescriptor(process, "stdin");
+    Object.defineProperty(process, "stdin", { configurable: true, get: () => input });
+    const out = process.stdout as unknown as Record<string, unknown>;
+    const saved = { isTTY: out.isTTY, columns: out.columns };
+    const wr = tty.stdout ? vi.spyOn(process.stdout, "write").mockImplementation((() => true) as unknown as typeof process.stdout.write) : undefined;
+    if (tty.stdout) {
+      out.isTTY = true;
+      out.columns = 100;
+    }
+    return {
+      input,
+      events,
+      restore: () => {
+        wr?.mockRestore();
+        out.isTTY = saved.isTTY;
+        out.columns = saved.columns;
+        if (desc) Object.defineProperty(process, "stdin", desc);
+      },
+    };
+  }
+
+  it("L1: a cancel while the provider list is on its way ends the request and opens no prompt", async () => {
+    // A hub whose /auth/providers answers after 400 ms (one token provider: the next step is a prompt).
+    const slow: Server = createServer((req, res) => {
+      if (req.url === "/auth/providers") {
+        setTimeout(() => {
+          if (!res.destroyed) res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ providers: [{ id: "team", label: "Token", flows: ["token"] }] }));
+        }, 400);
+        return;
+      }
+      res.writeHead(404).end("{}");
+    });
+    await new Promise<void>((r) => slow.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${(slow.address() as { port: number }).port}`;
+    const term = fakeStdin();
+    try {
+      await withPaths(async (c) => {
+        const out: string[] = [];
+        const runner = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+        const cancel = new AbortController();
+        const t0 = Date.now();
+        const p = loginAndSave({ ...c, io: { out: (t) => out.push(t), err: (t) => out.push(t) }, runner }, { hub: url, cancel, choose: true });
+        setTimeout(() => cancel.abort(), 50);
+        await expect(p).rejects.toBeInstanceOf(LoginCancelled);
+        expect(Date.now() - t0).toBeLessThan(300);
+        // Past the moment the hub answers: still no readline on stdin, no output, no browser.
+        await wait(600);
+        expect(term.events).toEqual([]);
+        expect(term.input.listenerCount("keypress")).toBe(0);
+        expect(out).toEqual([]);
+        expect(runner).not.toHaveBeenCalled();
+        expect(existsSync(c.paths.credentials)).toBe(false);
+      });
+    } finally {
+      term.restore();
+      slow.closeAllConnections();
+      await new Promise((r) => slow.close(() => r(undefined)));
+    }
+  });
+
+  it("L2: a cancel while the browser opens rejects nothing unhandled and prints nothing more", async () => {
+    const unhandled: unknown[] = [];
+    const spy = (e: unknown) => void unhandled.push(e);
+    process.on("unhandledRejection", spy);
+    const term = fakeStdin();
+    term.input.isTTY = false;
+    try {
+      await withPaths(async (c) => {
+        const out: string[] = [];
+        // The opener takes 200 ms (xdg-open can take seconds); the cancel comes at 50 ms.
+        const runner = vi.fn(async () => (await wait(200), { code: 0, stdout: "", stderr: "" }));
+        const cancel = new AbortController();
+        const p = loginAndSave({ ...c, io: { out: (t) => out.push(t), err: (t) => out.push(t) }, runner }, { hub: hub.url, provider: "kanidm", local: true, cancel });
+        await wait(100);
+        expect(runner).toHaveBeenCalledTimes(1);
+        cancel.abort();
+        await expect(p).rejects.toBeInstanceOf(LoginCancelled);
+        await wait(300);
+        expect(unhandled).toEqual([]);
+        expect(out.join("\n")).not.toMatch(/Opened your browser|Open this URL/);
+        expect(existsSync(c.paths.credentials)).toBe(false);
+
+        // Already cancelled on entry, redirect provider: no opener, nothing unhandled.
+        const pre = new AbortController();
+        pre.abort();
+        const runner2 = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+        await expect(loginAndSave({ ...c, runner: runner2 }, { hub: hub.url, provider: "kanidm", local: true, cancel: pre })).rejects.toBeInstanceOf(LoginCancelled);
+        await wait(100);
+        expect(runner2).not.toHaveBeenCalled();
+        expect(unhandled).toEqual([]);
+      });
+    } finally {
+      process.off("unhandledRejection", spy);
+      term.restore();
+    }
+  });
+
+  it("L4: Ctrl+C at a real prompt cancels; readline closes once, before the login settles", async () => {
+    const term = fakeStdin({ stdout: true });
+    try {
+      await withPaths(async (c) => {
+        const cancel = new AbortController();
+        // The token provider with no token: the `Token for …:` prompt.
+        const p = loginAndSave({ ...c, env: { DISPLAY: ":0" } }, { hub: hub.url, provider: "team", cancel });
+        p.then(
+          () => term.events.push("settled"),
+          () => term.events.push("settled"),
+        );
+        await wait(150);
+        expect(term.events).toContain("raw:true");
+        term.input.write("\x03");
+        await expect(p).rejects.toBeInstanceOf(LoginCancelled);
+        await wait(20);
+        expect(cancel.signal.aborted).toBe(true);
+        const closes = term.events.filter((e) => e === "raw:false");
+        expect(closes).toHaveLength(1);
+        expect(term.events.indexOf("raw:false")).toBeLessThan(term.events.indexOf("settled"));
+        expect(existsSync(c.paths.credentials)).toBe(false);
+      });
+    } finally {
+      term.restore();
+    }
   });
 });

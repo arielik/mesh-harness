@@ -722,6 +722,13 @@ describe("hub link, the hub a login would go to", () => {
     touch(JSON.stringify({ hub: "not a url" }), 3_000);
     expect(t.link.credentials()).toBeUndefined();
     expect(t.link.namedHub).toBeUndefined();
+    // L5: only an http(s) URL that parses (no control bytes, no other scheme).
+    touch(JSON.stringify({ hub: "https://hub.example\x1b[2J" }), 3_100);
+    expect(t.link.credentials()).toBeUndefined();
+    expect(t.link.namedHub).toBeUndefined();
+    touch(JSON.stringify({ hub: "file:///etc/hub" }), 3_200);
+    expect(t.link.credentials()).toBeUndefined();
+    expect(t.link.namedHub).toBeUndefined();
     // Logged in again: the link takes it at once and names no hub.
     touch(JSON.stringify({ hub: "https://hub.example", token: "t2", user: { id: "alice", name: "alice", roles: [] } }), 4_000);
     expect(t.link.credentials()?.token).toBe("t2");

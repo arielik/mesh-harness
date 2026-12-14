@@ -8,7 +8,7 @@ import { HOOKS_VERSION, parseLabels, type DebriefSummary, type DecidedView, type
 import { DaemonHttpError, updateCheckOffReason, type DaemonClient, type DaemonStatus } from "../client.ts";
 import { LoginCancelled } from "../login.ts";
 import { selfArgv } from "../reexec.ts";
-import { hubHost, labelsLine, loginCase, loginNotice, MACHINES_FOOTER, noticeCase, ordered, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, PULSES_FOOTER, updateNotice, useColor, whoOf, type GoalRow, type LoginCase, type LoginInput, type NoticeCase, type NoticeInput } from "./render.ts";
+import { hubHost, hubOrigin, labelsLine, loginCase, loginNotice, MACHINES_FOOTER, noticeCase, ordered, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, PULSES_FOOTER, updateNotice, useColor, whoOf, type GoalRow, type LoginCase, type LoginInput, type NoticeCase, type NoticeInput } from "./render.ts";
 
 const ALT_ON = "\x1b[?1049h\x1b[?25l";
 const ALT_OFF = "\x1b[?25h\x1b[?1049l";
@@ -85,8 +85,14 @@ export interface TuiOptions {
   login?: ((hub: string, cancel: AbortController) => Promise<{ user: string }>) | undefined;
 }
 
-/** After a login, how long "logging in…" stands in for the daemon's old answer. */
-export const LOGIN_PENDING_MS = 60_000;
+/**
+ * After a login, the longest "logging in…" stands in for the daemon's answer. The daemon re-reads
+ * credentials.json on every status call, so the first status asked after the login normally settles it.
+ */
+export const LOGIN_PENDING_MS = 5_000;
+
+/** The status line when the daemon still reports no login after the login (L3). */
+export const LOGIN_NOT_PICKED_UP = "the daemon has not picked up the login; see mesh status";
 
 const OLD_DAEMON = "this daemon is older than 0.1.51; restart it with: mesh upgrade --restart";
 
@@ -130,7 +136,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   let upgrading = false;
   /** The `l` login runs on the normal screen; `loginPending`: it succeeded, the daemon has not said so yet. */
   let loggingIn = false;
-  let loginPending: { hub: string; until: number } | undefined;
+  let loginPending: { hub: string; at: number; until: number } | undefined;
   let prompt: { kind: "say" | "labels"; label: string; value: string; target: string } | undefined;
   let paused = false;
   let goals: GoalRow[] | undefined;
@@ -231,9 +237,18 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       data = reconcile ? await client.reconcile() : await client.sessions();
       // Every 5 s; every second while a login waits for the daemon to report it.
       if (ticks++ % 5 === 0 || loginPending) {
+        const asked = Date.now();
         daemonStatus = await client.status();
         hubTag = hubLabel(daemonStatus);
-        if (loginPending && (Date.now() >= loginPending.until || !loginCase({ ...loginInput(daemonStatus), pending: undefined }))) loginPending = undefined;
+        // A status asked after the login is fresh (the daemon re-read credentials.json for it), so it
+        // ends "logging in…": logged in, or still not (the hub refused the new login, or the daemon
+        // reads another config folder), which the status line says. LOGIN_PENDING_MS bounds the wait.
+        const pending = loginPending;
+        if (pending && asked >= pending.at) {
+          const still = loginCase({ ...loginInput(daemonStatus), pending: undefined });
+          loginPending = undefined;
+          if (still) status = LOGIN_NOT_PICKED_UP;
+        }
         if (upgradedPending) {
           upgradedPending = false;
           if (status === upgradedLine(opts.version as string, undefined)) status = upgradedLine(opts.version as string, daemonStatus.oldHooks);
@@ -381,6 +396,21 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         });
       });
 
+    /** Read and drop what is waiting on stdin (typed in cooked mode while away). */
+    const drain = () =>
+      new Promise<void>((done) => {
+        const drop = () => undefined;
+        input.setRawMode(true);
+        input.on("data", drop);
+        input.resume();
+        setTimeout(() => {
+          input.off("data", drop);
+          input.pause();
+          input.setRawMode(false);
+          done();
+        }, 50);
+      });
+
     /** RL-33: replace this TUI with the installed mesh (no confirm for a window that is behind). */
     const reload = async (env: Record<string, string | undefined>): Promise<boolean> => {
       if (!opts.reexec) return false;
@@ -437,7 +467,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       loggingIn = true;
       shutdown();
       out.write("\n");
-      say(`Logging in to ${c.hub}. Ctrl+C cancels.`);
+      const origin = hubOrigin(c.hub);
+      say(`Logging in to ${origin}. Ctrl+C cancels.`);
       const cancel = new AbortController();
       // The terminal is not raw now: Ctrl+C is a SIGINT, which must not end mesh.
       const onSigint = () => cancel.abort();
@@ -452,9 +483,12 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         });
         stopped.catch(() => undefined);
         const r = await Promise.race([run, stopped]);
-        say(`Logged in to ${c.hub} as ${r.user}`);
-        line = `logged in to ${hubHost(c.hub)} as ${r.user}`;
-        loginPending = { hub: c.hub, until: Date.now() + LOGIN_PENDING_MS };
+        // eslint-disable-next-line no-control-regex -- the hub's user id reaches the terminal
+        const user = r.user.replace(/[\x00-\x1f\x7f]/g, "");
+        say(`Logged in to ${origin} as ${user}`);
+        line = `logged in to ${hubHost(c.hub)} as ${user}`;
+        const at = Date.now();
+        loginPending = { hub: c.hub, at, until: at + LOGIN_PENDING_MS };
       } catch (e) {
         if (e instanceof LoginCancelled || cancel.signal.aborted) {
           say("Login cancelled.");
@@ -467,6 +501,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       } finally {
         process.off("SIGINT", onSigint);
       }
+      // Keys typed while away (a browser or device wait) are not the answer to this line.
+      await drain();
       say("Press any key to return");
       await anyKey();
       loggingIn = false;
