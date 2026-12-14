@@ -6,8 +6,9 @@ import { attachCommand } from "../../claude/index.ts";
 import { jumpToPane, serverFromEnv } from "../../mux/index.ts";
 import { HOOKS_VERSION, parseLabels, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
 import { DaemonHttpError, updateCheckOffReason, type DaemonClient, type DaemonStatus } from "../client.ts";
+import { LoginCancelled } from "../login.ts";
 import { selfArgv } from "../reexec.ts";
-import { labelsLine, MACHINES_FOOTER, noticeCase, ordered, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, PULSES_FOOTER, updateNotice, useColor, whoOf, type GoalRow, type NoticeCase, type NoticeInput } from "./render.ts";
+import { hubHost, labelsLine, loginCase, loginNotice, MACHINES_FOOTER, noticeCase, ordered, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, PULSES_FOOTER, updateNotice, useColor, whoOf, type GoalRow, type LoginCase, type LoginInput, type NoticeCase, type NoticeInput } from "./render.ts";
 
 const ALT_ON = "\x1b[?1049h\x1b[?25l";
 const ALT_OFF = "\x1b[?25h\x1b[?1049l";
@@ -77,7 +78,15 @@ export interface TuiOptions {
   reexec?: ((argv: readonly string[], env: Record<string, string | undefined>) => Promise<number>) | undefined;
   /** This process's own command line, for `reexec`. */
   argv?: readonly string[] | undefined;
+  /**
+   * Log in to `hub` with a normal terminal (`loginAndSave` of src/cli/login.ts); resolves the user.
+   * `cancel` aborts on Ctrl+C; a cancelled login rejects (with `LoginCancelled`) and saves nothing.
+   */
+  login?: ((hub: string, cancel: AbortController) => Promise<{ user: string }>) | undefined;
 }
+
+/** After a login, how long "logging in…" stands in for the daemon's old answer. */
+export const LOGIN_PENDING_MS = 60_000;
 
 const OLD_DAEMON = "this daemon is older than 0.1.51; restart it with: mesh upgrade --restart";
 
@@ -119,6 +128,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   let daemonStatus: DaemonStatus | undefined;
   let confirm: { kind: "install" | "restart"; text: string } | undefined;
   let upgrading = false;
+  /** The `l` login runs on the normal screen; `loginPending`: it succeeded, the daemon has not said so yet. */
+  let loggingIn = false;
+  let loginPending: { hub: string; until: number } | undefined;
   let prompt: { kind: "say" | "labels"; label: string; value: string; target: string } | undefined;
   let paused = false;
   let goals: GoalRow[] | undefined;
@@ -150,12 +162,26 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     manual: opts.install && !opts.install.selfUpgrades ? (opts.install.label ?? "not installed by npm") : undefined,
   });
   const currentNotice = (): NoticeCase | undefined => (opts.version === undefined ? undefined : noticeCase(noticeInput()));
+  const loginInput = (st: DaemonStatus): LoginInput => ({
+    hub: st.hub,
+    mode: st.mode,
+    hubUrl: st.hubUrl,
+    loginHub: st.loginHub,
+    envHub: opts.env.MESH_HUB,
+    pending: loginPending && Date.now() < loginPending.until ? loginPending.hub : undefined,
+  });
+  /** The login `l` would run: the daemon is not logged in to a hub it names (nothing while logging in). */
+  const currentLogin = (): LoginCase | undefined => {
+    const c = daemonStatus ? loginCase(loginInput(daemonStatus)) : undefined;
+    return c?.kind === "pending" ? undefined : c;
+  };
 
   const draw = () => {
     if (paused || stopped) return;
     const width = out.columns ?? 100;
     const notice = opts.version === undefined ? undefined : updateNotice(noticeInput(), width, color);
-    const extra = { notice, confirm: confirm?.text };
+    const login = daemonStatus ? loginNotice(loginInput(daemonStatus), width, color, opts.login !== undefined) : undefined;
+    const extra = { notice, login, confirm: confirm?.text };
     if (offersOpen) {
       const ids = panelIds();
       if (selectedOffer === undefined || !ids.includes(selectedOffer)) selectedOffer = ids[0];
@@ -194,6 +220,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       input: prompt ? { label: prompt.label, value: prompt.value } : undefined,
       color,
       offers: offers.length + debriefs.length,
+      loginKey: opts.login !== undefined && currentLogin() !== undefined,
       ...extra,
     });
     out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
@@ -202,9 +229,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   const refresh = async (reconcile = false) => {
     try {
       data = reconcile ? await client.reconcile() : await client.sessions();
-      if (ticks++ % 5 === 0) {
+      // Every 5 s; every second while a login waits for the daemon to report it.
+      if (ticks++ % 5 === 0 || loginPending) {
         daemonStatus = await client.status();
         hubTag = hubLabel(daemonStatus);
+        if (loginPending && (Date.now() >= loginPending.until || !loginCase({ ...loginInput(daemonStatus), pending: undefined }))) loginPending = undefined;
         if (upgradedPending) {
           upgradedPending = false;
           if (status === upgradedLine(opts.version as string, undefined)) status = upgradedLine(opts.version as string, daemonStatus.oldHooks);
@@ -398,6 +427,55 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       void refresh();
     };
 
+    /** `l`: log in again on the normal screen (`mesh login`'s flow), then come back. Ctrl+C there cancels. */
+    const runLogin = async (c: LoginCase) => {
+      const fn = opts.login;
+      if (!fn) {
+        status = `run: mesh login --hub ${c.hub}`;
+        return draw();
+      }
+      loggingIn = true;
+      shutdown();
+      out.write("\n");
+      say(`Logging in to ${c.hub}. Ctrl+C cancels.`);
+      const cancel = new AbortController();
+      // The terminal is not raw now: Ctrl+C is a SIGINT, which must not end mesh.
+      const onSigint = () => cancel.abort();
+      process.on("SIGINT", onSigint);
+      let line: string;
+      try {
+        const run = fn(c.hub, cancel);
+        run.catch(() => undefined);
+        const stopped = new Promise<never>((_, reject) => {
+          if (cancel.signal.aborted) reject(new LoginCancelled());
+          cancel.signal.addEventListener("abort", () => reject(new LoginCancelled()), { once: true });
+        });
+        stopped.catch(() => undefined);
+        const r = await Promise.race([run, stopped]);
+        say(`Logged in to ${c.hub} as ${r.user}`);
+        line = `logged in to ${hubHost(c.hub)} as ${r.user}`;
+        loginPending = { hub: c.hub, until: Date.now() + LOGIN_PENDING_MS };
+      } catch (e) {
+        if (e instanceof LoginCancelled || cancel.signal.aborted) {
+          say("Login cancelled.");
+          line = "login cancelled";
+        } else {
+          const m = e instanceof Error ? e.message : String(e);
+          say(m);
+          line = `login failed: ${m.split("\n")[0] ?? ""}`;
+        }
+      } finally {
+        process.off("SIGINT", onSigint);
+      }
+      say("Press any key to return");
+      await anyKey();
+      loggingIn = false;
+      status = line;
+      ticks = 0;
+      resume();
+      void refresh();
+    };
+
     /** RL-33: Ctrl+R, on every panel (plan section 4). */
     const ctrlR = async () => {
       if (!daemonStatus) {
@@ -486,7 +564,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const onData = (b: Buffer) => void onKey(b);
     const onKey = async (buf: Buffer) => {
       const key = buf.toString("utf8");
-      if (upgrading) return;
+      if (upgrading || loggingIn) return;
       if (confirm) {
         // Enter starts; any other key (Esc and Ctrl+C included) cancels.
         const c = confirm;
@@ -533,6 +611,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         return;
       }
       if (key === "\x12") return await ctrlR();
+      // `l`, on every panel while the login notice offers it.
+      if (key === "l") {
+        const c = currentLogin();
+        if (c) return await runLogin(c);
+      }
       if (key === "q" || key === "\x03") return quit();
       if (key === "o") {
         if (offersOpen) {

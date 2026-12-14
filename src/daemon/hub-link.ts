@@ -148,6 +148,8 @@ export class HubLink {
   private current: Promise<void> | undefined;
   private again: Promise<void> | undefined;
   mode: LinkMode = "none";
+  /** The hub credentials.json names while it holds no usable login (no token, a broken file). */
+  namedHub: string | undefined;
   offlineSince: number | undefined;
   private nextProbeAt = 0;
   private probeNowWanted = false;
@@ -186,12 +188,14 @@ export class HubLink {
           this.offlineSince = undefined;
         }
         this.mode = "solo";
+        this.namedHub = undefined;
         this.creds = solo;
         this.credsMtime = 0;
         return solo;
       }
       this.mode = "none";
       this.creds = undefined;
+      this.namedHub = undefined;
       this.credsMtime = 0;
       this.status = "not-logged-in";
       return undefined;
@@ -201,8 +205,16 @@ export class HubLink {
     const m = statSync(p).mtimeMs;
     if (m !== this.credsMtime) {
       this.credsMtime = m;
-      const parsed = Credentials.safeParse(JSON.parse(readFileSync(p, "utf8")));
+      let raw: unknown;
+      try {
+        raw = JSON.parse(readFileSync(p, "utf8"));
+      } catch {
+        raw = undefined;
+      }
+      const parsed = Credentials.safeParse(raw);
       this.creds = parsed.success ? parsed.data : undefined;
+      const named = raw !== null && typeof raw === "object" ? (raw as { hub?: unknown }).hub : undefined;
+      this.namedHub = !this.creds && typeof named === "string" && /^https?:\/\/\S+$/.test(named) ? named.replace(/\/+$/, "") : undefined;
       this.status = this.creds ? "ok" : "not-logged-in";
       if (this.creds) this.deps.log(`hub ${this.creds.hub} as ${this.creds.user.id}`);
       this.streamAbort?.abort();

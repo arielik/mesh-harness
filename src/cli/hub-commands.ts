@@ -5,7 +5,6 @@ import { randomBytes } from "node:crypto";
 import { hostname as osHostname, userInfo } from "node:os";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { createInterface } from "node:readline/promises";
 import { stringify, parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { sha256 } from "../auth/index.ts";
@@ -14,8 +13,8 @@ import { NICKNAME_RULE, nicknameOk, PlanAc, PlanInput, writeFileAtomic, type Goa
 import { DaemonClient } from "./client.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, parseArgs, type CliEnv } from "./context.ts";
-import { clearCredentials, HubClient, hubFetch, installId, loadCredentials, saveCredentials } from "./hub-client.ts";
-import { isRemoteShell, login } from "./login.ts";
+import { clearCredentials, HubClient, hubFetch, loadCredentials } from "./hub-client.ts";
+import { loginAndSave } from "./login.ts";
 import { artifactCommand, profileCommand } from "./artifact-commands.ts";
 import { decideCommand, itemsCommand } from "./review-commands.ts";
 import { autoNickname, machineCommand, machinesCommand, setNickname } from "./machine-commands.ts";
@@ -62,47 +61,14 @@ export function loginCommand(c: CliEnv): Command {
         }
         nickname = rawName;
       }
-      const ask = async (q: string) => {
-        const rl = createInterface({ input: process.stdin, output: process.stdout });
-        try {
-          return await rl.question(q);
-        } finally {
-          rl.close();
-        }
-      };
-      // Over SSH the browser runs on another machine and can't reach this one's localhost: paste
-      // the one-time code instead. --no-browser asks for that anywhere; --local forces the redirect.
-      const paste = a.has("no-browser") || (!a.has("local") && isRemoteShell(c.env));
-      const readLine = async (q: string, signal: AbortSignal) => {
-        const rl = createInterface({ input: process.stdin, output: process.stdout });
-        try {
-          return await rl.question(q, { signal });
-        } catch {
-          return "";
-        } finally {
-          rl.close();
-        }
-      };
-      const r = await login({
-        hub,
-        provider: a.str("provider"),
-        token: a.str("token") ?? c.env.MESH_TOKEN,
-        device: a.has("device"),
-        paste,
-        install: installId(c.paths),
-        io: c.io,
-        ...(c.runner ? { runner: c.runner } : {}),
-        ...(c.readLine ? { readLine: c.readLine } : process.stdin.isTTY ? { readLine } : {}),
-        ask,
-      });
-      saveCredentials(c.paths, { hub: hub.replace(/\/+$/, ""), token: r.token, user: r.user, ...(r.machine ? { machine: r.machine } : {}) });
+      const r = await loginAndSave(c, { hub, provider: a.str("provider"), token: a.str("token"), device: a.has("device"), noBrowser: a.has("no-browser"), local: a.has("local") });
       c.io.out(`Logged in to ${hub} as ${r.user.id} (${r.user.roles.join(", ")}). Your running daemon picks this up by itself.`);
       if (nickname === undefined) return 0;
       if (!r.machine) {
         c.io.err(`the hub registered no machine for this login, so it could not be named; once it has one, run: mesh machine name ${nickname}`);
         return 1;
       }
-      const named = await setNickname({ hub: hub.replace(/\/+$/, ""), token: r.token, user: r.user, machine: r.machine }, r.machine, nickname);
+      const named = await setNickname({ hub: r.hub, token: r.token, user: r.user, machine: r.machine }, r.machine, nickname);
       if ("error" in named) {
         c.io.err(`logged in, but this machine was not named ${nickname}: ${named.error}`);
         return 1;

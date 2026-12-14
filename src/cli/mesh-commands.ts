@@ -35,6 +35,7 @@ import { loadConfig, newConfig, parseArgs, saveConfig, type CliEnv } from "./con
 export type { CliEnv } from "./context.ts";
 import { HubClient, loadCredentials } from "./hub-client.ts";
 import { hubCommands } from "./hub-commands.ts";
+import { loginAndSave } from "./login.ts";
 import { offerCommands } from "./offer-commands.ts";
 import { debriefCommand } from "./review-commands.ts";
 import { pulseCommand } from "./pulse-commands.ts";
@@ -546,6 +547,8 @@ export function tuiCommand(c: CliEnv): Command {
         upgrade: { install: () => install({ fromTui: true }, deps()), restartOnly: () => restartOnly({ fromTui: true }, deps()) },
         reexec: (argv, env) => reexec(argv, env),
         argv: selfArgv(),
+        // `l`: the login notice's key runs `mesh login`'s flow against the hub the daemon names.
+        login: async (hub, cancel) => ({ user: (await loginAndSave(c, { hub, cancel, choose: true })).user.id }),
       });
     },
   };

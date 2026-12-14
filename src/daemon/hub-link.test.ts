@@ -700,3 +700,44 @@ describe("hub inbox ids are per hub", () => {
     expect(t.acks).toEqual(["hub-b.test /v1/inbox/1/ack", "hub-b.test /v1/inbox/2/ack"]);
   });
 });
+
+describe("hub link, the hub a login would go to", () => {
+  it("names the hub of a credentials file with no usable login, and none once logged in", async () => {
+    const t = await setup("http://127.0.0.1:9");
+    expect(t.link.credentials()?.hub).toBe("http://127.0.0.1:9");
+    expect(t.link.namedHub).toBeUndefined();
+    const touch = (body: string, at: number) => {
+      writeFileSync(t.credentialsPath, body);
+      utimesSync(t.credentialsPath, at, at);
+    };
+    touch(JSON.stringify({ hub: "https://hub.example/" }), 1_000);
+    expect(t.link.credentials()).toBeUndefined();
+    expect(t.link.mode).toBe("team");
+    expect(t.link.status).toBe("not-logged-in");
+    expect(t.link.namedHub).toBe("https://hub.example");
+    // A broken file is not logged in (and does not throw); no hub to name.
+    touch("{not json", 2_000);
+    expect(t.link.credentials()).toBeUndefined();
+    expect(t.link.namedHub).toBeUndefined();
+    touch(JSON.stringify({ hub: "not a url" }), 3_000);
+    expect(t.link.credentials()).toBeUndefined();
+    expect(t.link.namedHub).toBeUndefined();
+    // Logged in again: the link takes it at once and names no hub.
+    touch(JSON.stringify({ hub: "https://hub.example", token: "t2", user: { id: "alice", name: "alice", roles: [] } }), 4_000);
+    expect(t.link.credentials()?.token).toBe("t2");
+    expect(t.link.status).toBe("ok");
+    expect(t.link.namedHub).toBeUndefined();
+  });
+
+  it("an auth-failed link is ok again as soon as credentials.json changes (a new login)", async () => {
+    const t = await setup("http://127.0.0.1:9");
+    t.link.credentials();
+    t.link.status = "auth-failed";
+    expect(t.link.credentials()).toBeDefined();
+    expect(t.link.status).toBe("auth-failed");
+    writeFileSync(t.credentialsPath, JSON.stringify({ hub: "http://127.0.0.1:9", token: "new", user: { id: "alice", name: "alice", roles: [] } }));
+    utimesSync(t.credentialsPath, 5_000, 5_000);
+    expect(t.link.credentials()?.token).toBe("new");
+    expect(t.link.status).toBe("ok");
+  });
+});

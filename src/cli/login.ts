@@ -2,11 +2,20 @@
 
 import { createServer } from "node:http";
 import { hostname as osHostname } from "node:os";
+import { createInterface } from "node:readline/promises";
 import { pkceChallenge, pkceVerifier } from "../auth/index.ts";
 import { run, type Runner } from "../claude/index.ts";
 import type { LoginResult, ProviderInfo } from "../protocol/index.ts";
-import type { Io } from "./context.ts";
-import { HubCallError, hubFetch } from "./hub-client.ts";
+import type { CliEnv, Io } from "./context.ts";
+import { HubCallError, hubFetch, installId, saveCredentials } from "./hub-client.ts";
+
+/** A login stopped by the person (Ctrl+C in the terminal UI's login, `l`). */
+export class LoginCancelled extends Error {
+  constructor() {
+    super("login cancelled");
+    this.name = "LoginCancelled";
+  }
+}
 
 export interface LoginOptions {
   hub: string;
@@ -30,6 +39,10 @@ export interface LoginOptions {
   install?: string | undefined;
   /** Called with the URL a person must open (tests use it to drive the browser part). */
   onBrowserUrl?: (url: string) => void;
+  /** Stops a browser or device login (it rejects with `LoginCancelled`). */
+  signal?: AbortSignal | undefined;
+  /** Several providers and none named: ask which one (the terminal UI; `mesh login` asks for --provider). */
+  choose?: ((list: readonly ProviderInfo[]) => Promise<string>) | undefined;
 }
 
 export async function providers(hub: string): Promise<ProviderInfo[]> {
@@ -93,6 +106,9 @@ async function browserLogin(o: LoginOptions, providerId: string): Promise<LoginR
   await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
   const port = (server.address() as { port: number }).port;
   const timer = setTimeout(() => rejectCode(new Error("timed out waiting for the browser login (5 min)")), 5 * 60_000);
+  const onAbort = () => rejectCode(new LoginCancelled());
+  o.signal?.addEventListener("abort", onAbort, { once: true });
+  if (o.signal?.aborted) onAbort();
   try {
     // Paste mode only when a line can be read (no terminal: the listener, e.g. a forwarded port).
     // cli_port stays in paste mode: a hub older than paste mode ignores cli_mode and redirects to
@@ -134,6 +150,7 @@ async function browserLogin(o: LoginOptions, providerId: string): Promise<LoginR
     return await exchange(o, await codeP, verifier, host);
   } finally {
     clearTimeout(timer);
+    o.signal?.removeEventListener("abort", onAbort);
     server.close();
   }
 }
@@ -156,7 +173,11 @@ async function deviceLogin(o: LoginOptions, providerId: string): Promise<LoginRe
   o.onBrowserUrl?.(start.userCode);
   const deadline = Date.now() + start.expiresIn * 1000;
   while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, Math.max(1, start.interval) * 1000));
+    await new Promise<void>((r) => {
+      const t = setTimeout(r, Math.max(1, start.interval) * 1000);
+      o.signal?.addEventListener("abort", () => (clearTimeout(t), r()), { once: true });
+    });
+    if (o.signal?.aborted) throw new LoginCancelled();
     const r = await hubFetch<LoginResult | { pending: true }>(o.hub, "POST", `/auth/${encodeURIComponent(providerId)}/device/poll`, { body: { pollId: start.pollId, hostname: host, ...inst(o) } });
     if (r.status === 200) return r.json as LoginResult;
   }
@@ -168,6 +189,10 @@ export async function login(o: LoginOptions): Promise<LoginResult> {
   if (list.length === 0) throw new Error("the hub has no login providers configured");
   let p = o.provider ? list.find((x) => x.id === o.provider) : list.length === 1 ? list[0] : undefined;
   if (!p && o.token) p = list.find((x) => x.flows.includes("token"));
+  if (!p && o.choose) {
+    const id = (await o.choose(list)).trim();
+    p = list.find((x) => x.id === id);
+  }
   if (!p) {
     throw new Error(`pick a provider with --provider: ${list.map((x) => `${x.id} (${x.label})`).join(", ")}`);
   }
@@ -189,4 +214,88 @@ export async function login(o: LoginOptions): Promise<LoginResult> {
   if (p.flows.includes("redirect")) return browserLogin(o, p.id);
   if (p.flows.includes("device")) return deviceLogin(o, p.id);
   throw new Error(`provider ${p.id} offers no flow this CLI supports`);
+}
+
+/** What `mesh login` takes besides the hub; the terminal UI passes only `hub`, `cancel` and `choose`. */
+export interface LoginFlow {
+  hub: string;
+  provider?: string | undefined;
+  /** Else MESH_TOKEN, as `mesh login` does. */
+  token?: string | undefined;
+  device?: boolean | undefined;
+  noBrowser?: boolean | undefined;
+  local?: boolean | undefined;
+  /**
+   * The terminal UI's login: Ctrl+C (at a prompt, or the terminal's SIGINT while none is open) aborts
+   * it; the login then rejects with `LoginCancelled` and saves nothing. Absent for `mesh login`.
+   */
+  cancel?: AbortController | undefined;
+  /** Several providers and none named: ask which one instead of failing. */
+  choose?: boolean | undefined;
+}
+
+/**
+ * `mesh login`'s flow with a normal terminal: browser redirect, paste mode over SSH, token prompt or
+ * device flow, then credentials.json (the daemon re-reads it when it changes). Shared by `mesh login`
+ * and the terminal UI's `l`. Resolves the login and the hub as saved (no trailing slash).
+ */
+export async function loginAndSave(c: Pick<CliEnv, "paths" | "env" | "io" | "runner" | "readLine">, f: LoginFlow): Promise<LoginResult & { hub: string }> {
+  const cancel = f.cancel;
+  const question = async (q: string, signal: AbortSignal | undefined) => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    // With a prompt open the terminal is raw: Ctrl+C reaches readline, not the process.
+    if (cancel) rl.on("SIGINT", () => cancel.abort());
+    try {
+      return await (signal ? rl.question(q, { signal }) : rl.question(q));
+    } finally {
+      rl.close();
+    }
+  };
+  const ask = (q: string) => question(q, cancel?.signal);
+  // Over SSH the browser runs on another machine and can't reach this one's localhost: paste
+  // the one-time code instead. --no-browser asks for that anywhere; --local forces the redirect.
+  const paste = f.noBrowser === true || (f.local !== true && isRemoteShell(c.env));
+  const readLine = async (q: string, signal: AbortSignal) => {
+    try {
+      return await question(q, cancel ? AbortSignal.any([signal, cancel.signal]) : signal);
+    } catch {
+      return "";
+    }
+  };
+  const hub = f.hub.replace(/\/+$/, "");
+  const onSigint = () => cancel?.abort();
+  if (cancel) process.on("SIGINT", onSigint);
+  try {
+    const run = login({
+      hub: f.hub,
+      provider: f.provider,
+      token: f.token ?? c.env.MESH_TOKEN,
+      device: f.device === true,
+      paste,
+      install: installId(c.paths),
+      io: c.io,
+      ...(c.runner ? { runner: c.runner } : {}),
+      ...(c.readLine ? { readLine: c.readLine } : process.stdin.isTTY ? { readLine } : {}),
+      ask,
+      ...(cancel ? { signal: cancel.signal } : {}),
+      ...(f.choose ? { choose: (list: readonly ProviderInfo[]) => ask(`Log in with which provider? ${list.map((x) => `${x.id} (${x.label})`).join(", ")}: `) } : {}),
+    });
+    let r: LoginResult;
+    if (cancel) {
+      run.catch(() => undefined);
+      r = await Promise.race([run, aborted(cancel.signal)]);
+    } else r = await run;
+    saveCredentials(c.paths, { hub, token: r.token, user: r.user, ...(r.machine ? { machine: r.machine } : {}) });
+    return { ...r, hub };
+  } finally {
+    if (cancel) process.off("SIGINT", onSigint);
+  }
+}
+
+/** Rejects with `LoginCancelled` when `signal` aborts. */
+function aborted(signal: AbortSignal): Promise<never> {
+  return new Promise<never>((_, reject) => {
+    if (signal.aborted) reject(new LoginCancelled());
+    else signal.addEventListener("abort", () => reject(new LoginCancelled()), { once: true });
+  });
 }

@@ -168,6 +168,8 @@ export interface DaemonStatus {
   queued?: number;
   offlineSince?: number;
   hubUrl?: string;
+  /** The hub credentials.json names while it holds no usable login (missing from older daemons). */
+  loginHub?: string;
   error?: string;
   host: string;
   /** Open sessions whose hooks come from an older mesh (missing from older daemons). */

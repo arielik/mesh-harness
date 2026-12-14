@@ -6,6 +6,7 @@
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { DaemonHttpError, type DaemonClient } from "../client.ts";
+import { LoginCancelled } from "../login.ts";
 import { runTui, type TuiUpgradeResult } from "./tui.ts";
 
 const FP = "abcdefghijklmn27";
@@ -619,5 +620,200 @@ describe("RL-33 update notice and Ctrl+R", () => {
     expect(s.rec.install).not.toHaveBeenCalled();
     expect(s.rec.restartOnly).not.toHaveBeenCalled();
     expect(s.rec.reexec).not.toHaveBeenCalled();
+  });
+});
+
+describe("login notice and l", () => {
+  beforeEach(() => {
+    restore = [];
+  });
+  const HUB = "https://hub.example";
+  const REFUSED = "▲ not logged in to hub.example (the hub refused the login) · l logs in";
+  const PENDING = "▲ logging in to hub.example…";
+  type LoginFn = (hub: string, cancel: AbortController) => Promise<{ user: string }>;
+
+  async function startLogin(status: Record<string, unknown>, o: { login?: LoginFn; env?: Record<string, string | undefined> } = {}) {
+    const f = fakeClient();
+    const state = { status };
+    (f.client as unknown as Record<string, unknown>).status = async () => {
+      f.calls.push({ name: "status", args: [] });
+      return { outbox: 0, host: "h", ...state.status };
+    };
+    const t = fakeTerminal();
+    const seen: { hub: string; raw: boolean | undefined; dataListeners: number; paused: boolean; sigint: number; cancel: AbortController }[] = [];
+    const login = o.login
+      ? vi.fn(async (hub: string, cancel: AbortController) => {
+          seen.push({ hub, raw: t.input.isRaw, dataListeners: t.input.listenerCount("data"), paused: t.input.isPaused(), sigint: process.listenerCount("SIGINT"), cancel });
+          return (o.login as LoginFn)(hub, cancel);
+        })
+      : undefined;
+    const done = runTui(f.client, { header: "mesh test", env: o.env ?? {}, ...(login ? { login } : {}) });
+    let result: number | undefined;
+    done.then((r) => (result = r)).catch(() => undefined);
+    await sleep(150);
+    return {
+      f,
+      t,
+      state,
+      login,
+      seen,
+      result: () => result,
+      stop: async () => {
+        t.input.write("q");
+        await Promise.race([done.catch(() => 0), sleep(500)]);
+      },
+    };
+  }
+
+  it("logs in on the normal screen, comes back and refreshes until the daemon reports it", async () => {
+    const sigint = process.listenerCount("SIGINT");
+    const s = await startLogin({ hub: "auth-failed", mode: "team", hubUrl: HUB }, { login: async () => ({ user: "ann" }) });
+    const first = s.t.since();
+    expect(first).toContain(REFUSED);
+    expect(first).toContain("↑↓ move · l log in · q quit");
+    // The notice and its key work on the panels too.
+    await s.t.press("o");
+    await sleep(60);
+    s.t.mark();
+    await s.t.press("l");
+    await sleep(80);
+    expect(s.login).toHaveBeenCalledTimes(1);
+    const seen = s.seen[0];
+    expect(seen?.hub).toBe(HUB);
+    expect(seen?.raw).toBe(false);
+    expect(seen?.dataListeners).toBe(0);
+    expect(seen?.paused).toBe(true);
+    expect(seen?.sigint).toBe(sigint + 1);
+    expect(s.t.frames.join("")).toContain("\x1b[?25h\x1b[?1049l");
+    const away = s.t.since();
+    expect(away).toContain("Logging in to https://hub.example. Ctrl+C cancels.");
+    expect(away).toContain("Logged in to https://hub.example as ann");
+    expect(away).toContain("Press any key to return");
+    expect(process.listenerCount("SIGINT")).toBe(sigint);
+    // Keys wait for "any key": nothing else happens while away.
+    const statusCalls = count(s.f, "status");
+    const before = s.t.frames.length;
+    s.t.mark();
+    await s.t.press("x");
+    await sleep(120);
+    expect(s.t.frames.slice(before).join("")).toContain("\x1b[?1049h");
+    expect(count(s.f, "status")).toBeGreaterThan(statusCalls);
+    // The daemon has not caught up yet: "logging in…", not the stale refusal.
+    const back = s.t.since();
+    expect(back).toContain(PENDING);
+    expect(back).not.toContain(REFUSED);
+    expect(back).toContain("logged in to hub.example as ann");
+    expect(back).not.toContain("l log in");
+    // The daemon reports the login: the notice goes.
+    s.state.status = { hub: "ok", mode: "team", hubUrl: HUB, user: "ann" };
+    await sleep(1_150);
+    s.t.mark();
+    await sleep(1_050);
+    expect(s.t.since()).not.toContain("▲");
+    expect(s.result()).toBeUndefined();
+    await s.stop();
+    expect(s.result()).toBe(0);
+  });
+
+  it("shows a failed login and comes back with the notice", async () => {
+    const s = await startLogin({ hub: "auth-failed", mode: "team", hubUrl: HUB }, {
+      login: async () => {
+        throw new Error("the hub did not accept that token");
+      },
+    });
+    s.t.mark();
+    await s.t.press("l");
+    await sleep(80);
+    const away = s.t.since();
+    expect(away).toContain("the hub did not accept that token");
+    expect(away).toContain("Press any key to return");
+    s.t.mark();
+    await s.t.press("x");
+    await sleep(120);
+    const back = s.t.since();
+    expect(back).toContain("login failed: the hub did not accept that token");
+    expect(back).toContain(REFUSED);
+    expect(s.result()).toBeUndefined();
+    await s.stop();
+    expect(s.result()).toBe(0);
+  });
+
+  it("Ctrl+C cancels the login and returns to the TUI", async () => {
+    const sigint = process.listenerCount("SIGINT");
+    // A login that never ends: the terminal's SIGINT (Ctrl+C on the normal screen) cancels it.
+    const s = await startLogin({ hub: "not-logged-in", mode: "team", loginHub: HUB }, { login: () => new Promise(() => undefined) });
+    expect(s.t.since()).toContain("▲ not logged in to hub.example · l logs in");
+    s.t.mark();
+    await s.t.press("l");
+    await sleep(60);
+    expect(s.seen[0]?.cancel.signal.aborted).toBe(false);
+    (process as NodeJS.EventEmitter).emit("SIGINT");
+    await sleep(60);
+    expect(s.seen[0]?.cancel.signal.aborted).toBe(true);
+    expect(s.t.since()).toContain("Login cancelled.");
+    expect(process.listenerCount("SIGINT")).toBe(sigint);
+    s.t.mark();
+    await s.t.press("x");
+    await sleep(120);
+    const back = s.t.since();
+    expect(back).toContain("login cancelled");
+    expect(back).toContain("▲ not logged in to hub.example · l logs in");
+    expect(s.result()).toBeUndefined();
+    await s.stop();
+    expect(s.result()).toBe(0);
+
+    // A login that reports the cancel itself (Ctrl+C at one of its prompts).
+    const p = await startLogin({ hub: "auth-failed", mode: "team", hubUrl: HUB }, {
+      login: async () => {
+        throw new LoginCancelled();
+      },
+    });
+    p.t.mark();
+    await p.t.press("l");
+    await sleep(80);
+    expect(p.t.since()).toContain("Login cancelled.");
+    await p.t.press("x");
+    await sleep(120);
+    expect(p.result()).toBeUndefined();
+    await p.stop();
+    expect(p.result()).toBe(0);
+  });
+
+  it("no notice and no login in Solo, when logged in, or with no hub; MESH_HUB names one", async () => {
+    for (const st of [
+      { hub: "ok", mode: "solo", hubUrl: "http://127.0.0.1:9" },
+      { hub: "ok", mode: "team", hubUrl: HUB },
+      { hub: "not-logged-in", mode: "none" },
+    ]) {
+      const s = await startLogin(st, { login: async () => ({ user: "ann" }) });
+      await s.t.press("l");
+      await sleep(60);
+      const text = s.t.since();
+      await s.stop();
+      expect(text, st.mode).not.toContain("▲");
+      expect(text, st.mode).not.toContain("l log in");
+      expect(s.login).not.toHaveBeenCalled();
+      expect(s.result()).toBe(0);
+    }
+    const e = await startLogin({ hub: "not-logged-in", mode: "none" }, { login: async () => ({ user: "ann" }), env: { MESH_HUB: "https://env-hub.example/" } });
+    expect(e.t.since()).toContain("▲ not logged in to env-hub.example · l logs in");
+    await e.t.press("l");
+    await sleep(60);
+    expect(e.seen[0]?.hub).toBe("https://env-hub.example/");
+    await e.t.press("x");
+    await sleep(100);
+    await e.stop();
+  });
+
+  it("without a login function the notice and l name mesh login", async () => {
+    const s = await startLogin({ hub: "auth-failed", mode: "team", hubUrl: HUB });
+    expect(s.t.since()).toContain("▲ not logged in to hub.example (the hub refused the login) · run: mesh login");
+    s.t.mark();
+    await s.t.press("l");
+    await sleep(60);
+    const text = s.t.since();
+    await s.stop();
+    expect(text).toContain("run: mesh login --hub https://hub.example");
+    expect(s.t.frames.join("")).not.toContain("Press any key to return");
   });
 });

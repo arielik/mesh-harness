@@ -1,11 +1,11 @@
 // `mesh login` against a real hub: token, OIDC browser (hub-mediated, CLI PKCE) and device flows.
 
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sha256 } from "../src/auth/index.ts";
-import { isRemoteShell, login, pastedCode } from "../src/cli/login.ts";
+import { isRemoteShell, login, LoginCancelled, loginAndSave, pastedCode } from "../src/cli/login.ts";
 import { hubCommands } from "../src/cli/hub-commands.ts";
 import { autoNickname } from "../src/cli/machine-commands.ts";
 import type { CliEnv } from "../src/cli/context.ts";
@@ -367,5 +367,71 @@ describe("mesh login", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("loginAndSave, the terminal UI's login (l)", () => {
+  const withPaths = async (fn: (c: CliEnv) => Promise<void>) => {
+    const root = mkdtempSync(join(tmpdir(), "mesh-tui-login-"));
+    try {
+      const paths = resolvePaths({ MESH_CONFIG_DIR: join(root, "cfg"), MESH_STATE_DIR: join(root, "st"), CLAUDE_CONFIG_DIR: join(root, "cl") }, root);
+      await fn({ io, paths, env: { DISPLAY: ":0" }, cwd: root, self: ["mesh"], version: "0" });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  it("saves the credentials as mesh login does", async () => {
+    await withPaths(async (c) => {
+      const r = await loginAndSave(c, { hub: `${hub.url}/`, provider: "team", token: "alice-token", cancel: new AbortController() });
+      expect(r.user.id).toBe("alice");
+      expect(r.hub).toBe(hub.url);
+      expect(JSON.parse(readFileSync(c.paths.credentials, "utf8"))).toMatchObject({ hub: hub.url, token: r.token, user: { id: "alice" } });
+    });
+  });
+
+  it("a cancel (Ctrl+C) stops a waiting browser login and saves nothing", async () => {
+    await withPaths(async (c) => {
+      const sigint = process.listenerCount("SIGINT");
+      const cancel = new AbortController();
+      let readerStopped = false;
+      const env: CliEnv = {
+        ...c,
+        // The paste prompt: it waits until its signal aborts.
+        readLine: (_q, signal) =>
+          new Promise<string>((resolve) =>
+            signal.addEventListener("abort", () => {
+              readerStopped = true;
+              resolve("");
+            }),
+          ),
+      };
+      const p = loginAndSave(env, { hub: hub.url, provider: "kanidm", noBrowser: true, cancel });
+      await new Promise((r) => setTimeout(r, 150));
+      expect(process.listenerCount("SIGINT")).toBe(sigint + 1);
+      // The terminal's Ctrl+C while no prompt has it.
+      (process as NodeJS.EventEmitter).emit("SIGINT");
+      await expect(p).rejects.toBeInstanceOf(LoginCancelled);
+      expect(cancel.signal.aborted).toBe(true);
+      expect(readerStopped).toBe(true);
+      expect(process.listenerCount("SIGINT")).toBe(sigint);
+      expect(existsSync(c.paths.credentials)).toBe(false);
+    });
+  });
+
+  it("an aborted cancel saves nothing even when the hub would accept", async () => {
+    await withPaths(async (c) => {
+      const cancel = new AbortController();
+      cancel.abort();
+      await expect(loginAndSave(c, { hub: hub.url, provider: "team", token: "alice-token", cancel })).rejects.toBeInstanceOf(LoginCancelled);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(existsSync(c.paths.credentials)).toBe(false);
+    });
+  });
+
+  it("asks which provider when several and none named (choose), and still refuses an unknown one", async () => {
+    const r = await login({ hub: hub.url, io, choose: async () => "team", ask: async () => "alice-token" });
+    expect(r.user.id).toBe("alice");
+    await expect(login({ hub: hub.url, io, choose: async () => "nope" })).rejects.toThrow(/--provider: team \(Token\), kanidm \(Kanidm\)/);
   });
 });
