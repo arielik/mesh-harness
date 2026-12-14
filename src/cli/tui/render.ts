@@ -86,6 +86,10 @@ export interface View {
   offers?: number | undefined;
   /** RL-33: the update notice (from `updateNotice`), in place of the empty line above the hints. */
   notice?: string | undefined;
+  /** The login notice (from `loginNotice`), above the update notice. */
+  login?: string | undefined;
+  /** `l` logs in: the hints name it. */
+  loginKey?: boolean | undefined;
   /** RL-33: the Ctrl+R confirm line, in place of the hints. */
   confirm?: string | undefined;
 }
@@ -134,13 +138,14 @@ export function render(v: View): string[] {
   const footer: string[] = [];
   if (v.input) footer.push(paint(C.bold, `${v.input.label}${v.input.value}▌`));
   else if (v.confirm) footer.push(paint(C.bold, fit(v.confirm, v.width)));
-  else footer.push(paint(C.dim, "⏎ jump · s say · a autopilot · L labels · n next step · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · q quit"));
+  else footer.push(paint(C.dim, `⏎ jump · s say · a autopilot · L labels · n next step · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · ${v.loginKey ? `${LOGIN_KEY} log in · ` : ""}q quit`));
   if (failedDeliveries.length) footer.push(paint(C.red, fit(`${failedDeliveries.length} message(s) could not be delivered: ${failedDeliveries.map((m) => m.error ?? "?").slice(0, 2).join("; ")}`, v.width)));
   if (v.status) footer.push(fit(v.status, v.width));
-  const room = v.height - footer.length - 1;
+  const slot = noticeSlot(v);
+  const room = v.height - footer.length - slot.length;
   const body = lines.length > room ? [...lines.slice(0, Math.max(0, room - 1)), paint(C.dim, "  …")] : lines;
   while (body.length < room) body.push("");
-  return [...body, noticeLine(v) ?? "", ...footer];
+  return [...body, ...slot, ...footer];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -219,24 +224,116 @@ export function updateNotice(n: NoticeInput, width: number, color: boolean): str
   return `${code}${text}${C.reset}`;
 }
 
-/** The notice a view shows: none under NOTICE_MIN_HEIGHT rows. */
-function noticeLine(v: { height: number; notice?: string | undefined }): string | undefined {
-  return v.notice && v.height >= NOTICE_MIN_HEIGHT ? v.notice : undefined;
+/** The notices a view shows, login first, then update: none under NOTICE_MIN_HEIGHT rows. */
+function noticeLines(v: { height: number; notice?: string | undefined; login?: string | undefined }): string[] {
+  if (v.height < NOTICE_MIN_HEIGHT) return [];
+  return [v.login, v.notice].filter((l): l is string => !!l);
+}
+
+/** The lines between a list and its hints: the notices, or one empty line. */
+function noticeSlot(v: { height: number; notice?: string | undefined; login?: string | undefined }): string[] {
+  const n = noticeLines(v);
+  return n.length ? n : [""];
+}
+
+// ---------------------------------------------------------------------------------------------
+// The login notice: the daemon is not logged in to its hub
+
+/** The key that logs in again from the terminal UI (`L` is labels; Ctrl+L is a terminal's redraw). */
+export const LOGIN_KEY = "l";
+
+/** What the login notice is built from: `GET /local/status` and this terminal's MESH_HUB. */
+export interface LoginInput {
+  /** `status.hub`: ok, offline, auth-failed or not-logged-in. */
+  hub: string;
+  mode?: string | undefined;
+  hubUrl?: string | undefined;
+  loginHub?: string | undefined;
+  /** MESH_HUB, the hub `mesh login` uses when nothing else names one. */
+  envHub?: string | undefined;
+  /** A login just succeeded for this hub and the daemon has not reported it yet. */
+  pending?: string | undefined;
+}
+
+export type LoginCase = { kind: "refused"; hub: string } | { kind: "no-login"; hub: string } | { kind: "pending"; hub: string };
+
+/**
+ * Which login notice applies: the hub refused the daemon's login, or a hub is named (credentials.json
+ * or MESH_HUB) but there is no login. Solo, or no hub named anywhere: none.
+ */
+export function loginCase(n: LoginInput): LoginCase | undefined {
+  if (n.mode === "solo") return undefined;
+  let c: LoginCase | undefined;
+  if (n.hub === "auth-failed") {
+    const hub = httpUrl(n.hubUrl) ?? httpUrl(n.envHub);
+    if (hub) c = { kind: "refused", hub };
+  } else if (n.hub === "not-logged-in") {
+    const hub = (n.mode === "team" ? httpUrl(n.loginHub) : undefined) ?? httpUrl(n.envHub);
+    if (hub) c = { kind: "no-login", hub };
+  }
+  const pending = httpUrl(n.pending);
+  return c && pending ? { kind: "pending", hub: pending } : c;
+}
+
+/** `s` when it parses as an http(s) URL, normalised and without a trailing slash; else undefined. */
+export function httpUrl(s: string | undefined): string | undefined {
+  if (!s) return undefined;
+  try {
+    const u = new URL(s);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href.replace(/\/+$/, "") : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The host of a hub URL (from `httpUrl`). */
+export function hubHost(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "?";
+  }
+}
+
+/** The origin of a hub URL (from `httpUrl`), the form the terminal prints. */
+export function hubOrigin(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return "?";
+  }
+}
+
+/** The login notice's text at a width, without colour. `key`: `l` logs in (else: run mesh login). */
+export function loginText(c: LoginCase, width: number, key = true): string {
+  const full = width >= NOTICE_FULL_WIDTH;
+  const h = hubHost(c.hub);
+  if (c.kind === "pending") return clip(full ? `▲ logging in to ${h}…` : "▲ logging in…", width);
+  const act = key ? `${LOGIN_KEY} logs in` : "run: mesh login";
+  const why = c.kind === "refused" ? " (the hub refused the login)" : "";
+  return clip(full ? `▲ not logged in to ${h}${why} · ${act}` : `▲ not logged in · ${key ? `${LOGIN_KEY} log in` : "mesh login"}`, width);
+}
+
+/** The login notice line, or undefined: yellow and bold (only yellow while logging in); plain without colour. */
+export function loginNotice(n: LoginInput, width: number, color: boolean, key = true): string | undefined {
+  const c = loginCase(n);
+  if (!c) return undefined;
+  const text = loginText(c, width, key);
+  if (!text || !color) return text || undefined;
+  return `${c.kind === "pending" ? C.yellow : `${C.yellow}${C.bold}`}${text}${C.reset}`;
 }
 
 /**
  * The bottom lines of the offers, pulses and machines panels: notice, status, footer (or the confirm
  * line in its place). The notice comes painted and cut already, so it is not clipped again.
  */
-function panelFooter(v: { width: number; height: number; status?: string | undefined; notice?: string | undefined; confirm?: string | undefined }, footer: string): string[] {
-  const notice = noticeLine(v);
-  return [...(notice ? [notice] : []), ...[...(v.status ? [v.status] : []), v.confirm ?? footer].map((l) => clip(l, v.width))];
+function panelFooter(v: { width: number; height: number; status?: string | undefined; notice?: string | undefined; login?: string | undefined; confirm?: string | undefined }, footer: string): string[] {
+  return [...noticeLines(v), ...[...(v.status ? [v.status] : []), v.confirm ?? footer].map((l) => clip(l, v.width))];
 }
 
 /** The pulses and machines "loading…" frames: the same order as their panels, not padded. */
-export function renderLoading(title: string, footer: string, v: { width: number; height: number; header: string; status?: string | undefined; notice?: string | undefined; confirm?: string | undefined }): string[] {
-  const notice = noticeLine(v);
-  return [v.header, "", title, "  loading…", ...(notice ? [notice] : []), ...(v.status ? [v.status] : []), v.confirm ?? footer];
+export function renderLoading(title: string, footer: string, v: { width: number; height: number; header: string; status?: string | undefined; notice?: string | undefined; login?: string | undefined; confirm?: string | undefined }): string[] {
+  return [v.header, "", title, "  loading…", ...noticeLines(v), ...(v.status ? [v.status] : []), v.confirm ?? footer];
 }
 
 export interface GoalRow {
@@ -261,7 +358,7 @@ export const MACHINES_FOOTER = "m back to sessions · g goals · details: mesh m
  * The My machines panel of the TUI (`m`, MM-1): the person's other machines and their sessions.
  * Exactly `height` lines; the footer is the last line and a status, when given, the one above it.
  */
-export function renderMachines(fleet: FleetView, v: { width: number; height: number; header: string; status?: string | undefined; notice?: string | undefined; confirm?: string | undefined }): string[] {
+export function renderMachines(fleet: FleetView, v: { width: number; height: number; header: string; status?: string | undefined; notice?: string | undefined; login?: string | undefined; confirm?: string | undefined }): string[] {
   const lines = [v.header, "", "MY MACHINES"];
   if (fleet.machines.every((m) => m.current)) lines.push("  No other machines. Run mesh login on your other machines.");
   else for (const l of renderFleet(fleet, { skipCurrent: true }).split("\n")) lines.push(l === "" ? "" : `  ${l}`);
@@ -291,6 +388,7 @@ export function renderOffers(
     debriefs?: readonly DebriefSummary[] | undefined;
     decided?: readonly DecidedView[] | undefined;
     notice?: string | undefined;
+    login?: string | undefined;
     confirm?: string | undefined;
   },
 ): string[] {
@@ -314,7 +412,7 @@ export function renderOffers(
 }
 
 /** The goals view of the TUI (`g`). */
-export function renderGoals(goals: readonly GoalRow[], v: { width: number; height: number; header: string; status?: string | undefined; notice?: string | undefined; confirm?: string | undefined }): string[] {
+export function renderGoals(goals: readonly GoalRow[], v: { width: number; height: number; header: string; status?: string | undefined; notice?: string | undefined; login?: string | undefined; confirm?: string | undefined }): string[] {
   const lines = [v.header, "", "GOALS"];
   if (goals.length === 0) lines.push("  No goals. Create one: mesh goal new \"<title>\"");
   for (const g of goals) {
@@ -323,10 +421,11 @@ export function renderGoals(goals: readonly GoalRow[], v: { width: number; heigh
     lines.push(fit(row, v.width));
   }
   const footer = [v.confirm ? fit(v.confirm, v.width) : "g back to sessions · details: mesh show <goal>", ...(v.status ? [fit(v.status, v.width)] : [])];
-  const room = v.height - footer.length - 1;
+  const slot = noticeSlot(v);
+  const room = v.height - footer.length - slot.length;
   const body = lines.slice(0, room);
   while (body.length < room) body.push("");
-  return [...body, noticeLine(v) ?? "", ...footer];
+  return [...body, ...slot, ...footer];
 }
 
 export const PULSES_FOOTER = "p back to sessions · details: mesh pulse show <id> · fire now: mesh pulse fire <id>";
@@ -345,7 +444,7 @@ function when(at: number | undefined, now: number): string {
 export function renderPulses(
   pulses: readonly PulseView[],
   goals: Readonly<Record<string, string>>,
-  v: { width: number; height: number; header: string; now: number; me?: string | undefined; status?: string | undefined; notice?: string | undefined; confirm?: string | undefined },
+  v: { width: number; height: number; header: string; now: number; me?: string | undefined; status?: string | undefined; notice?: string | undefined; login?: string | undefined; confirm?: string | undefined },
 ): string[] {
   const lines = [v.header, "", "PULSES"];
   if (pulses.length === 0) lines.push("  No pulses. Create one: mesh pulse add --preset <name> --repo <repo> --every 7d");

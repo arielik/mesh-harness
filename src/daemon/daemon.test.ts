@@ -1,5 +1,5 @@
 import { request } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -622,5 +622,30 @@ describe("offers", () => {
     expect(Object.hasOwn(clear.json.session, "accept")).toBe(false);
     expect(Object.hasOwn((await sessions())[0], "accept")).toBe(false);
     expect(await http("POST", "/local/session-accept", { target: "nope", accept: ["self"] })).toEqual({ status: 404, json: { error: 'no live session matches "nope"' } });
+  });
+});
+
+describe("GET /local/status: loginHub", () => {
+  it("names the hub of a credentials file with no login, only then", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mesh-status-"));
+    const credentialsPath = join(dir, "credentials.json");
+    const s = await DaemonStore.open(":memory:");
+    const d = new Daemon({ config: CONFIG, store: s, deps: defaultDeps({ listAgents: async () => [], paste: async () => true, wakeBackground: async () => ({ ok: true }), notify: async () => undefined, log: () => undefined }), credentialsPath, intervals: { reconcileMs: 0, transcriptMs: 0, tickMs: 0, deliveryMs: 0 } });
+    try {
+      expect(d.status()).toMatchObject({ hub: "not-logged-in", mode: "none" });
+      expect(d.status().loginHub).toBeUndefined();
+      writeFileSync(credentialsPath, JSON.stringify({ hub: "https://hub.example/" }));
+      expect(d.status()).toMatchObject({ hub: "not-logged-in", mode: "team", loginHub: "https://hub.example" });
+      expect(d.status().hubUrl).toBeUndefined();
+      writeFileSync(credentialsPath, JSON.stringify({ hub: "https://hub.example", token: "t", user: { id: "ann", name: "Ann", roles: [] } }));
+      const later = Date.now() / 1000 + 5;
+      utimesSync(credentialsPath, later, later);
+      const st = d.status();
+      expect(st).toMatchObject({ hub: "ok", mode: "team", hubUrl: "https://hub.example", user: "ann" });
+      expect(st.loginHub).toBeUndefined();
+    } finally {
+      s.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

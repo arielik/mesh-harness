@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { renderFleet } from "../../core/index.ts";
 import type { FleetMachine, FleetSession, FleetView, Session } from "../../protocol/index.ts";
 import * as coreModule from "../../core/index.ts";
-import { age, groupOf, MACHINES_FOOTER, noticeCase, OFFERS_FOOTER, ordered, PULSES_FOOTER, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, updateNotice, useColor } from "./render.ts";
+import { age, groupOf, loginCase, loginNotice, MACHINES_FOOTER, noticeCase, OFFERS_FOOTER, ordered, PULSES_FOOTER, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, updateNotice, useColor } from "./render.ts";
 import * as renderModule from "./render.ts";
 
 const NOW = 10_000_000;
@@ -556,5 +556,88 @@ describe("RL-33 update notice", () => {
     expect(useColor({ NO_COLOR: "1" })).toBe(false);
     expect(useColor({ TERM: "dumb" })).toBe(false);
     expect(useColor({ TERM: "xterm-256color" })).toBe(true);
+  });
+});
+
+describe("login notice", () => {
+  const HUB = "https://mesh.example:8443";
+  const refused = { hub: "auth-failed", mode: "team", hubUrl: HUB };
+  const noLogin = { hub: "not-logged-in", mode: "team", loginHub: HUB };
+  // eslint-disable-next-line no-control-regex -- escape bytes
+  const ESC = /\x1b\[/;
+
+  it("shows when the hub refused the login or a named hub has no login", () => {
+    expect(loginNotice(refused, 100, false)).toBe("▲ not logged in to mesh.example:8443 (the hub refused the login) · l logs in");
+    expect(loginNotice(noLogin, 100, false)).toBe("▲ not logged in to mesh.example:8443 · l logs in");
+    // MESH_HUB names the hub when the daemon has none (no credentials file at all).
+    expect(loginNotice({ hub: "not-logged-in", mode: "none", envHub: HUB }, 100, false)).toBe("▲ not logged in to mesh.example:8443 · l logs in");
+    // Without the key (no login function): the command instead.
+    expect(loginNotice(refused, 100, false, false)).toBe("▲ not logged in to mesh.example:8443 (the hub refused the login) · run: mesh login");
+    // Just logged in, the daemon not caught up yet.
+    expect(loginNotice({ ...refused, pending: HUB }, 100, false)).toBe("▲ logging in to mesh.example:8443…");
+  });
+
+  it("shows nothing in Solo, when logged in, offline, or with no hub named", () => {
+    expect(loginCase({ hub: "ok", mode: "team", hubUrl: HUB })).toBeUndefined();
+    expect(loginCase({ hub: "offline", mode: "team", hubUrl: HUB })).toBeUndefined();
+    expect(loginCase({ hub: "ok", mode: "solo", hubUrl: "http://127.0.0.1:1" })).toBeUndefined();
+    expect(loginCase({ hub: "not-logged-in", mode: "solo", envHub: HUB })).toBeUndefined();
+    expect(loginCase({ hub: "not-logged-in", mode: "none" })).toBeUndefined();
+    expect(loginCase({ hub: "not-logged-in", mode: "team" })).toBeUndefined();
+    // loginHub counts only in team mode (a daemon without a link reports mode none).
+    expect(loginCase({ hub: "not-logged-in", mode: "none", loginHub: HUB })).toBeUndefined();
+    expect(loginCase({ ...noLogin, pending: HUB })?.kind).toBe("pending");
+    expect(loginCase({ hub: "ok", mode: "team", hubUrl: HUB, pending: HUB })).toBeUndefined();
+    // L5: only http(s) URLs name a hub; they come normalised (no trailing slash).
+    expect(loginCase({ hub: "not-logged-in", mode: "none", envHub: "ftp://hub.example" })).toBeUndefined();
+    expect(loginCase({ hub: "not-logged-in", mode: "none", envHub: "hub.example" })).toBeUndefined();
+    expect(loginCase({ hub: "not-logged-in", mode: "none", envHub: "https://hub.example\x1b[2J" })?.hub ?? "").not.toContain("\x1b");
+    expect(loginCase({ hub: "auth-failed", mode: "team", hubUrl: "https://hub.example/mesh/" })).toEqual({ kind: "refused", hub: "https://hub.example/mesh" });
+  });
+
+  it("is short on a narrow terminal and clipped below that", () => {
+    expect(loginNotice(refused, 60, false)).toBe("▲ not logged in · l log in");
+    expect(loginNotice(noLogin, 60, false)).toBe("▲ not logged in · l log in");
+    expect(loginNotice(refused, 60, false, false)).toBe("▲ not logged in · mesh login");
+    expect(loginNotice({ ...noLogin, pending: HUB }, 60, false)).toBe("▲ logging in…");
+    expect(loginNotice(refused, 12, false)).toBe("▲ not logge…");
+  });
+
+  it("is yellow and bold with colour, plain without", () => {
+    expect(loginNotice(refused, 100, true)).toBe("\x1b[33m\x1b[1m▲ not logged in to mesh.example:8443 (the hub refused the login) · l logs in\x1b[0m");
+    expect(loginNotice({ ...noLogin, pending: HUB }, 100, true)).toBe("\x1b[33m▲ logging in to mesh.example:8443…\x1b[0m");
+    for (const n of [refused, noLogin, { ...noLogin, pending: HUB }]) expect(loginNotice(n, 100, false)).not.toMatch(ESC);
+  });
+
+  it("sits above the update notice and the hints name its key", () => {
+    const login = loginNotice(refused, 100, false) as string;
+    const notice = "▲ mesh 0.1.52 is available (this is 0.1.50) · Ctrl+R upgrades and restarts mesh";
+    const base = { sessions, messages: [], now: NOW, width: 160, height: 24, header: "h", color: false, status: "st" };
+    const s0 = render(base);
+    const one = render({ ...base, login, loginKey: true });
+    const both = render({ ...base, login, notice, loginKey: true });
+    expect(one).toHaveLength(s0.length);
+    expect(both).toHaveLength(s0.length);
+    const hints = both.findIndex((l) => l.startsWith("⏎ jump"));
+    expect(both[hints - 2]).toBe(login);
+    expect(both[hints - 1]).toBe(notice);
+    expect(one[one.findIndex((l) => l.startsWith("⏎ jump")) - 1]).toBe(login);
+    expect(both[hints]).toContain("↑↓ move · l log in · q quit");
+    expect(s0.find((l) => l.startsWith("⏎ jump"))).toContain("↑↓ move · q quit");
+    // The list gives up a row for the second notice; the status stays last.
+    expect(both.at(-1)?.trimEnd()).toBe("st");
+
+    const g = { width: 100, height: 20, header: "h", status: "st" };
+    const goals = renderGoals([], { ...g, login, notice });
+    expect(goals).toHaveLength(renderGoals([], g).length);
+    expect(goals.slice(-4, -2)).toEqual([login, notice]);
+    const offers = renderOffers([], { ...g, now: NOW, login, notice });
+    expect(offers).toHaveLength(20);
+    expect(offers.slice(-4)).toEqual([login, notice, "st", OFFERS_FOOTER]);
+    expect(renderPulses([], {}, { ...g, now: NOW, login }).slice(-3)).toEqual([login, "st", PULSES_FOOTER]);
+    expect(renderMachines({ machines: [] } as unknown as FleetView, { ...g, login }).slice(-3)).toEqual([login, "st", MACHINES_FOOTER]);
+    expect(renderLoading("PULSES", PULSES_FOOTER, { ...g, login, notice })).toEqual(["h", "", "PULSES", "  loading…", login, notice, "st", PULSES_FOOTER]);
+    // Under 8 rows: none.
+    expect(render({ ...base, height: 7, login })).toEqual(render({ ...base, height: 7 }));
   });
 });

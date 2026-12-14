@@ -1653,6 +1653,8 @@ export class Daemon {
     queued: number;
     offlineSince?: number | undefined;
     hubUrl?: string | undefined;
+    /** The hub credentials.json names while it holds no usable login (team mode, not logged in): the terminal UI offers to log in to it. */
+    loginHub?: string | undefined;
     error?: string | undefined;
     /** Live sessions whose hooks come from an older mesh (they started before `mesh setup` updated them). */
     oldHooks: number;
@@ -1677,6 +1679,7 @@ export class Daemon {
       queued: this.store.pendingCallCount(),
       ...(this.link.offlineSince ? { offlineSince: this.link.offlineSince } : {}),
       ...(c ? { hubUrl: c.hub } : {}),
+      ...(!c && this.link.mode === "team" && this.link.namedHub ? { loginHub: this.link.namedHub } : {}),
       error: this.link.lastError,
       oldHooks,
       oldPlugin,
