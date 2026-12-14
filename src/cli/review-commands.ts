@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { skillStatus } from "../claude/index.ts";
 import { lineageRepo, repoName, runOf } from "../core/index.ts";
-import { MESH_DEBRIEF_SKILL, RunFile, Severity, type DebriefView, type StageDecideResult, type ItemView, type RetargetResult, type SinkResult, type Step, type StepView, type StoredReview } from "../protocol/index.ts";
+import { MESH_DEBRIEF_SKILL, RunFile, Severity, type ConsumedItem, type DebriefView, type StageDecideResult, type ItemView, type RetargetResult, type SinkResult, type Step, type StepView, type StoredReview } from "../protocol/index.ts";
 import type { Command } from "./commands.ts";
 import { parseArgs, type CliEnv } from "./context.ts";
 import { HubCallError, HubClient } from "./hub-client.ts";
@@ -195,7 +195,7 @@ export function itemsCommand(c: CliEnv): Command {
           c.io.err(`${target} has no review record`);
           return 1;
         }
-        const r = await hub.get<{ lineage: string; items: ItemView[] }>(`/v1/items?lineage=${encodeURIComponent(lineage)}`);
+        const r = await hub.get<{ lineage: string; items: ConsumedItem[] }>(`/v1/items?lineage=${encodeURIComponent(lineage)}`);
         if (a.has("json")) {
           c.io.out(JSON.stringify(r, null, 2));
           return 0;

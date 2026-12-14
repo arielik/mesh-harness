@@ -12280,7 +12280,7 @@
     "/v1/items": {
       "get": {
         "operationId": "getVItems",
-        "summary": "The items of a lineage with their history, most severe first.",
+        "summary": "The items of a lineage with their history, most severe first, each with the evidence and proposal of the record that raised it last.",
         "description": "Any logged-in user (bearer token or web session). Also service tokens with the scope `goals:read`.",
         "tags": [
           "goals"

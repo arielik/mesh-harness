@@ -370,7 +370,7 @@ Read the items of the lineage:
 mesh items G10.audit                 # or the lineage key: mesh items '-|alpha|auditor'
 #   q3k7d2m5x4c6v8b2  confirmed  S2  E-01  src/handler.ts  error swallowed in retry loop
 mesh items G10.audit --all           # resolved items too
-mesh items G10.audit --json          # with each item's history
+mesh items G10.audit --json          # with each item's history, evidence and proposal
 ```
 
 In the next goal of the same lineage, findings that come back are `repeat` (dismissed ones stay
