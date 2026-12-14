@@ -1989,11 +1989,23 @@ export class HubService {
     });
   }
 
-  /** `GET /v1/items?lineage=`: the items of a lineage, most severe first, then first seen, then fp. */
-  async lineageItems(lineage: string): Promise<{ lineage: string; items: ItemView[] }> {
+  /**
+   * `GET /v1/items?lineage=`: the items of a lineage, most severe first, then first seen, then fp.
+   * RL-35: each item carries the evidence and proposal of the record its `last` names (the record that
+   * raised it last), as `ReviewItem` has them. The text is untrusted data: the hub passes it through.
+   */
+  async lineageItems(lineage: string): Promise<{ lineage: string; items: ConsumedItem[] }> {
     return this.store.tx(async () => {
       const rows = await this.store.listItems(lineage);
-      const items = (await this.withHistory(lineage, rows)).sort(byItemOrder);
+      const recs = new Map<string, StoredReview | undefined>();
+      const items: ConsumedItem[] = [];
+      for (const v of (await this.withHistory(lineage, rows)).sort(byItemOrder)) {
+        const key = `${v.last.step}#${v.last.round}`;
+        if (!recs.has(key)) recs.set(key, await this.store.getReview(v.last.step, v.last.round));
+        const rec = recs.get(key);
+        const it = rec?.lineage === lineage ? rec.record.items.find((i) => i.fp === v.fp) : undefined;
+        items.push({ ...v, evidence: it?.evidence ?? [], ...(it?.proposal !== undefined ? { proposal: it.proposal } : {}) });
+      }
       return { lineage, items };
     });
   }

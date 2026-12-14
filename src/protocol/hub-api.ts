@@ -534,7 +534,7 @@ export const HUB_API: readonly HubApiRoute[] = [
     scope: "goals:read",
     tag: "goals",
     query: { lineage: "the lineage key <preset>|<repo>|<agent> (required)" },
-    summary: "The items of a lineage with their history, most severe first.",
+    summary: "The items of a lineage with their history, most severe first, each with the evidence and proposal of the record that raised it last.",
   },
   {
     method: "POST",

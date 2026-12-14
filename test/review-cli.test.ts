@@ -61,6 +61,29 @@ describe("AC-23 mesh items", { timeout: 30_000 }, () => {
     expect(JSON.parse(res.out)).toStrictEqual(route.json);
   });
 
+  // RL-35: each item carries the evidence and proposal of the record its `last` names.
+  it("test_RL35_json_evidence_proposal", async () => {
+    ({ k, c } = await Rk.start());
+    const plan = [S.audit(), S.validate()];
+    const pipe = "https://ci.example/p/1 job 42 <b>x</b>";
+    const G1 = await k.goal(c.ann, plan);
+    await k.submit(c.ann, `${G1}.audit`, rec({ items: [item("A", { evidence: [{ path: "src/a.ts", lines: [3, 4], note: "old" }], proposal: "fix old" }), item("B", { evidence: [{ path: ".gitlab-ci.yml", note: pipe }], proposal: "retry" })] }));
+    const G2 = await k.goal(c.ann, plan);
+    await k.submit(c.ann, `${G2}.audit`, rec({ items: [item("A", { evidence: [{ path: "src/a.ts", lines: [7, 9], note: "new" }] })] }));
+    const res = await k.r.cli(c.ann, ["items", `${G2}.audit`, "--json"]);
+    expect(res.code, res.err).toBe(0);
+    const byFp = new Map((JSON.parse(res.out) as { items: { fp: string; evidence: unknown; proposal?: string; last: { step: string } }[] }).items.map((i) => [i.fp, i]));
+    const a = byFp.get(A);
+    expect(a?.last.step).toBe(`${G2}.audit`);
+    expect(a?.evidence).toStrictEqual([{ path: "src/a.ts", lines: [7, 9], note: "new" }]);
+    expect(a && "proposal" in a).toBe(false);
+    // Resolved B keeps the evidence of G1's record, the one that raised it last; the text is passed as is.
+    const b = byFp.get(B);
+    expect(b?.last.step).toBe(`${G1}.audit`);
+    expect(b?.evidence).toStrictEqual([{ path: ".gitlab-ci.yml", note: pipe }]);
+    expect(b?.proposal).toBe("retry");
+  });
+
   it("test_AC23_step_id", async () => {
     const { G1 } = await seeded();
     const byLineage = await k.r.cli(c.ann, ["items", L]);
