@@ -89,6 +89,8 @@ Sessions you start yourself with `claude` show up too. With the hooks installed,
 - `mesh 0.1.53 is available · it waits for your hub (0.1.52) to be upgraded` (dim): on a team hub, upgrade the hub first; a daemon is offered only releases its hub already runs.
 - Ctrl+R with no line checks now. The daemon checks every 6 hours; turn it off with `mesh setup --update-check off` or `MESH_UPDATE_CHECK=off` ([install](install.md#install)).
 
+**When the daemon is not logged in** to its team hub, a yellow line appears in the same place (above the update line when both apply), on every panel: `▲ not logged in to mesh.example (the hub refused the login) · l logs in`, or `▲ not logged in to mesh.example · l logs in` when credentials.json (or `MESH_HUB`) names a hub but holds no login. Press **`l`** (lower case; `L` edits labels): the list steps aside and `mesh login` runs for that hub in the normal terminal, the same way as from a shell (browser, pasted code over SSH, token prompt or device code). Ctrl+C cancels. After `Logged in to <hub> as <user>` (or the error) and `Press any key to return`, the list comes back and shows `▲ logging in to mesh.example…` until the daemon reports the new login, usually within a second. Solo shows no such line.
+
 The same from the shell:
 
 ```bash
@@ -851,6 +853,6 @@ For OIDC (Kanidm, Keycloak, GitLab, Google…), the roles (approver, admin), ret
 | A message never arrives | The session shows a dialog, or isn't in tmux. The TUI footer lists failed deliveries. |
 | `mesh_claim` says "is blind to …" | That's the separation rule: someone who didn't work on the other side must take it. In Solo, use another session. |
 | A step shows "parked" | Read the reason (`mesh show`, or the step in the web), fix the cause, then `mesh step resume`. |
-| "hub login expired" | `mesh login` again. Nothing was lost; work was kept locally. |
+| "hub login expired" | `mesh login` again, or `l` in the terminal UI. Nothing was lost; work was kept locally. |
 | After upgrading Claude Code | `pnpm test:claude` checks everything mesh relies on. |
 | A headless run, pulse or debrief does not do what you expect | See [scheduled reviews: troubleshooting](scheduled-reviews.md#troubleshooting). |

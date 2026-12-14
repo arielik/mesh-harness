@@ -27,6 +27,8 @@ Press **Ctrl+R**, then Enter on the confirm line (Esc or any other key cancels).
 
 The other notices: `this window runs 0.1.51, mesh is 0.1.52 · Ctrl+R reloads it` (a window left open while mesh was upgraded elsewhere; Ctrl+R reloads it at once), `the daemon runs 0.1.51, this mesh is 0.1.52 · Ctrl+R restarts it` (a daemon never restarted after an update), and, dim, `mesh 0.1.53 is available · it waits for your hub (0.1.52) to be upgraded` (the hub-first rule below). A terminal under 70 columns gets a short form. Colour is off when `NO_COLOR` is set or `TERM` is `dumb`.
 
+A yellow `▲ not logged in to <hub> … · l logs in` line (above the update line when both show) means the daemon has no working login to its team hub; `l` runs `mesh login` for that hub without leaving mesh (Ctrl+C cancels).
+
 Only an install made by the installer or `npm install -g` into a prefix you own, as a user other than root, upgrades itself. A source checkout, a system prefix you cannot write, mesh run as root and an install by another tool (Homebrew, Nix, pnpm, a container image) still get the notice, ending in `this install does not upgrade itself (<kind>)`; update those the way they were installed. mesh never downgrades.
 
 **Upgrade the hub first.** On a team hub, a daemon is offered a release only when the hub already runs that version or a newer one; until then the notice is the dim "waits for your hub" line, and Ctrl+R says so. `mesh upgrade --force` skips the wait. In Solo there is no wait.
