@@ -1,5 +1,5 @@
-// RL-33: the daemon's release check. One request every 6 hours (first 60 s after start), cached in
-// <stateDir>/update.json so a restart within 6 hours makes no request; failures are logged once per
+// RL-33: the daemon's release check. One request every hour (RL-38; first 60 s after start), cached in
+// <stateDir>/update.json so a restart within the hour makes no request; failures are logged once per
 // run of failures and retried after 10 minutes, then 1 hour, then the normal interval.
 
 import { readFileSync } from "node:fs";
@@ -82,7 +82,7 @@ export class UpdateChecker {
     return { reason, error: OFF_TEXT[reason] };
   }
 
-  /** Read the cache and schedule the first check: 60 s from now, or when a fresh cache turns 6 hours old. */
+  /** Read the cache and schedule the first check: 60 s from now, or when a fresh cache turns an hour old. */
   start(): void {
     if (!this.opts.enabled) return;
     this.cache = readCache(this.opts.cacheFile, this.opts.base);

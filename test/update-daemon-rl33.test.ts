@@ -155,7 +155,7 @@ describe("AC-03 schedule and cache", () => {
     const cache = JSON.parse(readFileSync(k.cacheFile, "utf8"));
     expect(cache).toMatchObject({ checkedAt: T0 + 60_000, base: BASE, manifest: { version: "0.1.52" } });
     expect(cache.error).toBeUndefined();
-    // The next check: 6 hours plus up to 10 minutes.
+    // The next check: an hour (RL-38) plus up to 10 minutes.
     expect(k.timers).toHaveLength(1);
     const next = k.timers[0]?.ms ?? 0;
     expect(next).toBeGreaterThanOrEqual(UPDATE_CHECK_INTERVAL_MS);
@@ -165,15 +165,16 @@ describe("AC-03 schedule and cache", () => {
     await advance(k, UPDATE_CHECK_JITTER_MS + 1);
     expect(releaseRequests(k)).toHaveLength(2);
 
-    // A daemon started again with a fresh cache makes no request until the cache turns 6 hours old.
+    // A daemon started again with a fresh cache makes no request until the cache turns an hour old.
     await k.daemon.stop();
     k.store.close();
     kits.splice(kits.indexOf(k), 1);
     const checkedAt = JSON.parse(readFileSync(k.cacheFile, "utf8")).checkedAt as number;
-    const k2 = await kit({ dir: k.dir, now: checkedAt + 2 * H });
+    const restartAfter = UPDATE_CHECK_INTERVAL_MS / 3;
+    const k2 = await kit({ dir: k.dir, now: checkedAt + restartAfter });
     expect((await status(k2)).update).toMatchObject({ latest: "0.1.52", target: "0.1.52" });
     expect(k2.timers.map((t) => t.at)).toStrictEqual([checkedAt + UPDATE_CHECK_INTERVAL_MS]);
-    await advance(k2, 4 * H - 1);
+    await advance(k2, UPDATE_CHECK_INTERVAL_MS - restartAfter - 1);
     expect(k2.requests).toStrictEqual([]);
     await advance(k2, 1);
     expect(releaseRequests(k2)).toHaveLength(1);

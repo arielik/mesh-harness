@@ -358,7 +358,7 @@ export const UpdateInfo = z.object({
 
 ## Requirements
 
-- **REQ-UPD-1** The daemon MUST look for a newer release by fetching `mesh-harness.json` from `<base>/latest/download/`, 60 s after start and then every 6 hours, with a 10 s timeout, and MUST cache the answer in `<stateDir>/update.json` so a restart within 6 hours makes no request.
+- **REQ-UPD-1** (RL-38, 0.1.59: every hour instead of every 6 hours) The daemon MUST look for a newer release by fetching `mesh-harness.json` from `<base>/latest/download/`, 60 s after start and then every 6 hours, with a 10 s timeout, and MUST cache the answer in `<stateDir>/update.json` so a restart within 6 hours makes no request.
 - **REQ-UPD-2** The request MUST carry no identifier of the person, machine or hub. A failed check MUST NOT show in the TUI, block anything, or be retried sooner than 10 minutes.
 - **REQ-UPD-3** With `updateCheck: false`, `MESH_UPDATE_CHECK=off`, a source checkout, or an unparsable version, the daemon MUST make no release request and `status.update` MUST be absent.
 - **REQ-UPD-4** Versions MUST be compared by semver precedence. A notice MUST need a target strictly newer than the running version; a pre-release MUST never be a target; a downgrade MUST never be offered.

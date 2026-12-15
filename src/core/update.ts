@@ -5,7 +5,7 @@
 import { compareSemver, DEFAULT_RELEASE_REPO, isPrerelease, parseSemver, RELEASE_MANIFEST_FILE, ReleaseManifest } from "../protocol/index.ts";
 
 /** How often the daemon looks for a release, and how long a cached answer counts as fresh. */
-export const UPDATE_CHECK_INTERVAL_MS = 6 * 3_600_000;
+export const UPDATE_CHECK_INTERVAL_MS = 3_600_000;
 /** Up to this much random delay is added to each periodic check. */
 export const UPDATE_CHECK_JITTER_MS = 10 * 60_000;
 /** The first check after the daemon starts (when its cache is not fresh). */

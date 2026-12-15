@@ -33,7 +33,7 @@ describe("RL-33 AC-17 docs", () => {
       "`mesh upgrade --force`",
       "`NO_COLOR`",
       "**Update checks.**",
-      "every 6 hours",
+      "every hour",
       "`User-Agent: mesh-harness/<version>`",
       "no machine id, no user, no hub address",
       "`mesh setup --update-check off`",
