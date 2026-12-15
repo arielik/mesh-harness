@@ -35,6 +35,9 @@ interface Fakes {
   logs: string[];
   /** RL-37: pids stopped by job control (true) or running (false); absent: unknown. */
   stopped?: Record<number, boolean>;
+  /** RL-39: signals sent, and which pids are alive (absent: alive). */
+  signals?: [number, string][];
+  alive?: Record<number, boolean>;
 }
 
 let daemon: Daemon;
@@ -67,6 +70,13 @@ async function boot(existing?: DaemonStore) {
       return f.tails?.[p];
     },
     paneText: async (pane) => f.screens[pane],
+    signal: (pid, sig) => {
+      (f.signals ??= []).push([pid, sig]);
+      if (sig === "SIGKILL") (f.alive ??= {})[pid] = false;
+      return true;
+    },
+    alive: (pid) => f.alive?.[pid] ?? true,
+    killGraceMs: 50,
     stopped: (pids) => new Map(pids.flatMap((p) => (f.stopped?.[p] !== undefined ? [[p, f.stopped[p] as boolean] as const] : []))),
     log: (l) => void f.logs.push(l),
   });
@@ -215,6 +225,59 @@ describe("message delivery (plan §6.4)", () => {
     await observe([live("idle")]);
     expect((await sessions())[0]?.suspended).toBeUndefined();
     expect(f.pastes).toEqual([{ pane: "%7", text: "hello" }]);
+  });
+
+  it("RL-39: kills a suspended session: SIGTERM and SIGCONT, ended as killed by you", async () => {
+    await post("session-start", fixture("interactive.SessionStart.startup"));
+    f.stopped = { 4242: true };
+    await observe([live("idle")]);
+    const [s] = await sessions();
+    f.alive = { 4242: false };
+    const r = await http("POST", "/local/kill", { sid: s?.sid });
+    expect(r.status).toBe(200);
+    expect(r.json).toMatchObject({ signal: "SIGTERM", session: { state: "ended", endedReason: "killed by you" } });
+    expect(f.signals).toEqual([[4242, "SIGTERM"], [4242, "SIGCONT"]]);
+  });
+
+  it("RL-39: SIGKILL when the process outlives the grace", async () => {
+    await post("session-start", fixture("interactive.SessionStart.startup"));
+    f.stopped = { 4242: true };
+    await observe([live("idle")]);
+    const [s] = await sessions();
+    const r = await http("POST", "/local/kill", { sid: s?.sid });
+    expect(r.json).toMatchObject({ signal: "SIGKILL" });
+    expect(f.signals?.map((x) => x[1])).toEqual(["SIGTERM", "SIGCONT", "SIGKILL"]);
+  });
+
+  it("RL-39: refuses a session that is not suspended, or that runs again since the last reconcile", async () => {
+    await post("session-start", fixture("interactive.SessionStart.startup"));
+    await observe([live("idle")]);
+    const [s] = await sessions();
+    let r = await http("POST", "/local/kill", { sid: s?.sid });
+    expect(r.status).toBe(409);
+    expect(r.json.error).toContain("is not suspended");
+    f.stopped = { 4242: true };
+    await observe([live("idle")]);
+    f.stopped = { 4242: false };
+    r = await http("POST", "/local/kill", { sid: s?.sid });
+    expect(r.status).toBe(409);
+    expect(r.json.error).toContain("runs again");
+    expect(f.signals ?? []).toEqual([]);
+    expect((await http("POST", "/local/kill", { sid: "nope" })).status).toBe(404);
+    expect((await http("POST", "/local/kill", null)).status).toBe(400);
+  });
+
+  it("RL-39 r1 M1: refuses when the pid is no longer this session's Claude (a reused pid)", async () => {
+    await post("session-start", fixture("interactive.SessionStart.startup"));
+    f.stopped = { 4242: true };
+    await observe([live("idle")]);
+    const [s] = await sessions();
+    // The Claude is gone; another stopped process got pid 4242 before the next reconcile.
+    f.agents = [];
+    const r = await http("POST", "/local/kill", { sid: s?.sid });
+    expect(r.status).toBe(409);
+    expect(r.json.error).toContain("is no longer");
+    expect(f.signals ?? []).toEqual([]);
   });
 
   it("never types while a permission dialog is open", async () => {

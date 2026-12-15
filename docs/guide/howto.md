@@ -67,6 +67,10 @@ its last call (input and cache tokens, read from the end of its transcript; `—
 one). When the terminal is narrow, columns drop from the right; NAME, STATUS and AGE stay.
 
 - **⏎** jumps to the session's tmux pane. Inside tmux, `prefix + m` brings you back to the list.
+  A Claude stopped with Ctrl+Z shows as `suspended (Ctrl+Z) in %N`: its pane shows whatever runs in
+  that shell now, so ⏎ tells you to run `fg` there instead of jumping, and mesh types nothing into it.
+- **x** kills a suspended session's Claude after you press `y` (any other key cancels). Its
+  conversation stays: `claude --resume <id>` brings it back.
 - **s** sends a message. It is typed into an idle session, or handed over when the session's turn ends.
 - **c** chooses the columns: ↑↓ move, space shows or hides a column, `K`/`J` move it up or down,
   `d` restores the defaults, ⏎ saves the choice in `~/.config/mesh/tui.json`, Esc cancels.
@@ -83,6 +87,8 @@ mesh ls -o name,repo,model,ctx,status          # the list with these columns, li
 mesh -o name,repo,dir,status,ctx,age           # the live list with these columns, for this run
 mesh say payments-web "yes, keep v1 until March"
 mesh jump payments-api
+mesh kill                                      # the suspended (Ctrl+Z) sessions
+mesh kill twin-9b                              # kill one, after a y (--yes: no question)
 mesh autopilot payments-api chain
 ```
 

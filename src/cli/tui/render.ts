@@ -93,7 +93,9 @@ export interface View {
   login?: string | undefined;
   /** `l` logs in: the hints name it. */
   loginKey?: boolean | undefined;
-  /** RL-33: the Ctrl+R confirm line, in place of the hints. */
+  /** RL-39: the selected session is suspended: the hints name `x kill`. */
+  killKey?: boolean | undefined;
+  /** RL-33: the Ctrl+R confirm line (RL-39: and the kill confirm), in place of the hints. */
   confirm?: string | undefined;
   /** The columns of the list, in order (default `DEFAULT_COLUMNS`). */
   columns?: readonly ColumnKey[] | undefined;
@@ -177,7 +179,7 @@ export function render(v: View): string[] {
   if (v.input) footer.push(paint(C.bold, `${v.input.label}${v.input.value}▌`));
   else if (v.confirm) footer.push(paint(C.bold, fit(v.confirm, v.width)));
   // Cut to the width: a wrapped hint line scrolls the title off the screen.
-  else footer.push(paint(C.dim, fit(`⏎ jump · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · ${v.loginKey ? `${LOGIN_KEY} log in · ` : ""}q quit`, v.width).trimEnd()));
+  else footer.push(paint(C.dim, fit(`${v.killKey ? "x kill · " : ""}⏎ jump · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · ${v.loginKey ? `${LOGIN_KEY} log in · ` : ""}q quit`, v.width).trimEnd()));
   if (failedDeliveries.length) footer.push(paint(C.red, fit(`${failedDeliveries.length} message(s) could not be delivered: ${failedDeliveries.map((m) => m.error ?? "?").slice(0, 2).join("; ")}`, v.width)));
   if (v.status) footer.push(fit(v.status, v.width));
   const slot = noticeSlot(v);

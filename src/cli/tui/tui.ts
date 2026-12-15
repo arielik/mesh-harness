@@ -9,7 +9,7 @@ import { DaemonHttpError, updateCheckOffReason, type DaemonClient, type DaemonSt
 import { LoginCancelled } from "../login.ts";
 import { selfArgv } from "../reexec.ts";
 import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type Picker } from "./columns.ts";
-import { hubHost, hubOrigin, labelsLine, loginCase, loginNotice, MACHINES_FOOTER, noticeCase, ordered, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPicker, renderPulses, PULSES_FOOTER, updateNotice, useColor, whoOf, type GoalRow, type LoginCase, type LoginInput, type NoticeCase, type NoticeInput } from "./render.ts";
+import { age, hubHost, hubOrigin, labelsLine, loginCase, loginNotice, MACHINES_FOOTER, noticeCase, ordered, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPicker, renderPulses, PULSES_FOOTER, updateNotice, useColor, whoOf, type GoalRow, type LoginCase, type LoginInput, type NoticeCase, type NoticeInput } from "./render.ts";
 
 const ALT_ON = "\x1b[?1049h\x1b[?25l";
 const ALT_OFF = "\x1b[?25h\x1b[?1049l";
@@ -17,6 +17,15 @@ const ALT_OFF = "\x1b[?25h\x1b[?1049l";
 export interface JumpResult {
   ok: boolean;
   message: string;
+}
+
+/** RL-39: the confirm line of `x` and the question of `mesh kill`. */
+export function killConfirmText(s: Session, now: number): string {
+  const id = s.claudeSessionIds.at(-1);
+  const resume = id ? ` Its conversation stays: claude --resume ${id}.` : "";
+  // RL-39 r1 M4: a step it holds pauses on the hub once it ends.
+  const step = s.step ? ` It holds step ${s.step}, which pauses.` : "";
+  return `Kill ${whoOf(s)} (pid ${s.pid ?? "?"}, suspended, last active ${age(now - s.lastEventAt)} ago)?${step}${resume} y kill · any other key cancels`;
 }
 
 /** RL-37: why a suspended session can't be jumped to. */
@@ -147,7 +156,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   let status: string | undefined = upgradedPending ? upgradedLine(opts.version as string, undefined) : undefined;
   /** RL-33: the daemon's last status (version, update) and the open Ctrl+R confirm line. */
   let daemonStatus: DaemonStatus | undefined;
-  let confirm: { kind: "install" | "restart"; text: string } | undefined;
+  let confirm: { kind: "install" | "restart"; text: string } | { kind: "kill"; text: string; sid: string; who: string } | undefined;
   let upgrading = false;
   /** The `l` login runs on the normal screen; `loginPending`: it succeeded, the daemon has not said so yet. */
   let loggingIn = false;
@@ -250,6 +259,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       color,
       offers: offers.length + debriefs.length,
       loginKey: opts.login !== undefined && currentLogin() !== undefined,
+      killKey: list.find((s) => s.sid === selected)?.suspended === true,
       columns,
       home: opts.home,
       ...extra,
@@ -627,9 +637,24 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       const key = buf.toString("utf8");
       if (upgrading || loggingIn) return;
       if (confirm) {
-        // Enter starts; any other key (Esc and Ctrl+C included) cancels.
+        // Enter starts; any other key (Esc and Ctrl+C included) cancels. RL-39: a kill needs `y`.
         const c = confirm;
         confirm = undefined;
+        if (c.kind === "kill") {
+          if (key !== "y" && key !== "Y") {
+            status = `not killed: ${c.who}`;
+            return draw();
+          }
+          status = `killing ${c.who}…`;
+          draw();
+          try {
+            const r = await client.kill(c.sid);
+            status = `killed ${c.who}${r.signal === "SIGKILL" ? " (SIGKILL: it did not exit on SIGTERM)" : ""}`;
+          } catch (e) {
+            status = e instanceof Error ? e.message : String(e);
+          }
+          return await refresh();
+        }
         if (key === "\r") return await runUpgrade(c.kind);
         return draw();
       }
@@ -842,6 +867,14 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         await refresh();
       } else if (key === "s") {
         prompt = { kind: "say", label: `say to ${s.name ?? s.repo?.name ?? s.sid.slice(0, 8)}: `, value: "", target: s.sid };
+        draw();
+      } else if (key === "x") {
+        // RL-39: kill a stale suspended (Ctrl+Z) Claude, after a y.
+        if (!s.suspended) {
+          status = `x kills only a suspended (Ctrl+Z) session; ${whoOf(s)} is not`;
+          return draw();
+        }
+        confirm = { kind: "kill", text: killConfirmText(s, Date.now()), sid: s.sid, who: whoOf(s) };
         draw();
       } else if (key === "L") {
         prompt = { kind: "labels", label: `labels for ${whoOf(s)}: `, value: (s.labels ?? []).join(", "), target: s.sid };

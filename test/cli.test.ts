@@ -696,3 +696,65 @@ describe("AC-14 mesh setup --max-sessions", () => {
     expect(cfg(t).maxSessions).toBe(4);
   });
 });
+
+// RL-39: `mesh kill`: lists suspended sessions, asks, refuses a running one, kills after a yes.
+describe("mesh kill", () => {
+  it("asks before it kills a suspended session, and refuses one that runs", async () => {
+    const answers: string[] = [];
+    const t = env(tmp(), undefined, { readLine: async () => answers.shift() ?? "" });
+    const port = await new Promise<number>((done) => {
+      const srv = createServer();
+      srv.listen(0, "127.0.0.1", () => {
+        const p = (srv.address() as { port: number }).port;
+        srv.close(() => done(p));
+      });
+    });
+    await t.cmd("setup").run(["--port", String(port)]);
+    const config = JSON.parse(readFileSync(t.paths.daemonConfig, "utf8"));
+    const store = await DaemonStore.open(":memory:");
+    const signals: [number, string][] = [];
+    const agents = [
+      { kind: "interactive" as const, pid: 4242, cwd: "/w/old", sessionId: "c-old", status: "idle", name: "twin-9b" },
+      { kind: "interactive" as const, pid: 5151, cwd: "/w/new", sessionId: "c-new", status: "idle", name: "twin-fa" },
+    ];
+    const daemon = new Daemon({
+      config,
+      store,
+      deps: defaultDeps({
+        harness: () => undefined,
+        claudeVersion: async () => undefined,
+        scanRuns: () => [],
+        listAgents: async () => agents,
+        stopped: (pids) => new Map(pids.map((p) => [p, p === 4242] as const)),
+        signal: (pid, sig) => (signals.push([pid, sig]), true),
+        alive: () => false,
+        paste: async () => true,
+        wakeBackground: async () => ({ ok: true }),
+        notify: async () => undefined,
+        log: () => undefined,
+      }),
+      intervals: { reconcileMs: 0, transcriptMs: 0, tickMs: 0, deliveryMs: 0 },
+    });
+    await daemon.start();
+    try {
+      await daemon.reconcile();
+      expect(await t.cmd("kill").run([])).toBe(0);
+      expect(t.out.join("\n")).toContain("twin-9b  pid 4242");
+      expect(t.out.join("\n")).not.toContain("twin-fa");
+      expect(await t.cmd("kill").run(["twin-fa"])).toBe(1);
+      expect(t.err.join("\n")).toContain("twin-fa is not suspended");
+      answers.push("n");
+      expect(await t.cmd("kill").run(["twin-9b"])).toBe(1);
+      expect(t.out.join("\n")).toContain("Not killed.");
+      expect(signals).toEqual([]);
+      answers.push("y");
+      expect(await t.cmd("kill").run(["twin-9b"])).toBe(0);
+      expect(t.out.join("\n")).toContain("Killed twin-9b (pid 4242).");
+      expect(signals).toEqual([[4242, "SIGTERM"], [4242, "SIGCONT"]]);
+      expect(await t.cmd("kill").run(["twin-9b", "--yes=no"])).toBe(2);
+    } finally {
+      await daemon.stop();
+      store.close();
+    }
+  });
+});
