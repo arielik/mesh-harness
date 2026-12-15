@@ -53,7 +53,7 @@ afterEach(async () => {
 });
 
 async function kit(o: { version?: string; update?: Partial<UpdateOptions>; config?: Partial<DaemonConfig>; team?: boolean; dir?: string; now?: number; restart?: boolean; latest?: Kit["latest"]; hubVersion?: string } = {}): Promise<Kit> {
-  const dir = o.dir ?? mkdtempSync(join(tmpdir(), "mesh-upd-"));
+  const dir = o.dir ?? realpathSync(mkdtempSync(join(tmpdir(), "mesh-upd-")));
   if (!o.dir) dirs.push(dir);
   const credentialsPath = join(dir, "credentials.json");
   if (o.team) writeFileSync(credentialsPath, JSON.stringify({ hub: HUB, token: "t", user: { id: "ann", name: "Ann", roles: [] } }));
@@ -180,7 +180,7 @@ describe("AC-03 schedule and cache", () => {
   });
 
   it("test_AC03_cache_of_another_base_is_not_used", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mesh-upd-"));
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "mesh-upd-")));
     dirs.push(dir);
     writeFileSync(join(dir, "update.json"), JSON.stringify({ checkedAt: T0 - H, base: "https://other.example/r", manifest: manifest("0.1.60") }));
     const k = await kit({ dir });
@@ -220,7 +220,7 @@ describe("AC-03 schedule and cache", () => {
   });
 
   it("test_AC03_restart_after_a_failure_waits", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mesh-upd-"));
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "mesh-upd-")));
     dirs.push(dir);
     writeFileSync(join(dir, "update.json"), JSON.stringify({ checkedAt: 0, base: BASE, error: "x", failedAt: T0 - 60_000 }));
     const k = await kit({ dir });
@@ -253,7 +253,7 @@ describe("AC-04 opt-out", () => {
   }
 
   it("test_AC04_no_update_option_means_no_checks", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mesh-upd-"));
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "mesh-upd-")));
     dirs.push(dir);
     const store = await DaemonStore.open(":memory:");
     const d = new Daemon({
@@ -271,7 +271,7 @@ describe("AC-04 opt-out", () => {
   });
 
   it("test_AC04_wiring_off_reasons", () => {
-    const dir = mkdtempSync(join(tmpdir(), "mesh-upd-"));
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "mesh-upd-")));
     dirs.push(dir);
     const p = resolvePaths({ MESH_CONFIG_DIR: join(dir, "c"), MESH_STATE_DIR: join(dir, "s") }, dir);
     // An npm prefix layout: <prefix>/lib/node_modules/mesh-harness/dist/main.mjs.
