@@ -19,6 +19,12 @@ export interface JumpResult {
   message: string;
 }
 
+/** RL-37: why a suspended session can't be jumped to. */
+export function suspendedText(s: Session): string {
+  const where = s.pane ? `pane ${s.pane}, which shows another program now` : "its shell";
+  return `this session is suspended (Ctrl+Z) in ${where}; leave that program and run fg there (pid ${s.pid ?? "?"})`;
+}
+
 /** Bring a session to the front: switch tmux to its pane, or attach a background session. */
 export async function jump(s: Session, env: Record<string, string | undefined>, beforeAttach?: () => void, afterAttach?: () => void): Promise<JumpResult> {
   if (s.kind === "background" && s.bgId) {
@@ -32,6 +38,8 @@ export async function jump(s: Session, env: Record<string, string | undefined>, 
     afterAttach?.();
     return { ok: true, message: `back from ${s.bgId}` };
   }
+  // RL-37: the pane of a suspended session shows the program in the shell's foreground now.
+  if (s.suspended && s.state !== "ended") return { ok: false, message: suspendedText(s) };
   if (!s.pane) return { ok: false, message: "this session isn't in tmux; switch to its terminal yourself" };
   const mine = serverFromEnv(env.TMUX);
   if (!mine) {

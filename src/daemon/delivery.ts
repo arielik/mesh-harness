@@ -17,6 +17,8 @@ export const MESSAGE_TTL_MS = 60 * 60_000;
 export function planDelivery(s: Session | undefined, now: number, rules?: Rules): DeliveryPlan {
   if (!s || s.state === "ended") return { method: "fail", reason: "session ended" };
   if (s.state === "working") return { method: "stop" };
+  // RL-37: its pane shows the program in the shell's foreground now; typing there reaches that one.
+  if (s.suspended) return { method: "wait", reason: "suspended (Ctrl+Z); it gets the message after fg" };
   if (s.state === "needs_you" && (s.needs === "permission" || s.needs === "dialog")) {
     return { method: "wait", reason: `a ${s.needs} dialog is open` };
   }

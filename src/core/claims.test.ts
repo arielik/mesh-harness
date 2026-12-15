@@ -161,6 +161,9 @@ describe("autopilot", () => {
   it("never acts when off, without a step, or when the session needs the person", () => {
     expect(decide(s({}), "off")).toBeNull();
     expect(decide(s({ step: undefined }), "nudge")).toBeNull();
+    // RL-37: a suspended (Ctrl+Z) session is neither nudged nor escalated.
+    expect(decide(s({ suspended: true }), "nudge")).toBeNull();
+    expect(decide(s({ nudges: MAX_NUDGES, suspended: true }), "chain")).toBeNull();
     expect(decide(s({ state: "needs_you", needs: "question" }), "chain")).toBeNull();
   });
 });

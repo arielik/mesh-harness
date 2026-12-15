@@ -7,7 +7,8 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { DaemonHttpError, type DaemonClient } from "../client.ts";
 import { LoginCancelled } from "../login.ts";
-import { LOGIN_NOT_PICKED_UP, runTui, type TuiUpgradeResult } from "./tui.ts";
+import type { Session } from "../../protocol/index.ts";
+import { jump, LOGIN_NOT_PICKED_UP, runTui, type TuiUpgradeResult } from "./tui.ts";
 
 const FP = "abcdefghijklmn27";
 const NOW = Date.now();
@@ -885,5 +886,16 @@ describe("login notice and l", () => {
     const text = e.t.since();
     await e.stop();
     expect(text).not.toContain("▲");
+  });
+});
+
+describe("RL-37: jump to a suspended session", () => {
+  it("refuses with how to resume it, without switching to its pane", async () => {
+    const s = { sid: "s1", claudeSessionIds: ["c1"], pid: 4242, cwd: "/w", kind: "interactive", pane: "%7", tmuxSocket: "/tmp/tmux-1/default", state: "idle", quiet: false, startedAt: 0, lastEventAt: 0, turns: 0, humanPrompts: 0, seenByReconciler: true, suspended: true } as Session;
+    const r = await jump(s, { TMUX: "/tmp/tmux-1/default,1,0" });
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain("suspended (Ctrl+Z)");
+    expect(r.message).toContain("%7");
+    expect(r.message).toContain("fg");
   });
 });

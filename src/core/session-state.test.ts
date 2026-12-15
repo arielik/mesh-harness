@@ -9,6 +9,7 @@ import {
   applyTick,
   applyTranscriptMtime,
   DEFAULT_RULES,
+  DUPLICATE_REASON,
   endsWithQuestion,
   findSession,
   promptIsFree,
@@ -489,5 +490,99 @@ describe("RL-8 AC-07 print kind", () => {
     const [s] = applyObservation([sessionOf("unknown")], [entry()], ctx(5)).sessions;
     expect(s?.kind).toBe("interactive");
     expect(s?.seenByReconciler).toBe(true);
+  });
+});
+
+describe("RL-37: suspended processes and duplicate records", () => {
+  const entry = (extra: Partial<AgentEntry> = {}): AgentEntry => ({ kind: "interactive", pid: 100, sessionId: "c1", status: "idle", ...extra });
+
+  it("a Claude stopped by job control is marked suspended, and running again clears it", () => {
+    let sessions = run([hook("SessionStart", 1, { pane: "%1" })]);
+    sessions = applyObservation(sessions, [entry()], ctx(2), undefined, new Map([[100, true]])).sessions;
+    expect(only(sessions)).toMatchObject({ suspended: true, state: "idle", pane: "%1" });
+    // Unknown (no /proc): the flag stays.
+    sessions = applyObservation(sessions, [entry()], ctx(3)).sessions;
+    expect(only(sessions).suspended).toBe(true);
+    sessions = applyObservation(sessions, [entry()], ctx(4), undefined, new Map([[100, false]])).sessions;
+    expect(only(sessions).suspended).toBeUndefined();
+  });
+
+  it("a hook from the session clears the flag (fg)", () => {
+    let sessions = run([hook("SessionStart", 1)]);
+    sessions = applyObservation(sessions, [entry()], ctx(2), undefined, new Map([[100, true]])).sessions;
+    sessions = applyHook(sessions, hook("UserPromptSubmit", 3), ctx(3)).sessions;
+    expect(only(sessions).suspended).toBeUndefined();
+  });
+
+  it("findSession prefers a running session to a suspended one of the same name", () => {
+    let sessions = run([hook("SessionStart", 1, { pid: 100, claudeSessionId: "old", pane: "%1" }), hook("SessionStart", 2, { pid: 200, claudeSessionId: "new", pane: "%1" })]);
+    sessions = sessions.map((s) => ({ ...s, name: "twin" }));
+    sessions = applyObservation(sessions, [entry({ pid: 100, sessionId: "old" }), entry({ pid: 200, sessionId: "new" })], ctx(3), undefined, new Map([[100, true], [200, false]])).sessions;
+    expect(findSession(sessions, "twin")?.pid).toBe(200);
+  });
+
+  /** Two live records of pid 100: the first (seen by the reconciler) and a later one a hook made. */
+  function twoRecords(): Session[] {
+    let sessions = run([hook("SessionStart", 1, { claudeSessionId: "c0", cwd: "/work/repo/.claude/worktrees/x" })]);
+    sessions = applyObservation(sessions, [entry({ sessionId: "c0" })], ctx(2)).sessions;
+    sessions = sessions.map((s) => ({ ...s, name: "kit (develop)" }));
+    // A hook with a new id from another folder: bind finds no live record of pid 100 in that folder.
+    sessions = applyHook(sessions, hook("SessionStart", 3, { claudeSessionId: "c1" }), ctx(3)).sessions;
+    expect(sessions.filter((s) => s.state !== "ended")).toHaveLength(2);
+    return sessions;
+  }
+
+  it("two live records of one listed process merge into the one the reconciler saw", () => {
+    const sessions = applyObservation(twoRecords(), [entry({ sessionId: "c1" })], ctx(4)).sessions;
+    const live = sessions.filter((s) => s.state !== "ended");
+    expect(live).toHaveLength(1);
+    expect(live[0]).toMatchObject({ sid: "sid-1", name: "kit (develop)", pid: 100 });
+    expect(live[0]?.claudeSessionIds).toEqual(expect.arrayContaining(["c0", "c1"]));
+    const dup = sessions.find((s) => s.sid === "sid-2") as Session;
+    expect(dup).toMatchObject({ state: "ended", endedReason: DUPLICATE_REASON });
+    expect(isHidden(dup)).toBe(true);
+    // Its hooks then go to the survivor.
+    const next = applyHook(sessions, hook("UserPromptSubmit", 5, { claudeSessionId: "c1" }), ctx(5)).sessions;
+    expect(next.filter((s) => s.state !== "ended").map((s) => [s.sid, s.state])).toEqual([["sid-1", "working"]]);
+  });
+
+  it("the record holding a step survives and keeps it", () => {
+    const sessions = twoRecords().map((s) => (s.sid === "sid-2" ? { ...s, step: "G1.a" } : s));
+    const live = applyObservation(sessions, [entry({ sessionId: "c1" })], ctx(4)).sessions.filter((s) => s.state !== "ended");
+    expect(live.map((s) => [s.sid, s.step, s.name])).toEqual([["sid-2", "G1.a", "kit (develop)"]]);
+  });
+
+  it("RL-37 r1 M1: the merged record loses its ids, so a later resume revives the survivor", () => {
+    let sessions = applyObservation(twoRecords(), [entry({ sessionId: "c1" })], ctx(4)).sessions;
+    expect(sessions.find((s) => s.sid === "sid-2")?.claudeSessionIds).toEqual([]);
+    // The process exits, then the person resumes c1 in a new process.
+    sessions = applyObservation(sessions, [], ctx(5)).sessions;
+    sessions = applyHook(sessions, hook("SessionStart", 6, { claudeSessionId: "c1", pid: 300 }), ctx(6)).sessions;
+    const live = sessions.filter((s) => s.state !== "ended");
+    expect(live.map((s) => [s.sid, s.name])).toEqual([["sid-1", "kit (develop)"]]);
+  });
+
+  it("RL-37 r1 M2: two records holding the same step are not merged", () => {
+    const sessions = twoRecords().map((s) => ({ ...s, step: "G1.a" }));
+    expect(applyObservation(sessions, [entry({ sessionId: "c1" })], ctx(4)).sessions.filter((s) => s.state !== "ended")).toHaveLength(2);
+  });
+
+  it("RL-37 r1 N5: an ended session is no longer suspended", () => {
+    let sessions = run([hook("SessionStart", 1)]);
+    sessions = applyObservation(sessions, [entry()], ctx(2), undefined, new Map([[100, true]])).sessions;
+    sessions = applyObservation(sessions, [], ctx(3)).sessions;
+    expect(only(sessions)).toMatchObject({ state: "ended" });
+    expect(only(sessions).suspended).toBeUndefined();
+  });
+
+  it("records holding different steps are not merged", () => {
+    const sessions = twoRecords().map((s) => ({ ...s, step: s.sid === "sid-1" ? "G1.a" : "G2.b" }));
+    expect(applyObservation(sessions, [entry({ sessionId: "c1" })], ctx(4)).sessions.filter((s) => s.state !== "ended")).toHaveLength(2);
+  });
+
+  it("an OpenCode server's sessions share a pid and are never merged", () => {
+    const oc = (at: number, id: string): HookEvent => ({ kind: "SessionStart", at, claudeSessionId: id, cwd: CWD, pid: 500, agent: "opencode" });
+    const sessions = run([oc(1, "ses_a"), oc(2, "ses_b")]);
+    expect(applyObservation(sessions, [entry({ pid: 500, sessionId: undefined })], ctx(3)).sessions.filter((s) => s.agent === "opencode" && s.state !== "ended")).toHaveLength(2);
   });
 });

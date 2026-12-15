@@ -16,7 +16,8 @@ export function nudgeText(step: string): string {
  * person). Chaining to the next step happens right after mesh_done, not here.
  */
 export function decide(s: Session, level: AutopilotLevel): Action | null {
-  if (level === "off" || s.state !== "stalled" || !s.step) return null;
+  // RL-37: a suspended session gets nothing until it runs again (fg); a nudge would only queue.
+  if (level === "off" || s.state !== "stalled" || !s.step || s.suspended) return null;
   if ((s.nudges ?? 0) < MAX_NUDGES) return { kind: "nudge", text: nudgeText(s.step) };
   if (!s.escalated) return { kind: "escalate" };
   return null;

@@ -40,7 +40,7 @@ export function acceptMatches(
 }
 
 /**
- * The session an accepted offer goes to. With `want.sid`: that session when it is not ended, holds
+ * The session an accepted offer goes to (RL-37: never a suspended one). With `want.sid`: that session when it is not ended, holds
  * no step and is not launching, else none (no other session is chosen). Without: the idle,
  * step-less, non-launching session in the repo with the most labels among `want.topics`; ties go to
  * the newer `lastEventAt`, then the smaller sid.
@@ -48,10 +48,10 @@ export function acceptMatches(
 export function pickSession(sessions: readonly Session[], want: { repo: string; topics: readonly string[]; sid?: string | undefined }): Session | undefined {
   if (want.sid !== undefined) {
     const s = sessions.find((x) => x.sid === want.sid);
-    return s && s.state !== "ended" && !s.step && !s.launching ? s : undefined;
+    return s && s.state !== "ended" && !s.step && !s.launching && !s.suspended ? s : undefined;
   }
   const score = (s: Session) => (s.labels ?? []).filter((l) => want.topics.includes(l)).length;
-  const candidates = sessions.filter((s) => s.state === "idle" && !s.step && !s.launching && s.repo !== undefined && repoMatches(s.repo, want.repo));
+  const candidates = sessions.filter((s) => s.state === "idle" && !s.step && !s.launching && !s.suspended && s.repo !== undefined && repoMatches(s.repo, want.repo));
   candidates.sort((a, b) => score(b) - score(a) || b.lastEventAt - a.lastEventAt || (a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0));
   return candidates[0];
 }

@@ -129,6 +129,11 @@ export const Session = z.object({
     .optional(),
   seenByReconciler: z.boolean(),
   /**
+   * RL-37: the session's process is stopped by job control (Ctrl+Z in its shell); its pane, if any,
+   * shows whatever runs in the foreground now. Absent when not stopped or unknown (no /proc).
+   */
+  suspended: z.boolean().optional(),
+  /**
    * A window `mesh run` opened whose Claude hasn't sent a hook yet (it may be waiting at the folder
    * trust prompt). The first hook from that pane adopts this record.
    */

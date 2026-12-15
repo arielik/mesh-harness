@@ -33,6 +33,8 @@ interface Fakes {
   tailReads?: string[];
   /** Every line the daemon logged. */
   logs: string[];
+  /** RL-37: pids stopped by job control (true) or running (false); absent: unknown. */
+  stopped?: Record<number, boolean>;
 }
 
 let daemon: Daemon;
@@ -65,6 +67,7 @@ async function boot(existing?: DaemonStore) {
       return f.tails?.[p];
     },
     paneText: async (pane) => f.screens[pane],
+    stopped: (pids) => new Map(pids.flatMap((p) => (f.stopped?.[p] !== undefined ? [[p, f.stopped[p] as boolean] as const] : []))),
     log: (l) => void f.logs.push(l),
   });
   daemon = new Daemon({ config: CONFIG, store, deps, intervals: { reconcileMs: 0, transcriptMs: 0, tickMs: 0, deliveryMs: 0 } });
@@ -198,6 +201,20 @@ describe("message delivery (plan §6.4)", () => {
     await post("prompt", { ...fixture("interactive.UserPromptSubmit"), prompt: "continue with the tests" });
     const [s] = await sessions();
     expect(s).toMatchObject({ turns: 1, humanPrompts: 0, state: "working" });
+  });
+
+  it("RL-37: never types into the pane of a suspended (Ctrl+Z) session; delivers after fg", async () => {
+    await post("session-start", fixture("interactive.SessionStart.startup"));
+    f.stopped = { 4242: true };
+    await observe([live("idle")]);
+    expect((await sessions())[0]).toMatchObject({ suspended: true, pane: "%7" });
+    await http("POST", "/local/say", { target: "interactive", text: "hello" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(f.pastes).toEqual([]);
+    f.stopped = { 4242: false };
+    await observe([live("idle")]);
+    expect((await sessions())[0]?.suspended).toBeUndefined();
+    expect(f.pastes).toEqual([{ pane: "%7", text: "hello" }]);
   });
 
   it("never types while a permission dialog is open", async () => {

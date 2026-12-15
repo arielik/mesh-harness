@@ -16,7 +16,7 @@ export function groupOf(s: Session): Group {
 export function ordered(sessions: readonly Session[]): Session[] {
   const rank = (s: Session) => GROUP_ORDER.indexOf(groupOf(s));
   return [...sessions].sort(
-    (a, b) => rank(a) - rank(b) || (b.lastEventAt ?? 0) - (a.lastEventAt ?? 0) || a.sid.localeCompare(b.sid),
+    (a, b) => rank(a) - rank(b) || Number(a.suspended === true) - Number(b.suspended === true) || (b.lastEventAt ?? 0) - (a.lastEventAt ?? 0) || a.sid.localeCompare(b.sid),
   );
 }
 
@@ -25,6 +25,8 @@ export { age };
 const ICON: Record<Group, string> = { "NEEDS YOU": "●", WORKING: "◐", "STALLED / QUIET": "◌", IDLE: "○", ENDED: "·" };
 
 function detail(s: Session, now: number): string {
+  // RL-37: stopped by Ctrl+Z; its pane (if any) shows the program in the shell's foreground now.
+  if (s.suspended && s.state !== "ended") return `suspended (Ctrl+Z)${s.pane ? ` in ${s.pane}` : ""}: fg in its shell to resume`;
   switch (groupOf(s)) {
     case "NEEDS YOU":
       return needsLabel(s);
