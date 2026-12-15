@@ -67,9 +67,9 @@ export function since(s: Session, now: number): number {
   return now - Math.max(s.lastEventAt, transcript);
 }
 
+/** Text cut or padded to `width` terminal columns (wide characters count 2). */
 function fit(text: string, width: number): string {
-  if (width <= 0) return "";
-  return text.length > width ? `${text.slice(0, Math.max(0, width - 1))}…` : text.padEnd(width);
+  return cell(text, width);
 }
 
 export interface View {
@@ -155,7 +155,7 @@ export function render(v: View): string[] {
   }
   const keys = fitColumns(v.columns ?? DEFAULT_COLUMNS, v.width, INDENT);
   const statusW = statusWidth(keys, v.width, INDENT);
-  if (list.length) lines.push(paint(C.dim, `${" ".repeat(INDENT)}${headerCells(keys, statusW)}`.trimEnd()));
+  if (list.length) lines.push(paint(C.dim, fit(`${" ".repeat(INDENT)}${headerCells(keys, statusW)}`, v.width).trimEnd()));
   let current: Group | undefined;
   for (const s of list) {
     const g = groupOf(s);
@@ -166,7 +166,8 @@ export function render(v: View): string[] {
       lines.push(paint(color, `${g} (${n})`));
       current = g;
     }
-    const row = `  ${ICON[g]} ${rowCells(s, keys, statusW, { now: v.now, pending: pendingBySid.get(s.sid) ?? 0, home: v.home }).join("  ")}`;
+    // The last guard: a row never passes the width (a terminal too narrow for NAME, STATUS and AGE).
+    const row = fit(`  ${ICON[g]} ${rowCells(s, keys, statusW, { now: v.now, pending: pendingBySid.get(s.sid) ?? 0, home: v.home }).join("  ")}`, v.width);
     lines.push(s.sid === v.selected ? paint(C.inverse, row) : row);
   }
 

@@ -436,13 +436,16 @@ export function isHidden(s: Session): boolean {
 
 /**
  * Record the transcript file's modification time (daemon stats it every 30 s) and, when the daemon
- * read it, the context the session uses now (`ctxTokens`, from the transcript's end).
+ * read it (`ctx`), the context the session uses now (`ctxTokens`, from the transcript's end; a read
+ * that found none removes it).
  */
-export function applyTranscriptMtime(sessions: Session[], sid: string, mtime: number, ctxTokens?: number): Result {
+export function applyTranscriptMtime(sessions: Session[], sid: string, mtime: number, ctx?: { tokens: number | undefined }): Result {
   const i = sessions.findIndex((s) => s.sid === sid);
   const cur = sessions[i];
-  if (i < 0 || !cur || (cur.transcriptMtime === mtime && (ctxTokens === undefined || cur.ctxTokens === ctxTokens))) return { sessions, changed: [] };
-  const s = { ...cur, transcriptMtime: mtime, ...(ctxTokens !== undefined ? { ctxTokens } : {}) };
+  if (i < 0 || !cur || (cur.transcriptMtime === mtime && (ctx === undefined || cur.ctxTokens === ctx.tokens))) return { sessions, changed: [] };
+  // A read that found no assistant message (a new transcript after /clear) clears the old value.
+  const { ctxTokens: _old, ...rest } = cur;
+  const s: Session = ctx === undefined ? { ...cur, transcriptMtime: mtime } : { ...rest, transcriptMtime: mtime, ...(ctx.tokens !== undefined ? { ctxTokens: ctx.tokens } : {}) };
   return { sessions: put(sessions, s, i), changed: [sid] };
 }
 

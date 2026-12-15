@@ -305,6 +305,11 @@ describe("sessions that started before mesh setup", () => {
     f.mtimes[path] = f.now - 1000;
     daemon.checkTranscripts();
     expect((await sessions())[0].ctxTokens).toBe(92_500);
+    // A new transcript without an assistant message yet (after /clear): no old value.
+    f.tails[path] = `${JSON.stringify({ type: "user", message: { content: "hi" } })}\n`;
+    f.mtimes[path] = f.now;
+    daemon.checkTranscripts();
+    expect((await sessions())[0].ctxTokens).toBeUndefined();
   });
 });
 

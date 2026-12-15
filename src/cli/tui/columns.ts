@@ -119,12 +119,48 @@ export const COLUMNS: Readonly<Record<ColumnKey, Column>> = {
   sid: { key: "sid", header: "SID", width: 8, about: "the mesh session id (start)", cell: (s) => s.sid.slice(0, 8) },
 };
 
-/** Text cut or padded to exactly `width` characters (`…` marks a cut). */
+/** Terminal columns of one code point: 0 for combining marks and joiners, 2 for wide and emoji, else 1. */
+function cpWidth(cp: number): number {
+  if ((cp >= 0x300 && cp <= 0x36f) || (cp >= 0x200b && cp <= 0x200f) || cp === 0x2060 || (cp >= 0xfe00 && cp <= 0xfe0f)) return 0;
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe30 && cp <= 0xfe4f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1faff) ||
+    (cp >= 0x20000 && cp <= 0x3fffd)
+  )
+    return 2;
+  return 1;
+}
+
+/** Terminal columns of a text. */
+export function textWidth(text: string): number {
+  let w = 0;
+  for (const ch of text) w += cpWidth(ch.codePointAt(0) as number);
+  return w;
+}
+
+/** Text cut or padded to exactly `width` terminal columns (`…` marks a cut). */
 export function cell(text: string, width: number, right = false, cutStart = false): string {
   if (width <= 0) return "";
-  const t = [...text];
-  if (t.length > width) return cutStart ? `…${t.slice(t.length - width + 1).join("")}` : `${t.slice(0, width - 1).join("")}…`;
-  return right ? text.padStart(width) : text.padEnd(width);
+  const w = textWidth(text);
+  if (w <= width) return right ? " ".repeat(width - w) + text : text + " ".repeat(width - w);
+  const chars = [...text];
+  if (cutStart) chars.reverse();
+  let kept = "";
+  let used = 0;
+  for (const ch of chars) {
+    const cw = cpWidth(ch.codePointAt(0) as number);
+    if (used + cw > width - 1) break;
+    kept = cutStart ? ch + kept : kept + ch;
+    used += cw;
+  }
+  const pad = " ".repeat(width - 1 - used);
+  return cutStart ? `…${kept}${pad}` : `${kept}…${pad}`;
 }
 
 /**

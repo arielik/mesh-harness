@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Session } from "../../protocol/index.ts";
-import { cell, COLUMN_KEYS, DEFAULT_COLUMNS, fitColumns, loadColumns, openPicker, parseColumns, pickerColumns, pickerKey, saveColumns, tokens, tuiConfigPath } from "./columns.ts";
+import { cell, COLUMN_KEYS, textWidth, DEFAULT_COLUMNS, fitColumns, loadColumns, openPicker, parseColumns, pickerColumns, pickerKey, saveColumns, tokens, tuiConfigPath } from "./columns.ts";
 import { render, table } from "./render.ts";
 
 const NOW = 10_000_000;
@@ -49,6 +49,17 @@ describe("columns", () => {
     expect(cell("frr-dplane-ovs", 10)).toBe("frr-dplan…");
     expect(cell("abc", 5, true)).toBe("  abc");
     expect(cell("/a/b/c/def", 6, false, true)).toBe("…c/def");
+  });
+
+  it("counts wide characters as two columns, so no row passes the width", () => {
+    expect(textWidth("🚀a界")).toBe(5);
+    expect(cell("🚀🚀🚀🚀🚀🚀", 5)).toBe("🚀🚀…");
+    expect(textWidth(cell("🚀🚀🚀🚀🚀🚀", 6))).toBe(6);
+    expect(cell("ab🚀", 6, true)).toBe("  ab🚀");
+    for (const width of [20, 30, 60, 100]) {
+      const lines = render({ sessions: [s({ name: "🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀", lastMessage: "完了しました 🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀" })], messages: [], now: NOW, width, height: 12, header: "H", color: false });
+      for (const l of lines) expect(textWidth(l), `${width}: ${l}`).toBeLessThanOrEqual(width);
+    }
   });
 
   it("drops columns from the right when the terminal is narrow, never NAME, STATUS or AGE", () => {

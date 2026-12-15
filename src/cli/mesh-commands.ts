@@ -431,7 +431,7 @@ export function lsCommand(c: CliEnv): Command {
       if (a.has("columns")) {
         const spec = a.str("columns");
         try {
-          if (spec === undefined) throw new Error(`--columns needs a list; columns: ${COLUMN_KEYS.join(", ")}`);
+          if (spec === undefined || spec.startsWith("-")) throw new Error(`--columns needs a list; columns: ${COLUMN_KEYS.join(", ")}`);
           keys = parseColumns(spec);
         } catch (e) {
           c.io.err(`mesh: ${e instanceof Error ? e.message : String(e)}`);
@@ -562,7 +562,7 @@ export function tuiCommand(c: CliEnv): Command {
     async run(args) {
       const a = parseArgs(args.map((x) => (x === "-o" ? "--columns" : x)), ["columns"]);
       const spec = a.str("columns");
-      if (a.has("columns") && spec === undefined) {
+      if (a.has("columns") && (spec === undefined || spec.startsWith("-"))) {
         c.io.err(TUI_USAGE);
         return 2;
       }

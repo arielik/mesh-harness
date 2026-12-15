@@ -4,7 +4,7 @@
 
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { homedir, hostname } from "node:os";
-import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { claudeVersion, computeHarness, readAgentFiles, run as runCommand, scanWorkflowRuns, type HeadlessRunner, type RunResult } from "../claude/index.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -207,7 +207,7 @@ export function readTail(path: string, bytes: number): string | undefined {
   let fd: number | undefined;
   try {
     fd = openSync(path, "r");
-    const size = statSync(path).size;
+    const size = fstatSync(fd).size;
     const n = Math.min(size, bytes);
     const buf = Buffer.alloc(n);
     readSync(fd, buf, 0, n, size - n);
@@ -1972,7 +1972,7 @@ export class Daemon {
       const read = m !== s.transcriptMtime || (s.ctxTokens === undefined && !this.ctxTried.has(s.sid));
       if (read) this.ctxTried.add(s.sid);
       const text = read ? this.deps.tail?.(path, TRANSCRIPT_TAIL_BYTES) : undefined;
-      this.commit(applyTranscriptMtime(this.sessions, s.sid, m, text === undefined ? undefined : contextTokens(text)));
+      this.commit(applyTranscriptMtime(this.sessions, s.sid, m, text === undefined ? undefined : { tokens: contextTokens(text) }));
     }
   }
 
