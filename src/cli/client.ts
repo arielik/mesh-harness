@@ -62,6 +62,12 @@ export class DaemonClient {
     return SayResponse.parse(await this.call("POST", "/local/say", { target, text }));
   }
 
+  /** RL-39: kill a suspended (Ctrl+Z) session's Claude; the daemon refuses any other session. */
+  async kill(sid: string): Promise<{ session: Session; signal: "SIGTERM" | "SIGKILL" }> {
+    const r = (await this.call("POST", "/local/kill", { sid })) as { session: unknown; signal: "SIGTERM" | "SIGKILL" };
+    return { session: Session.parse(r.session), signal: r.signal };
+  }
+
   async autopilot(target: string, level: "off" | "nudge" | "chain"): Promise<Session> {
     return Session.parse(await this.call("POST", "/local/autopilot", { target, level }));
   }

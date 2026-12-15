@@ -105,7 +105,7 @@ interface Fake {
   debriefs: ReturnType<typeof vi.fn>;
   revert: ReturnType<typeof vi.fn>;
 }
-function fakeClient(o: { debriefs?: () => Promise<unknown>; revert?: (step: string, fp: string) => Promise<unknown> } = {}): Fake {
+function fakeClient(o: { debriefs?: () => Promise<unknown>; revert?: (step: string, fp: string) => Promise<unknown>; sessions?: Session[] } = {}): Fake {
   const calls: { name: string; args: unknown[] }[] = [];
   const rec =
     <T>(name: string, f: (...a: never[]) => Promise<T>) =>
@@ -117,8 +117,9 @@ function fakeClient(o: { debriefs?: () => Promise<unknown>; revert?: (step: stri
   const revert = vi.fn(o.revert ?? (async () => ({ item: { fp: FP, state: "open" }, reverted: decided, note: { text: "n" } })));
   const client = {
     health: rec("health", async () => ({ ok: true, sessions: 0 })),
-    sessions: rec("sessions", async () => ({ sessions: [], messages: [] })),
-    reconcile: rec("reconcile", async () => ({ sessions: [], messages: [] })),
+    sessions: rec("sessions", async () => ({ sessions: o.sessions ?? [], messages: [] })),
+    reconcile: rec("reconcile", async () => ({ sessions: o.sessions ?? [], messages: [] })),
+    kill: rec("kill", async () => ({ session: o.sessions?.[0], signal: "SIGTERM" })),
     status: rec("status", async () => ({ hub: { url: "http://hub.invalid", state: "online" }, version: "test" })),
     goals: rec("goals", async () => []),
     fleet: rec("fleet", async () => ({ machines: [] })),
@@ -886,6 +887,50 @@ describe("login notice and l", () => {
     const text = e.t.since();
     await e.stop();
     expect(text).not.toContain("▲");
+  });
+});
+
+describe("RL-39: x kills a suspended session after a y", () => {
+  beforeEach(() => {
+    restore = [];
+  });
+  const stale = { sid: "s1", claudeSessionIds: ["c-old"], pid: 4242, cwd: "/w", kind: "interactive", pane: "%7", state: "idle", quiet: false, startedAt: 0, lastEventAt: NOW - 3 * 86_400_000, turns: 0, humanPrompts: 0, seenByReconciler: true, suspended: true, name: "twin-9b" } as Session;
+
+  it("asks, and any key but y cancels", async () => {
+    const f = fakeClient({ sessions: [stale] });
+    const { t, stop } = await start(f);
+    t.mark();
+    await t.press("x");
+    const asked = t.since();
+    await t.press("n");
+    const after = t.since();
+    await stop();
+    expect(asked).toContain("Kill twin-9b (pid 4242, suspended, last active 3d ago)? Its conversation stays: claude --resume c-old.");
+    expect(after).toContain("not killed: twin-9b");
+    expect(count(f, "kill")).toBe(0);
+  });
+
+  it("y kills it through the daemon", async () => {
+    const f = fakeClient({ sessions: [stale] });
+    const { t, stop } = await start(f);
+    t.mark();
+    await t.press("x", "y");
+    await sleep(80);
+    const text = t.since();
+    await stop();
+    expect(f.calls.filter((c) => c.name === "kill").map((c) => c.args)).toEqual([["s1"]]);
+    expect(text).toContain("killed twin-9b");
+  });
+
+  it("refuses a session that is not suspended", async () => {
+    const f = fakeClient({ sessions: [{ ...stale, suspended: undefined }] });
+    const { t, stop } = await start(f);
+    t.mark();
+    await t.press("x", "y");
+    const text = t.since();
+    await stop();
+    expect(text).toContain("x kills only a suspended (Ctrl+Z) session; twin-9b is not");
+    expect(count(f, "kill")).toBe(0);
   });
 });
 

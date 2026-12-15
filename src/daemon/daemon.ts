@@ -172,7 +172,9 @@ export interface DaemonDeps {
   /** RL-26: send one key to a tmux pane (a session's interrupt key). Without it nothing is sent. */
   sendKey?(pane: string, key: string, server: { socketPath?: string | undefined }): Promise<boolean>;
   /** RL-26: signal a session's agent process (default: `process.kill`); false when it failed. */
-  signal?(pid: number, signal: "SIGTERM" | "SIGCONT"): boolean;
+  signal?(pid: number, signal: "SIGTERM" | "SIGCONT" | "SIGKILL"): boolean;
+  /** RL-39: overrides `KILL_GRACE_MS` (tests). */
+  killGraceMs?: number;
   /** RL-26: `claude stop <bgId>`: stop a background session's process. */
   stopBackground?(bgId: string): Promise<{ ok: boolean; error?: string }>;
   /** RL-30: run `fn` in `ms` (default: an unref'd setTimeout; tests use a fake queue). */
@@ -343,6 +345,8 @@ const KEPT_SWEEP_MS = 3_600_000;
 const KEPT_PREFIX = "headless-offer:";
 /** RL-33: `POST /local/restart` is refused this long after the last one (kept in the store, so it outlives the re-execution). */
 const RESTART_MIN_GAP_MS = 30_000;
+/** RL-39: how long a killed suspended Claude has to exit after SIGTERM before it gets SIGKILL. */
+export const KILL_GRACE_MS = 3_000;
 const RESTART_KV = "restart:last";
 /** RL-5: the back-off of catalog pushes after a 5xx or no answer: 30 s, doubling, at most 15 min. */
 const CATALOG_RETRY_MIN_MS = 30_000;
@@ -1104,6 +1108,38 @@ export class Daemon {
     } finally {
       this.offersInFlight.delete(m.id);
     }
+  }
+
+  /**
+   * RL-39: kill a suspended (Ctrl+Z) Claude of this machine that its person chose in the list or with
+   * `mesh kill`. Only a session marked suspended whose process /proc still reports stopped: SIGTERM, then
+   * SIGCONT (a stopped process takes its SIGTERM only once it continues); a process still alive after
+   * `KILL_GRACE_MS` gets SIGKILL. The session ends as "killed by you". Its transcript stays on disk.
+   */
+  async killSuspended(sid: string): Promise<{ session: Session; signal: "SIGTERM" | "SIGKILL" }> {
+    const s = this.sessions.find((x) => x.sid === sid && x.state !== "ended");
+    if (!s) throw new HttpError(404, "no live session with that id");
+    const name = sessionName(s);
+    if (!s.suspended || s.pid === undefined) throw new HttpError(409, `${name} is not suspended; only a suspended (Ctrl+Z) session can be killed`);
+    const pid = s.pid;
+    // The flag is from the last reconcile: ask /proc again, so a session resumed since is never killed.
+    const now = this.stoppedOf([pid])?.get(pid);
+    if (now !== true) throw new HttpError(409, now === false ? `${name} runs again (pid ${pid}); not killed` : `cannot read the state of pid ${pid}; not killed`);
+    const signal = this.deps.signal;
+    if (!signal) throw new HttpError(501, "this daemon cannot send signals");
+    if (!signal(pid, "SIGTERM")) throw new HttpError(409, `could not signal pid ${pid}`);
+    signal(pid, "SIGCONT");
+    let used: "SIGTERM" | "SIGKILL" = "SIGTERM";
+    const alive = this.deps.alive ?? (() => false);
+    const until = Date.now() + (this.deps.killGraceMs ?? KILL_GRACE_MS);
+    while (alive(pid) && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+    if (alive(pid)) {
+      signal(pid, "SIGKILL");
+      used = "SIGKILL";
+    }
+    this.deps.log(`killed suspended session ${name} (pid ${pid}, ${used})`);
+    this.commit(endSessions(this.sessions, new Set([sid]), "killed by you", this.ctx()));
+    return { session: this.sessions.find((x) => x.sid === sid) as Session, signal: used };
   }
 
   /**
@@ -2182,6 +2218,11 @@ export class Daemon {
         return send(res, 200, { session: (await this.launch(body.data)) ?? null });
       }
       if (req.method === "POST" && path === "/local/labels") return send(res, 200, await this.labels(await readJson(req)));
+      if (req.method === "POST" && path === "/local/kill") {
+        const b = (await readJson(req)) as { sid?: unknown };
+        if (typeof b.sid !== "string" || b.sid === "") throw new HttpError(400, "expected {sid}");
+        return send(res, 200, await this.killSuspended(b.sid));
+      }
       if (req.method === "POST" && path === "/local/say") {
         const body = SayRequest.safeParse(await readJson(req));
         if (!body.success) throw new HttpError(400, "expected {target, text}");
