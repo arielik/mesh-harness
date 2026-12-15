@@ -910,6 +910,17 @@ describe("RL-39: x kills a suspended session after a y", () => {
     expect(count(f, "kill")).toBe(0);
   });
 
+  it("r1 M4: the question says when it holds a step", async () => {
+    const f = fakeClient({ sessions: [{ ...stale, step: "G1.a" }] });
+    const { t, stop } = await start(f);
+    t.mark();
+    await t.press("x");
+    const asked = t.since();
+    await t.press("\x1b");
+    await stop();
+    expect(asked).toContain("It holds step G1.a, which pauses.");
+  });
+
   it("y kills it through the daemon", async () => {
     const f = fakeClient({ sessions: [stale] });
     const { t, stop } = await start(f);

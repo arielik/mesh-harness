@@ -1125,6 +1125,12 @@ export class Daemon {
     // The flag is from the last reconcile: ask /proc again, so a session resumed since is never killed.
     const now = this.stoppedOf([pid])?.get(pid);
     if (now !== true) throw new HttpError(409, now === false ? `${name} runs again (pid ${pid}); not killed` : `cannot read the state of pid ${pid}; not killed`);
+    // RL-39 r1 M1: the pid must still be this session's Claude (not a reused pid): `claude agents`
+    // lists it, with one of the session's Claude ids when it names one.
+    const listed = (await this.deps.listAgents())?.find((e) => e.pid === pid);
+    if (!listed || (listed.sessionId !== undefined && !s.claudeSessionIds.includes(listed.sessionId))) {
+      throw new HttpError(409, `pid ${pid} is no longer ${name}'s Claude; not killed`);
+    }
     const signal = this.deps.signal;
     if (!signal) throw new HttpError(501, "this daemon cannot send signals");
     if (!signal(pid, "SIGTERM")) throw new HttpError(409, `could not signal pid ${pid}`);
@@ -1138,7 +1144,8 @@ export class Daemon {
       used = "SIGKILL";
     }
     this.deps.log(`killed suspended session ${name} (pid ${pid}, ${used})`);
-    this.commit(endSessions(this.sessions, new Set([sid]), "killed by you", this.ctx()));
+    // RL-39 r1 M2: like a remote stop, the hub hears of it at once (a step it held pauses from now).
+    this.endRunSessions(new Set([sid]), "killed by you");
     return { session: this.sessions.find((x) => x.sid === sid) as Session, signal: used };
   }
 
@@ -2219,7 +2226,8 @@ export class Daemon {
       }
       if (req.method === "POST" && path === "/local/labels") return send(res, 200, await this.labels(await readJson(req)));
       if (req.method === "POST" && path === "/local/kill") {
-        const b = (await readJson(req)) as { sid?: unknown };
+        const raw = await readJson(req);
+        const b = (typeof raw === "object" && raw !== null ? raw : {}) as { sid?: unknown };
         if (typeof b.sid !== "string" || b.sid === "") throw new HttpError(400, "expected {sid}");
         return send(res, 200, await this.killSuspended(b.sid));
       }

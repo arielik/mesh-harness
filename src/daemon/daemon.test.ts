@@ -264,6 +264,20 @@ describe("message delivery (plan §6.4)", () => {
     expect(r.json.error).toContain("runs again");
     expect(f.signals ?? []).toEqual([]);
     expect((await http("POST", "/local/kill", { sid: "nope" })).status).toBe(404);
+    expect((await http("POST", "/local/kill", null)).status).toBe(400);
+  });
+
+  it("RL-39 r1 M1: refuses when the pid is no longer this session's Claude (a reused pid)", async () => {
+    await post("session-start", fixture("interactive.SessionStart.startup"));
+    f.stopped = { 4242: true };
+    await observe([live("idle")]);
+    const [s] = await sessions();
+    // The Claude is gone; another stopped process got pid 4242 before the next reconcile.
+    f.agents = [];
+    const r = await http("POST", "/local/kill", { sid: s?.sid });
+    expect(r.status).toBe(409);
+    expect(r.json.error).toContain("is no longer");
+    expect(f.signals ?? []).toEqual([]);
   });
 
   it("never types while a permission dialog is open", async () => {

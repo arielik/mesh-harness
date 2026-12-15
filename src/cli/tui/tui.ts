@@ -23,7 +23,9 @@ export interface JumpResult {
 export function killConfirmText(s: Session, now: number): string {
   const id = s.claudeSessionIds.at(-1);
   const resume = id ? ` Its conversation stays: claude --resume ${id}.` : "";
-  return `Kill ${whoOf(s)} (pid ${s.pid ?? "?"}, suspended, last active ${age(now - s.lastEventAt)} ago)?${resume} y kill · any other key cancels`;
+  // RL-39 r1 M4: a step it holds pauses on the hub once it ends.
+  const step = s.step ? ` It holds step ${s.step}, which pauses.` : "";
+  return `Kill ${whoOf(s)} (pid ${s.pid ?? "?"}, suspended, last active ${age(now - s.lastEventAt)} ago)?${step}${resume} y kill · any other key cancels`;
 }
 
 /** RL-37: why a suspended session can't be jumped to. */

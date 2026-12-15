@@ -33,6 +33,10 @@ export function killCommand(c: CliEnv): Command {
     help: KILL_USAGE,
     summary: "kill a suspended (Ctrl+Z) session's Claude after asking: mesh kill <session> [--yes]",
     async run(args) {
+      if (args.some((x) => x.startsWith("--yes="))) {
+        c.io.err(KILL_USAGE);
+        return 2;
+      }
       const a = parseArgs(args, []);
       const client = new DaemonClient(loadConfig(c.paths));
       const all = (await client.sessions()).sessions.filter((s) => s.state !== "ended");
@@ -46,6 +50,14 @@ export function killCommand(c: CliEnv): Command {
         c.io.out("Suspended sessions (mesh kill <session>):");
         for (const s of suspended) c.io.out(`  ${whoOf(s)}  pid ${s.pid ?? "?"}  ${s.pane ?? "-"}  ${s.sid.slice(0, 8)}`);
         return 0;
+      }
+      // RL-39 r1 M3: a selector that matches several suspended sessions kills none of them.
+      const matches = suspended.filter((x) => findSession([x], target) !== undefined);
+      const exact = matches.filter((x) => x.sid === target || x.name?.toLowerCase() === target.toLowerCase());
+      if (matches.length > 1 && exact.length !== 1) {
+        c.io.err(`several suspended sessions match "${target}"; give one's sid:`);
+        for (const x of matches) c.io.err(`  ${whoOf(x)}  pid ${x.pid ?? "?"}  ${x.sid.slice(0, 8)}`);
+        return 1;
       }
       const s = findSession(suspended, target);
       if (!s) {

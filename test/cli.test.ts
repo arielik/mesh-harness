@@ -751,6 +751,7 @@ describe("mesh kill", () => {
       expect(await t.cmd("kill").run(["twin-9b"])).toBe(0);
       expect(t.out.join("\n")).toContain("Killed twin-9b (pid 4242).");
       expect(signals).toEqual([[4242, "SIGTERM"], [4242, "SIGCONT"]]);
+      expect(await t.cmd("kill").run(["twin-9b", "--yes=no"])).toBe(2);
     } finally {
       await daemon.stop();
       store.close();
