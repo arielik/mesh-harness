@@ -680,7 +680,7 @@ export class Daemon {
     // RL-26: kept headless offers whose offer ended are removed (at start, then hourly).
     every(this.intervals.reconcileMs > 0 ? KEPT_SWEEP_MS : 0, () => this.sweepKeptOffers());
     void this.sweepKeptOffers().catch(() => undefined);
-    // RL-33: the release check (first one 60 s from now, or when a fresh cache turns 6 hours old).
+    // RL-33: the release check (first one 60 s from now, or when a fresh cache turns an hour old).
     this.updates.start();
     if (this.link) {
       this.link.credentials();
