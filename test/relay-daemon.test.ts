@@ -357,7 +357,7 @@ describe("AC-22 run directory", { timeout: 40_000 }, () => {
     const id = await headlessStep(k, { id: "ghost", mode: "headless", agent: "ghost" }, []);
     await offerAndPull(k, id);
     await r.reconcile(k.ann);
-    expect(await until(async () => (await r.stepOf(id)).state === "failed", 5_000)).toBe(true);
+    expect(await r.reconcileUntil(k.ann, async () => (await r.stepOf(id)).state === "failed"), "step failed").toBe(true);
     const st = await r.stepOf(id);
     expect(st.rounds.at(-1)).toMatchObject({ outcome: "fail", summary: `headless run of ${id} did not start: no agent ghost in svc/.claude/agents` });
     expect(st.rounds.at(-1).telemetry?.exit).toBe("crashed");
