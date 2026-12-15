@@ -39,7 +39,7 @@ export async function jump(s: Session, env: Record<string, string | undefined>, 
     return { ok: true, message: `back from ${s.bgId}` };
   }
   // RL-37: the pane of a suspended session shows the program in the shell's foreground now.
-  if (s.suspended) return { ok: false, message: suspendedText(s) };
+  if (s.suspended && s.state !== "ended") return { ok: false, message: suspendedText(s) };
   if (!s.pane) return { ok: false, message: "this session isn't in tmux; switch to its terminal yourself" };
   const mine = serverFromEnv(env.TMUX);
   if (!mine) {

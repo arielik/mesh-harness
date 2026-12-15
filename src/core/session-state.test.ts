@@ -552,6 +552,29 @@ describe("RL-37: suspended processes and duplicate records", () => {
     expect(live.map((s) => [s.sid, s.step, s.name])).toEqual([["sid-2", "G1.a", "kit (develop)"]]);
   });
 
+  it("RL-37 r1 M1: the merged record loses its ids, so a later resume revives the survivor", () => {
+    let sessions = applyObservation(twoRecords(), [entry({ sessionId: "c1" })], ctx(4)).sessions;
+    expect(sessions.find((s) => s.sid === "sid-2")?.claudeSessionIds).toEqual([]);
+    // The process exits, then the person resumes c1 in a new process.
+    sessions = applyObservation(sessions, [], ctx(5)).sessions;
+    sessions = applyHook(sessions, hook("SessionStart", 6, { claudeSessionId: "c1", pid: 300 }), ctx(6)).sessions;
+    const live = sessions.filter((s) => s.state !== "ended");
+    expect(live.map((s) => [s.sid, s.name])).toEqual([["sid-1", "kit (develop)"]]);
+  });
+
+  it("RL-37 r1 M2: two records holding the same step are not merged", () => {
+    const sessions = twoRecords().map((s) => ({ ...s, step: "G1.a" }));
+    expect(applyObservation(sessions, [entry({ sessionId: "c1" })], ctx(4)).sessions.filter((s) => s.state !== "ended")).toHaveLength(2);
+  });
+
+  it("RL-37 r1 N5: an ended session is no longer suspended", () => {
+    let sessions = run([hook("SessionStart", 1)]);
+    sessions = applyObservation(sessions, [entry()], ctx(2), undefined, new Map([[100, true]])).sessions;
+    sessions = applyObservation(sessions, [], ctx(3)).sessions;
+    expect(only(sessions)).toMatchObject({ state: "ended" });
+    expect(only(sessions).suspended).toBeUndefined();
+  });
+
   it("records holding different steps are not merged", () => {
     const sessions = twoRecords().map((s) => ({ ...s, step: s.sid === "sid-1" ? "G1.a" : "G2.b" }));
     expect(applyObservation(sessions, [entry({ sessionId: "c1" })], ctx(4)).sessions.filter((s) => s.state !== "ended")).toHaveLength(2);

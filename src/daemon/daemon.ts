@@ -1128,7 +1128,8 @@ export class Daemon {
       if (!s.pane || !(await interrupt())) return fail("no-pane", name);
       return { state: "delivered", method: "interrupted", acted: true, name };
     }
-    if (s.pane) {
+    // RL-37: a suspended session with no pane on record can still be ended by its pid.
+    if (s.pane || (s.suspended && s.pid !== undefined)) {
       await interrupt();
       if (s.pid === undefined || !this.deps.signal?.(s.pid, "SIGTERM")) return fail("no-pane", name);
       // RL-37: a stopped process takes its SIGTERM only once it continues.

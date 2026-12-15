@@ -415,7 +415,7 @@ export function doctorCommand(c: CliEnv): Command {
 function line(s: Session, now: number): string {
   const g = groupOf(s);
   const what =
-    s.suspended && s.state !== "ended" ? "suspended (Ctrl+Z): fg in its shell to resume" : g === "NEEDS YOU" ? needsLabel(s) : g === "IDLE" && s.lastMessage ? `done: ${s.lastMessage}` : g.toLowerCase();
+    s.suspended && s.state !== "ended" ? `suspended (Ctrl+Z)${s.pane ? ` in ${s.pane}` : ""}: fg in its shell to resume` : g === "NEEDS YOU" ? needsLabel(s) : g === "IDLE" && s.lastMessage ? `done: ${s.lastMessage}` : g.toLowerCase();
   const ago = age(since(s, now));
   const label = s.agent === "opencode" ? `${sessionLabel(s)} [oc]` : sessionLabel(s);
   return `${label.padEnd(24)} ${(s.step ?? "-").padEnd(14)} ${s.state.padEnd(9)} ${ago.padStart(4)}  ${s.pane ?? s.bgId ?? "-"}  ${what}`;

@@ -103,6 +103,7 @@ function setWorking(s: Session): void {
 
 function end(s: Session, now: number, reason: string): void {
   s.state = "ended";
+  delete s.suspended;
   s.endedAt = now;
   s.endedReason = reason;
   delete s.needs;
@@ -402,7 +403,8 @@ export function applyObservation(
  * pid (a hook made a second record while the first had another folder, say), the record that holds
  * a step survives, else the one the reconciler saw, else the one with the newest event; it gains the
  * other's Claude session ids and the name, labels, accept rule and autopilot it lacks. The other ends
- * as `DUPLICATE_REASON` and is hidden. Two records holding different steps are left as they are.
+ * as `DUPLICATE_REASON`, loses its ids and is hidden. A group where more than one record holds a step
+ * is left as it is.
  * Mutates `next`; returns the sids it changed.
  */
 function mergeDuplicates(next: Session[], livePids: ReadonlySet<number>, now: number): string[] {
@@ -416,8 +418,8 @@ function mergeDuplicates(next: Session[], livePids: ReadonlySet<number>, now: nu
   const changed: string[] = [];
   for (const group of byPid.values()) {
     if (group.length < 2) continue;
-    const steps = new Set(group.flatMap((s) => (s.step !== undefined ? [s.step] : [])));
-    if (steps.size > 1) continue;
+    // The hub knows one holder of a step; with two records holding steps, which one it is is unknown here.
+    if (group.filter((s) => s.step !== undefined).length > 1) continue;
     const rank = (s: Session) => (s.step !== undefined ? 2 : 0) + (s.seenByReconciler ? 1 : 0);
     const keep = [...group].sort((a, b) => rank(b) - rank(a) || b.lastEventAt - a.lastEventAt || (a.sid < b.sid ? -1 : 1))[0] as Session;
     for (const dup of group) {
@@ -427,8 +429,9 @@ function mergeDuplicates(next: Session[], livePids: ReadonlySet<number>, now: nu
       if (keep.labels === undefined && dup.labels !== undefined) keep.labels = dup.labels;
       if (keep.accept === undefined && dup.accept !== undefined) keep.accept = dup.accept;
       if (keep.autopilot === undefined && dup.autopilot !== undefined) keep.autopilot = dup.autopilot;
-      if (keep.step === undefined && dup.step !== undefined) keep.step = dup.step;
       end(dup, now, DUPLICATE_REASON);
+      // Its ids now belong to the survivor: a later resume of one of them must not revive this record.
+      dup.claudeSessionIds = [];
       changed.push(dup.sid);
     }
     changed.push(keep.sid);
