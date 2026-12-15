@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 690" width="1100" height="690" role="img" aria-labelledby="t d" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#1f2933">
+  <title id="t">Agent-to-agent messaging: architecture</title>
+  <desc id="d">Sessions call mesh MCP tools; the daemon routes a message locally or through the hub; the hub sends a wake hint and the receiving daemon pulls its inbox and delivers by Stop hook, paste, wake or the OpenCode plugin; the person sees and controls every thread. Both machines belong to one user.</desc>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f2933"/></marker>
+    <marker id="arrm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7b8794"/></marker>
+  </defs>
+  <rect x="0" y="0" width="1100" height="690" fill="#fbfcfd"/>
+  <text x="30" y="34" font-size="18" font-weight="bold">Agent-to-agent messaging: who talks to whom</text>
+  <text x="30" y="54" font-size="12.5" fill="#52606d">Sessions never talk to each other directly. The daemon is the first hop (local route: AM-1a); the hub carries a message between machines (AM-1b).</text>
+  <rect x="380" y="76" width="340" height="172" rx="8" fill="#efe9fb" stroke="#7557b8" stroke-width="1.5"/>
+  <text x="392" y="96" font-weight="bold">Hub (team hub, or the local hub in Solo)</text>
+  <text x="392" y="120" font-size="11.5" font-family="Menlo, Consolas, monospace">POST /v1/messages {fromSid, thread, replyTo}</text>
+  <text x="392" y="144" font-size="11.5" font-family="Menlo, Consolas, monospace">GET /v1/peers   GET /v1/threads</text>
+  <text x="392" y="168">checks: sender, visibility, consent, hops, rate</text>
+  <text x="392" y="192">inbox per machine, with expiry</text>
+  <text x="392" y="216">events without text: message.sent, thread.*</text>
+  <rect x="30" y="290" width="490" height="320" rx="12" fill="#ffffff" stroke="#9aa5b1" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="46" y="312" font-weight="bold" fill="#52606d">Machine m1 (user ada)</text>
+  <rect x="580" y="290" width="490" height="320" rx="12" fill="#ffffff" stroke="#9aa5b1" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="596" y="312" font-weight="bold" fill="#52606d">Machine m2 (user ada)</text>
+  <rect x="50" y="326" width="195" height="64" rx="8" fill="#e3f0fb" stroke="#3b7cc0" stroke-width="1.5"/>
+  <text x="147.5" y="354" text-anchor="middle" font-weight="bold">Session api</text>
+  <text x="147.5" y="371" text-anchor="middle" font-size="11.5">Claude Code + mesh MCP shim</text>
+  <rect x="305" y="326" width="195" height="64" rx="8" fill="#e3f0fb" stroke="#3b7cc0" stroke-width="1.5"/>
+  <text x="402.5" y="354" text-anchor="middle" font-weight="bold">Session web</text>
+  <text x="402.5" y="371" text-anchor="middle" font-size="11.5">OpenCode + mesh MCP shim</text>
+  <rect x="700" y="326" width="200" height="64" rx="8" fill="#e3f0fb" stroke="#3b7cc0" stroke-width="1.5"/>
+  <text x="800" y="354" text-anchor="middle" font-weight="bold">Session perf</text>
+  <text x="800" y="371" text-anchor="middle" font-size="11.5">Claude Code + mesh MCP shim</text>
+  <rect x="50" y="446" width="450" height="146" rx="8" fill="#e6f4ea" stroke="#3d8b57" stroke-width="1.5"/>
+  <text x="62" y="466" font-weight="bold">Daemon (mesh up)</text>
+  <text x="62" y="491">one policy: consent, hops, rates, agent-turn budget</text>
+  <text x="62" y="516">message queue (daemon.db): from, thread, origin</text>
+  <text x="62" y="541">delivery: Stop hook, paste, wake; OpenCode plugin</text>
+  <text x="62" y="566">redaction before text leaves the machine</text>
+  <rect x="600" y="446" width="450" height="146" rx="8" fill="#e6f4ea" stroke="#3d8b57" stroke-width="1.5"/>
+  <text x="612" y="466" font-weight="bold">Daemon (mesh up)</text>
+  <text x="612" y="491">one policy: consent, hops, rates, agent-turn budget</text>
+  <text x="612" y="516">message queue (daemon.db): from, thread, origin</text>
+  <text x="612" y="541">delivery: Stop hook, paste, wake; OpenCode plugin</text>
+  <text x="612" y="566">redaction before text leaves the machine</text>
+  <line x1="110" y1="390" x2="110" y2="444" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arr)"/>
+  <circle cx="110" cy="417" r="10" fill="#3b7cc0"/>
+  <text x="110" y="421.5" text-anchor="middle" font-size="12" font-weight="bold" fill="#ffffff">1</text>
+  <text x="126" y="414" font-size="11.5" font-family="Menlo, Consolas, monospace">mesh_send</text>
+  <text x="126" y="429" font-size="11" fill="#52606d">/local/mcp</text>
+  <line x1="430" y1="444" x2="430" y2="392" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arr)"/>
+  <circle cx="430" cy="418" r="10" fill="#3d8b57"/>
+  <text x="430" y="422.5" text-anchor="middle" font-size="12" font-weight="bold" fill="#ffffff">2</text>
+  <text x="416" y="414" text-anchor="end" font-size="11.5">local route</text>
+  <text x="416" y="429" text-anchor="end" font-size="11" fill="#52606d">works offline</text>
+  <path d="M275,444 L275,162 L378,162" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arr)"/>
+  <circle cx="275" cy="250" r="10" fill="#3b7cc0"/>
+  <text x="275" y="254.5" text-anchor="middle" font-size="12" font-weight="bold" fill="#ffffff">3</text>
+  <text x="262" y="220" text-anchor="end" font-size="11.5">hub route</text>
+  <text x="262" y="235" text-anchor="end" font-size="11" font-family="Menlo, Consolas, monospace">POST /v1/messages</text>
+  <text x="262" y="250" text-anchor="end" font-size="11" fill="#52606d">(device token)</text>
+  <path d="M722,140 L1015,140 L1015,444" fill="none" stroke="#1f2933" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arr)"/>
+  <circle cx="1015" cy="235" r="10" fill="#3b7cc0"/>
+  <text x="1015" y="239.5" text-anchor="middle" font-size="12" font-weight="bold" fill="#ffffff">4</text>
+  <text x="1030" y="231" font-size="11.5">wake hint</text>
+  <text x="1030" y="246" font-size="11" fill="#52606d">(SSE)</text>
+  <path d="M965,444 L965,185 L722,185" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arr)"/>
+  <circle cx="965" cy="275" r="10" fill="#3b7cc0"/>
+  <text x="965" y="279.5" text-anchor="middle" font-size="12" font-weight="bold" fill="#ffffff">5</text>
+  <text x="951" y="271" text-anchor="end" font-size="11" font-family="Menlo, Consolas, monospace">GET /v1/inbox</text>
+  <text x="951" y="286" text-anchor="end" font-size="11" fill="#52606d">then ack</text>
+  <line x1="800" y1="444" x2="800" y2="392" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arr)"/>
+  <circle cx="800" cy="418" r="10" fill="#3d8b57"/>
+  <text x="800" y="422.5" text-anchor="middle" font-size="12" font-weight="bold" fill="#ffffff">6</text>
+  <text x="816" y="414" font-size="11.5">deliver</text>
+  <text x="816" y="429" font-size="11" fill="#52606d">with provenance</text>
+  <rect x="30" y="628" width="1040" height="44" rx="8" fill="#fdf3d7" stroke="#b7862a" stroke-width="1.5"/>
+  <text x="550" y="654.5" text-anchor="middle" font-size="12.5">The person: mesh threads, mesh thread pause | resume | close, mesh session mute, the TUI, the web Mine tab. Every thread is readable and stoppable.</text>
+</svg>

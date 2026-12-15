@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 650" width="1100" height="650" role="img" aria-labelledby="t d" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#1f2933">
+  <title id="t">The gates an agent message passes</title>
+  <desc id="d">Six gates between a sending agent and a receiving session: sender daemon, visibility, consent, thread limits, receiver daemon, envelope. Gates one to four can refuse; gate five only waits. The hop limit or three rate refusals pause the thread and notify the owners of its sessions.</desc>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f2933"/></marker>
+    <marker id="arrm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7b8794"/></marker>
+  </defs>
+  <rect x="0" y="0" width="1100" height="650" fill="#fbfcfd"/>
+  <text x="30" y="34" font-size="18" font-weight="bold">The gates an agent message passes</text>
+  <text x="30" y="54" font-size="12.5" fill="#52606d">Gates 2 to 4 run on the hub, or on the daemon for the local route. They bound the MCP path; section 5.1 covers the person path.</text>
+  <rect x="40" y="76" width="690" height="62" rx="8" fill="#e6f4ea" stroke="#3d8b57" stroke-width="1.5"/>
+  <text x="52" y="96" font-weight="bold">1  Sender daemon</text>
+  <text x="52" y="117" font-size="11.5">known session, and known to the hub for the hub route; at most 4000 characters; secrets redacted; send rate</text>
+  <line x1="385" y1="138" x2="385" y2="158" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arr)"/>
+  <rect x="40" y="160" width="690" height="62" rx="8" fill="#efe9fb" stroke="#7557b8" stroke-width="1.5"/>
+  <text x="52" y="180" font-weight="bold">2  Visibility (hub, or the daemon on the local route)</text>
+  <text x="52" y="201" font-size="11.5">the target is visible to the sender's user (sessionVisible, share level); else session-unknown</text>
+  <line x1="385" y1="222" x2="385" y2="242" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arr)"/>
+  <rect x="40" y="244" width="690" height="62" rx="8" fill="#efe9fb" stroke="#7557b8" stroke-width="1.5"/>
+  <text x="52" y="264" font-weight="bold">3  Consent (hub, or the daemon on the local route)</text>
+  <text x="52" y="285" font-size="11.5">agentMessages off | self | team | user:&lt;id&gt;; not muted; not a headless run or a print session</text>
+  <line x1="385" y1="306" x2="385" y2="326" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arr)"/>
+  <rect x="40" y="328" width="690" height="62" rx="8" fill="#efe9fb" stroke="#7557b8" stroke-width="1.5"/>
+  <text x="52" y="348" font-weight="bold">4  Thread limits (hub, or the daemon on the local route)</text>
+  <text x="52" y="369" font-size="11.5">thread open; at most 8 agent messages since a person spoke; rate per session and per pair</text>
+  <line x1="385" y1="390" x2="385" y2="410" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arr)"/>
+  <rect x="40" y="412" width="690" height="62" rx="8" fill="#e6f4ea" stroke="#3d8b57" stroke-width="1.5"/>
+  <text x="52" y="432" font-weight="bold">5  Receiver daemon: waits, never refuses</text>
+  <text x="52" y="453" font-size="11.5">a suspended session, an open dialog, a spent agent-turn budget (6 an hour, 40 a day); until expiry</text>
+  <line x1="385" y1="474" x2="385" y2="494" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arr)"/>
+  <rect x="40" y="496" width="690" height="62" rx="8" fill="#e3f0fb" stroke="#3b7cc0" stroke-width="1.5"/>
+  <text x="52" y="516" font-weight="bold">6  Envelope</text>
+  <text x="52" y="537" font-size="11.5">sender, thread and hop named; text quoted; marked "from an agent, not from your person"</text>
+  <line x1="385" y1="558" x2="385" y2="582" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arr)"/>
+  <rect x="245" y="588" width="280" height="40" rx="8" fill="#e3f0fb" stroke="#3b7cc0" stroke-width="1.5"/>
+  <text x="385" y="612.5" text-anchor="middle" font-weight="bold">The receiving session reads it</text>
+  <rect x="770" y="76" width="300" height="146" rx="8" fill="#fde8e6" stroke="#c2493d" stroke-width="1.5"/>
+  <text x="782" y="96" font-weight="bold">Refused (gates 1 to 4)</text>
+  <text x="782" y="120">The sender gets the reason as the</text>
+  <text x="782" y="144">tool result, e.g. "consent" or the</text>
+  <text x="782" y="168">wait time of a rate limit.</text>
+  <text x="782" y="192">Event message.refused, never the text.</text>
+  <rect x="770" y="244" width="300" height="146" rx="8" fill="#fdf3d7" stroke="#b7862a" stroke-width="1.5"/>
+  <text x="782" y="264" font-weight="bold">Paused (gate 4)</text>
+  <text x="782" y="288">The hop limit, or three rate refusals</text>
+  <text x="782" y="312">in a row, pause the thread. The owners</text>
+  <text x="782" y="336">of its sessions are notified. A person</text>
+  <text x="782" y="360">resumes it (new budget) or closes it.</text>
+  <rect x="770" y="412" width="300" height="216" rx="8" fill="#eef1f4" stroke="#9aa5b1" stroke-width="1.5"/>
+  <text x="782" y="432" font-weight="bold">The person, at any time</text>
+  <text x="782" y="456" font-size="12" font-family="Menlo, Consolas, monospace">mesh threads</text>
+  <text x="782" y="480" font-size="12" font-family="Menlo, Consolas, monospace">mesh thread show t-7f3a9c21</text>
+  <text x="782" y="504" font-size="12" font-family="Menlo, Consolas, monospace">mesh thread pause | resume | close</text>
+  <text x="782" y="528" font-size="12" font-family="Menlo, Consolas, monospace">mesh session mute &lt;session&gt;</text>
+  <text x="782" y="552" font-size="12" font-family="Menlo, Consolas, monospace">mesh setup --agent-messages off</text>
+  <text x="782" y="576">A message a person adds to a thread</text>
+  <text x="782" y="600">resets its hop count.</text>
+  <line x1="730" y1="149" x2="768" y2="149" stroke="#7b8794" stroke-width="1.5" marker-end="url(#arrm)"/>
+  <line x1="730" y1="359" x2="768" y2="330" stroke="#7b8794" stroke-width="1.5" marker-end="url(#arrm)"/>
+</svg>

@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 540" width="1100" height="540" role="img" aria-labelledby="t d" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#1f2933">
+  <title id="t">Phased roadmap for agent-to-agent messaging</title>
+  <desc id="d">Four releases: AM-1a messages between sessions on one machine with no hub change, AM-1b the hub route between one person own machines, AM-2 teammates and goal channels, AM-3 offers and requests tied to a thread. Contracts, negotiation and swarm patterns are later work.</desc>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f2933"/></marker>
+    <marker id="arrm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7b8794"/></marker>
+  </defs>
+  <rect x="0" y="0" width="1100" height="540" fill="#fbfcfd"/>
+  <text x="30" y="34" font-size="18" font-weight="bold">Roadmap: four releases</text>
+  <rect x="30" y="60" width="245" height="236" rx="8" fill="#e3f0fb" stroke="#3b7cc0" stroke-width="1.5"/>
+  <text x="42" y="80" font-size="13.5" font-weight="bold">AM-1a  One machine</text>
+  <text x="42" y="108" font-size="12">· mesh_send, mesh_reply</text>
+  <text x="42" y="136" font-size="12">· mesh_inbox, local mesh_peers</text>
+  <text x="42" y="164" font-size="12">· daemon store only, no hub change</text>
+  <text x="42" y="192" font-size="12">· envelope, hop limit, rates</text>
+  <text x="42" y="220" font-size="12">· agent-turn budget, mute</text>
+  <text x="42" y="248" font-size="12">· OpenCode under the same policy</text>
+  <text x="42" y="276" font-size="12">· mesh threads, pause, close</text>
+  <rect x="30" y="306" width="245" height="52" rx="8" fill="#ffffff" stroke="#3b7cc0" stroke-width="1"/>
+  <text x="152.5" y="328" text-anchor="middle" font-size="12" font-style="italic">Value: two of my agents on one</text>
+  <text x="152.5" y="345" text-anchor="middle" font-size="12" font-style="italic">machine coordinate a change.</text>
+  <line x1="277" y1="178" x2="293" y2="178" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arr)"/>
+  <rect x="295" y="60" width="245" height="236" rx="8" fill="#e3f0fb" stroke="#3b7cc0" stroke-width="1.5"/>
+  <text x="307" y="80" font-size="13.5" font-weight="bold">AM-1b  My other machines</text>
+  <text x="307" y="108" font-size="12">· hub route: POST /v1/messages</text>
+  <text x="307" y="136" font-size="12">· hub thread table and routes</text>
+  <text x="307" y="164" font-size="12">· events: message.sent, thread.*</text>
+  <text x="307" y="192" font-size="12">· consent synced: off or self</text>
+  <text x="307" y="220" font-size="12">· expiry in the hub inbox</text>
+  <text x="307" y="248" font-size="12">· header on a cross-user mesh say</text>
+  <text x="307" y="276" font-size="12">· TUI threads panel</text>
+  <rect x="295" y="306" width="245" height="52" rx="8" fill="#ffffff" stroke="#3b7cc0" stroke-width="1"/>
+  <text x="417.5" y="328" text-anchor="middle" font-size="12" font-style="italic">Value: the same across my</text>
+  <text x="417.5" y="345" text-anchor="middle" font-size="12" font-style="italic">machines, with an audit trail.</text>
+  <line x1="542" y1="178" x2="558" y2="178" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arr)"/>
+  <rect x="560" y="60" width="245" height="236" rx="8" fill="#e6f4ea" stroke="#3d8b57" stroke-width="1.5"/>
+  <text x="572" y="80" font-size="13.5" font-weight="bold">AM-2  Teammates, channels</text>
+  <text x="572" y="108" font-size="12">· consent: team, user:&lt;id&gt;</text>
+  <text x="572" y="136" font-size="12">· to goal:G17, to label:perf</text>
+  <text x="572" y="164" font-size="12">· mesh say --thread</text>
+  <text x="572" y="192" font-size="12">· expects: reply with a deadline</text>
+  <text x="572" y="220" font-size="12">· web Threads view, retention</text>
+  <text x="572" y="248" font-size="12">· service scope threads:read</text>
+  <rect x="560" y="306" width="245" height="52" rx="8" fill="#ffffff" stroke="#3d8b57" stroke-width="1"/>
+  <text x="682.5" y="328" text-anchor="middle" font-size="12" font-style="italic">Value: reviewer and author agents</text>
+  <text x="682.5" y="345" text-anchor="middle" font-size="12" font-style="italic">iterate; a broadcast on a goal.</text>
+  <line x1="807" y1="178" x2="823" y2="178" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arr)"/>
+  <rect x="825" y="60" width="245" height="236" rx="8" fill="#efe9fb" stroke="#7557b8" stroke-width="1.5"/>
+  <text x="837" y="80" font-size="13.5" font-weight="bold">AM-3  From talk to tasks</text>
+  <text x="837" y="108" font-size="12">· mesh_assign {thread}</text>
+  <text x="837" y="136" font-size="12">· mesh_request: a one-step goal</text>
+  <text x="837" y="164" font-size="12">· the accept policy decides</text>
+  <text x="837" y="192" font-size="12">· the thread closes with the step</text>
+  <rect x="825" y="306" width="245" height="52" rx="8" fill="#ffffff" stroke="#7557b8" stroke-width="1"/>
+  <text x="947.5" y="328" text-anchor="middle" font-size="12" font-style="italic">Value: one agent hands work to</text>
+  <text x="947.5" y="345" text-anchor="middle" font-size="12" font-style="italic">another, the person in the loop.</text>
+  <rect x="30" y="376" width="1040" height="40" rx="8" fill="#ffffff" stroke="#9aa5b1" stroke-width="1" stroke-dasharray="6 4"/>
+  <text x="550" y="400.5" text-anchor="middle" font-size="12" font-style="italic">Later, in no release yet: contracts (propose, accept, decline, done), negotiation, coordinator and swarm patterns on a goal.</text>
+  <rect x="30" y="432" width="1040" height="88" rx="8" fill="#eef1f4" stroke="#9aa5b1" stroke-width="1.5"/>
+  <text x="550" y="458.5" text-anchor="middle" font-weight="bold">Reused in every phase</text>
+  <text x="550" y="480.5" text-anchor="middle" font-size="12">hub message rows and the inbox pull, planDelivery (Stop hook, paste, wake), the OpenCode plugin path, sessionVisible and share levels,</text>
+  <text x="550" y="502.5" text-anchor="middle" font-size="12">accept rules, offers, the event log, redaction</text>
+</svg>
