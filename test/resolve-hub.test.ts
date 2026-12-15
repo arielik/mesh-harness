@@ -2,7 +2,7 @@
 // Written from the spec's contract (docs/specs/RL-40.md). Items by fp, steps by id, events by type.
 
 import { afterEach, describe, expect, it } from "vitest";
-import { acc, fF, fG, fpR, IF, IG, LIN, Sk, type Json, type Person } from "./helpers/sink-kit.ts";
+import { acc, AUDIT, DAY_MS, disp, fF, fG, fpR, IF, IG, LIN, NOV19, Sk, TRIAGE, type Json, type Person } from "./helpers/sink-kit.ts";
 
 let k: Sk;
 afterEach(async () => {
@@ -88,5 +88,35 @@ describe("RL-40 resolve one finding", { timeout: 120_000 }, () => {
     await refused(k.ann, { lineage: LIN(), fp: fF }, 400);
     await refused(k.carol, { lineage: LIN(), fp: fF, evidence: EV }, 403);
     await refused(k.bob.login.token, { lineage: LIN(), fp: fF, evidence: EV }, 403);
+    // A dismissed or deferred item is a decision, not a finding to resolve: 409.
+    const G2 = await k.run({ steps: [AUDIT, TRIAGE({ may_set: ["dismissed", "deferred"] })] });
+    await k.raise(G2, [IF, IG]);
+    await k.file(G2, [disp(fF, "dismissed"), disp(fG, "deferred", { until: new Date(NOV19 + 7 * DAY_MS).toISOString().slice(0, 10) })], { stage: "triage" });
+    const decided = await k.world();
+    for (const [f, state] of [
+      [fF, "dismissed"],
+      [fG, "deferred"],
+    ] as const) {
+      const res = await resolve(k.ann, { lineage: LIN(), fp: f, evidence: EV });
+      expect(res.status, JSON.stringify(res.json)).toBe(409);
+      expect(res.json.error).toBe(`${f} is ${state}; nothing to resolve`);
+      await k.w.flush();
+      expect(await k.world()).toStrictEqual(decided);
+    }
+  });
+
+  it("AC-6 a later complete audit that no longer raises a resolved item leaves it as it is", async () => {
+    const { rG } = await filedFG();
+    await resolveOk(k.ann, { lineage: LIN(), fp: fG, evidence: EV });
+    const history = ((await k.item(fG)).history as Json[]).length;
+    const notes = await k.notes(rG);
+    k.tick();
+    const G2 = await k.run();
+    await k.raise(G2, [IF]);
+    expect((await k.item(fG)).state).toBe("resolved");
+    expect(((await k.item(fG)).history as Json[]).length, "no second resolved entry").toBe(history);
+    expect(await k.notes(rG), "no second note").toStrictEqual(notes);
+    const recorded = await k.ev("review.recorded", (e) => e.step === G2.audit);
+    expect(recorded.at(-1)?.payload?.fold?.resolved, "not counted again").toBe(0);
   });
 });

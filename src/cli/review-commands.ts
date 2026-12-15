@@ -10,8 +10,11 @@ import type { Command } from "./commands.ts";
 import { parseArgs, type CliEnv } from "./context.ts";
 import { HubCallError, HubClient } from "./hub-client.ts";
 
-/** The lineage named by a step: its latest review record's, else (a consuming step) its run's. */
-async function lineageOfStep(hub: HubClient, id: string): Promise<string | undefined> {
+/**
+ * The lineage named by a step: its latest review record's, else (a consuming step) its run's, else
+ * (RL-40, a clean-audit finding step) its finding's, with the finding's fp and where it moved.
+ */
+async function lineageOfStep(hub: HubClient, id: string): Promise<{ lineage: string; finding?: { fp: string; movedTo?: string | undefined } } | undefined> {
   const latest = async (step: string): Promise<StoredReview | undefined> => {
     try {
       return (await hub.get<{ reviews: StoredReview[] }>(`/v1/steps/${encodeURIComponent(step)}/reviews`)).reviews.at(-1);
@@ -21,7 +24,7 @@ async function lineageOfStep(hub: HubClient, id: string): Promise<string | undef
     }
   };
   const own = await latest(id);
-  if (own) return own.lineage;
+  if (own) return { lineage: own.lineage };
   let step: Step;
   try {
     step = (await hub.get<StepView>(`/v1/steps/${encodeURIComponent(id)}`)).context.step;
@@ -29,10 +32,12 @@ async function lineageOfStep(hub: HubClient, id: string): Promise<string | undef
     if (e instanceof HubCallError && e.status === 404) return undefined;
     throw e;
   }
+  if (step.finding) return { lineage: step.finding.lineage, finding: { fp: step.finding.fp, movedTo: step.movedTo } };
   if (!step.policy?.consumes) return undefined;
   const { steps } = await hub.get<{ steps: Step[] }>(`/v1/steps?goal=${encodeURIComponent(step.goal)}`);
   const run = runOf(step, steps, (s) => s.policy);
-  return run ? (await latest(run.id))?.lineage : undefined;
+  const lineage = run ? (await latest(run.id))?.lineage : undefined;
+  return lineage ? { lineage } : undefined;
 }
 
 /** RL-4: the prompt a debrief session starts with. */
@@ -171,9 +176,10 @@ async function itemsRetarget(c: CliEnv, args: readonly string[], usage: string):
 /** RL-40: `mesh items resolve <lineage | step id> <fp> --evidence "<text>" [--json]`. */
 async function itemsResolve(c: CliEnv, args: readonly string[], usage: string): Promise<number> {
   const a = parseArgs(args, ["evidence"]);
-  const [target, fp] = a.positional;
+  const [target, given] = a.positional;
   const evidence = a.str("evidence")?.trim();
-  if (!target || !fp || !evidence) {
+  // The fp may be left out only after a step id (a finding step names its own).
+  if (!target || (!given && target.includes("|")) || !evidence) {
     c.io.err(usage);
     return 2;
   }
@@ -183,10 +189,24 @@ async function itemsResolve(c: CliEnv, args: readonly string[], usage: string): 
   }
   try {
     const hub = HubClient.from(c.paths);
-    const lineage = target.includes("|") ? target : await lineageOfStep(hub, target);
-    if (!lineage) {
+    const named = target.includes("|") ? { lineage: target } : await lineageOfStep(hub, target);
+    if (!named) {
       c.io.err(`${target} has no review record`);
       return 1;
+    }
+    const { lineage, finding } = named;
+    if (finding?.movedTo !== undefined) {
+      c.io.err(`${target} was moved to ${finding.movedTo}; resolve that step`);
+      return 1;
+    }
+    if (finding && given && given !== finding.fp) {
+      c.io.err(`${target} is the finding step of ${finding.fp}, not ${given}`);
+      return 1;
+    }
+    const fp = given ?? finding?.fp;
+    if (!fp) {
+      c.io.err(usage);
+      return 2;
     }
     const r = await hub.post<ResolveItemResult>("/v1/items/resolve", { lineage, fp, evidence });
     if (a.has("json")) c.io.out(JSON.stringify(r, null, 2));
@@ -202,10 +222,10 @@ async function itemsResolve(c: CliEnv, args: readonly string[], usage: string): 
 
 export function itemsCommand(c: CliEnv): Command {
   const usage = [
-    "usage: mesh items <lineage key | step id> [--all] [--json]",
+    "usage: mesh items <lineage key | step id | finding step id> [--all] [--json]",
     "       mesh items sink <lineage> --topic <t> [--min-severity S2] [--dry-run]",
     "       mesh items retarget <lineage> (<fp>… | --all) (--repo <r> | --from-key-path) [--dry-run]",
-    '       mesh items resolve <lineage | step id> <fp> --evidence "<text>" [--json]',
+    '       mesh items resolve (<lineage | review step id> <fp> | <finding step id>) --evidence "<text>" [--json]',
   ].join("\n");
   return {
     name: "items",
@@ -224,12 +244,15 @@ export function itemsCommand(c: CliEnv): Command {
       }
       try {
         const hub = HubClient.from(c.paths);
-        const lineage = target.includes("|") ? target : await lineageOfStep(hub, target);
-        if (!lineage) {
+        const named = target.includes("|") ? { lineage: target } : await lineageOfStep(hub, target);
+        if (!named) {
           c.io.err(`${target} has no review record`);
           return 1;
         }
+        const { lineage, finding } = named;
         const r = await hub.get<{ lineage: string; items: ConsumedItem[] }>(`/v1/items?lineage=${encodeURIComponent(lineage)}`);
+        // RL-40: a finding step lists only its own item.
+        if (finding) r.items = r.items.filter((i) => i.fp === finding.fp);
         if (a.has("json")) {
           c.io.out(JSON.stringify(r, null, 2));
           return 0;

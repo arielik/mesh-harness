@@ -488,6 +488,15 @@ const machineFrom = (r: MachineDbRow): MachineRow => {
 /** RL-19: the most values of one `IN (…)` list. */
 const IN_CHUNK = 500;
 
+/** The item history kinds this release reads. */
+const HISTORY_KINDS: ReadonlySet<unknown> = new Set(["fold", "disposition", "revert", "resolve"]);
+
+/** RL-40: a stored history entry, or undefined for a kind a newer hub wrote (skipped, never thrown on). */
+function historyEntry(value: string): ItemHistoryEntry | undefined {
+  const raw = JSON.parse(value) as { kind?: unknown };
+  return HISTORY_KINDS.has(raw.kind) ? ItemHistoryEntry.parse(raw) : undefined;
+}
+
 export class HubStore {
   readonly db: Db;
 
@@ -1207,19 +1216,25 @@ export class HubStore {
       fp === undefined
         ? await this.db.all<{ value: string }>("SELECT value FROM item_history WHERE lineage = ? ORDER BY seq", lineage)
         : await this.db.all<{ value: string }>("SELECT value FROM item_history WHERE lineage = ? AND fp = ? ORDER BY seq", lineage, fp);
-    return rows.map((r) => ItemHistoryEntry.parse(JSON.parse(r.value)));
+    return rows.flatMap((r) => historyEntry(r.value) ?? []);
   }
 
   /** RL-12: the history of a lineage with each entry's fingerprint, in insertion order (indexed). */
   async lineageHistory(lineage: string): Promise<{ fp: string; entry: ItemHistoryEntry }[]> {
     const rows = await this.db.all<{ fp: string; value: string }>("SELECT fp, value FROM item_history WHERE lineage = ? ORDER BY seq", lineage);
-    return rows.map((r) => ({ fp: r.fp, entry: ItemHistoryEntry.parse(JSON.parse(r.value)) }));
+    return rows.flatMap((r) => {
+      const entry = historyEntry(r.value);
+      return entry ? [{ fp: r.fp, entry }] : [];
+    });
   }
 
   /** RL-6: the whole item history (every lineage and item) in one ordered read, insertion order. */
   async listItemHistory(): Promise<{ lineage: string; fp: string; entry: ItemHistoryEntry }[]> {
     const rows = await this.db.all<{ lineage: string; fp: string; value: string }>("SELECT lineage, fp, value FROM item_history ORDER BY seq");
-    return rows.map((r) => ({ lineage: r.lineage, fp: r.fp, entry: ItemHistoryEntry.parse(JSON.parse(r.value)) }));
+    return rows.flatMap((r) => {
+      const entry = historyEntry(r.value);
+      return entry ? [{ lineage: r.lineage, fp: r.fp, entry }] : [];
+    });
   }
 
   /** The disposition entries of the item history, in insertion order. */
@@ -1250,8 +1265,8 @@ export class HubStore {
     const sql = `SELECT lineage, fp, value FROM item_history ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY seq`;
     const out: DispositionRow[] = [];
     for (const r of await this.db.all<{ lineage: string; fp: string; value: string }>(sql, ...args)) {
-      const e = ItemHistoryEntry.parse(JSON.parse(r.value));
-      if (e.kind !== "disposition" || (f.goal !== undefined && e.goal !== f.goal)) continue;
+      const e = historyEntry(r.value);
+      if (e?.kind !== "disposition" || (f.goal !== undefined && e.goal !== f.goal)) continue;
       if (f.since !== undefined && e.at < f.since) continue;
       out.push(
         DispositionRow.parse({

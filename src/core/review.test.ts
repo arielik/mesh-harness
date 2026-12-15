@@ -271,7 +271,8 @@ describe("AC-06 foldItems", () => {
     }
   });
 
-  it.each(["open", "confirmed", "dismissed", "deferred", "accepted", "resolved"])("test_AC06_resolve_complete from %s", (state) => {
+  // RL-40: an item already `resolved` (by `mesh items resolve`) is left out; test/resolve-hub.test.ts AC-6.
+  it.each(["open", "confirmed", "dismissed", "deferred", "accepted"])("test_AC06_resolve_complete from %s", (state) => {
     const f = fold({ items: [{ fp: "a" }], previous: ["a", "b"], rows: { a: { state: "open" }, b: { state, until: "2027-01-01" } } });
     expect(f.resolved).toStrictEqual(["b"]);
     expect(f.states.get("b")).toBe("resolved");

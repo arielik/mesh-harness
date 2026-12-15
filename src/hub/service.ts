@@ -7786,6 +7786,7 @@ export class HubService {
       if (!allowed) throw new HubError(403, `only an admin, the owner of the lineage's newest goal or of a clean-audit goal with its steps can resolve items of ${lineage}`);
       const out: ResolveItemResult = { fp, title: row.title, from: row.state, changed: false, closed: [], noted: [] };
       if (row.state === "resolved") return out;
+      if (row.state === "dismissed" || row.state === "deferred") throw new HubError(409, `${fp} is ${row.state}; nothing to resolve`);
       const now = this.now();
       const by = actor.userId;
       await this.store.saveItem({ ...row, state: "resolved" });

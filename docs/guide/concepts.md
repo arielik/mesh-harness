@@ -935,15 +935,22 @@ move, held step and note. Run it with `--dry-run` first. An admin, the owner of 
 goal, or the owner of a clean-audit goal that holds a live finding step of the lineage (not one
 moved away) may run it.
 
-**`mesh items resolve`** (RL-40, feature `items-resolve`). `mesh items resolve <lineage | step id>
-<fp> --evidence "<text>" [--json]` resolves one item fixed outside an audit (a commit, a closed backlog
-row) without waiting for the next complete audit: the item becomes `resolved` with a history entry
-of kind `resolve` (`by`, `evidence`), its ready or blocked finding steps close `done` with the summary
-`resolved by <you>: <evidence>`, and its held or failed ones get that text as a note. The evidence is
-required (1-500 characters). It prints `resolved <fp> "<title>"; closed <n> finding steps; noted <m>
-held steps`, or `already resolved` (nothing written). The same people as for `mesh items retarget`
-may run it (`POST /v1/items/resolve`). A later audit that still raises the finding marks it
-`regression` and opens it again.
+**`mesh items resolve`** (RL-40, feature `items-resolve`). `mesh items resolve <lineage | review step
+id> <fp> --evidence "<text>" [--json]`, or `mesh items resolve <finding step id> --evidence "<text>"`
+(the fp is the finding step's own), resolves one item fixed outside an audit (a commit, a closed
+backlog row) without waiting for the next complete audit: the item becomes `resolved` with a history
+entry of kind `resolve` (`by`, `evidence`), its ready or blocked finding steps close `done` with the
+summary `resolved by <you>: <evidence>`, and its held or failed ones get that text as a note. A
+`resolve` entry's `goal`, `step` and `round` are those of the record that last raised the item, not
+the resolver's (the resolver is `by`). The evidence is required (1-500 characters). It prints
+`resolved <fp> "<title>"; closed <n> finding steps; noted <m> held steps`, or `already resolved`
+(nothing written). A `dismissed` or `deferred` item is refused (409 `<fp> is <state>; nothing to
+resolve`): it is a decision, not a fix. A finding step that was moved away is refused with the step
+it moved to. The same people as for `mesh items retarget` may run it (`POST /v1/items/resolve`). A
+later audit that still raises the finding marks it `regression` and opens it again; a later complete
+audit that no longer raises it leaves it as it is (no second `resolved` entry, not counted in the
+fold). `mesh items <finding step id>` lists only that step's item (with `--json`, the same reply with
+`items` holding that one item).
 
 **Severity order.** Ready lists (`mesh next`, `mesh_next`, the TUI) keep their order, except that
 within each goal its finding steps are sorted by severity (`S1` first, then their previous order) in
