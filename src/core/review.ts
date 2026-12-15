@@ -223,7 +223,8 @@ export function foldItems(o: {
   }
   if (o.complete && o.previous) {
     for (const fp of new Set(o.previous)) {
-      if (marks.has(fp)) continue;
+      // RL-40: an item resolved since the base record (`mesh items resolve`) stays as it is.
+      if (marks.has(fp) || o.rows.get(fp)?.state === "resolved") continue;
       states.set(fp, "resolved");
       resolved.push(fp);
     }

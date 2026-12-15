@@ -1088,6 +1088,18 @@ function contract(d: Driver) {
       expect(await fps({ step: "G2.validate" })).toStrictEqual(["y@G2.validate"]);
       expect(await fps({ lineage: "M" })).toStrictEqual([]);
     });
+
+    it("RL-40: a history entry of a kind this release does not know is skipped, not thrown on", async () => {
+      const s = await store();
+      const e1 = foldEntry("G1", "G1.audit");
+      await X(s).addItemHistory("L", "x", e1);
+      await s.db.run("INSERT INTO item_history (lineage, fp, step, value) VALUES (?, ?, ?, ?)", "L", "x", "G1.audit", JSON.stringify({ ...e1, kind: "later", extra: 1 }));
+      expect(await X(s).itemHistory("L", "x")).toStrictEqual([e1]);
+      expect(await X(s).itemHistory("L")).toStrictEqual([e1]);
+      expect(await X(s).lineageHistory("L")).toStrictEqual([{ fp: "x", entry: e1 }]);
+      expect(await X(s).listItemHistory()).toStrictEqual([{ lineage: "L", fp: "x", entry: e1 }]);
+      expect(await X(s).listDispositions({ lineage: "L" })).toStrictEqual([]);
+    });
   });
 
   // RL-3 AC-05: pulses and slots (migration 10; docs/specs/RL-3.md, Hub store).

@@ -263,6 +263,8 @@ import type {
   SinkResult,
   RetargetRequest,
   RetargetResult,
+  ResolveItemRequest,
+  ResolveItemResult,
   ReviewUpload,
   StoredRecord,
   StoredReview,
@@ -2473,8 +2475,8 @@ export class HubService {
    */
   private async personDecided(lineage: string, row: ItemRow, goals: readonly string[]): Promise<string | undefined> {
     const history = await this.store.itemHistory(lineage, row.fp);
-    const person = history.filter((h) => h.kind !== "fold" && h.decider.kind === "person" && goals.includes(h.goal)).at(-1);
-    if (person && person.kind !== "fold" && person.decider.kind === "person") return `decided by ${person.decider.user}`;
+    const person = history.filter((h) => (h.kind === "disposition" || h.kind === "revert") && h.decider.kind === "person" && goals.includes(h.goal)).at(-1);
+    if (person && (person.kind === "disposition" || person.kind === "revert") && person.decider.kind === "person") return `decided by ${person.decider.user}`;
     const over = await this.overruleGuard(lineage, row, { disposition: row.state as Disposition });
     return over === undefined ? undefined : `decided by ${over.slice("overruled by ".length)}`;
   }
@@ -7769,6 +7771,42 @@ export class HubService {
   }
 
   /**
+   * `POST /v1/items/resolve` (RL-40): resolve one item with evidence and close its finding steps as a
+   * fold-resolved item's (ready or blocked → done, held or failed → a note). Retarget's callers only.
+   */
+  async resolveItem(actor: Actor, b: ResolveItemRequest): Promise<ResolveItemResult> {
+    return await this.goalTx(async () => {
+      const { lineage, fp, evidence } = b;
+      if (!(await this.store.listItems(lineage)).length) throw new HubError(404, `no items in ${lineage}`);
+      const row = await this.store.getItem(lineage, fp);
+      if (!row) throw new HubError(404, `unknown item ${fp} in ${lineage}`);
+      const ix = await this.findingIndex(lineage);
+      const allowed =
+        actor.roles.includes("admin") || actor.userId === (await this.newestGoalOf(lineage))?.ownerId || [...ix.values()].some((hits) => hits.some((h) => h.goal.ownerId === actor.userId));
+      if (!allowed) throw new HubError(403, `only an admin, the owner of the lineage's newest goal or of a clean-audit goal with its steps can resolve items of ${lineage}`);
+      const out: ResolveItemResult = { fp, title: row.title, from: row.state, changed: false, closed: [], noted: [] };
+      if (row.state === "resolved") return out;
+      if (row.state === "dismissed" || row.state === "deferred") throw new HubError(409, `${fp} is ${row.state}; nothing to resolve`);
+      const now = this.now();
+      const by = actor.userId;
+      await this.store.saveItem({ ...row, state: "resolved" });
+      await this.store.addItemHistory(lineage, fp, { at: now, goal: row.last.goal, step: row.last.step, round: row.last.round, from: row.state, to: "resolved", kind: "resolve", by, evidence });
+      const text = `resolved by ${by}: ${evidence}`;
+      for (const { goal, step } of ix.get(fp) ?? []) {
+        if (step.state === "ready" || step.state === "blocked") {
+          await this.closeFinding(goal, step, { state: "done", summary: text, by }, now);
+          out.closed.push(step.id);
+        } else if (HELD_OR_FAILED.has(step.state)) {
+          await this.noteFinding(step, text, by, now);
+          out.noted.push(step.id);
+        }
+      }
+      await this.emit({ at: now, type: "item.resolved", user: by, payload: { lineage, fp, from: row.state, evidence, closed: out.closed, by } });
+      return { ...out, changed: true };
+    });
+  }
+
+  /**
    * Advance a pending slot (inside `goalTx`): started → `startedAt`; window over → `missed` and its
    * goal dropped; else (with `attempt`) offer the run step to the next machine.
    */
@@ -9002,6 +9040,9 @@ export function describeEvent(type: string, subject: string | undefined, payload
     // RL-10: fp and repo only.
     case "item.retargeted":
       return `retargeted item ${String(payload.fp)} to ${String(payload.to)}`;
+    // RL-40: the fp only (never the evidence).
+    case "item.resolved":
+      return `resolved item ${String(payload.fp)}`;
     case "step.read":
       return `read the pre-read of ${s}`;
     // RL-6: calibration (key, hash12 and counts only).
