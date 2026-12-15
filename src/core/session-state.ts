@@ -179,6 +179,8 @@ export function applyHook(sessions: Session[], ev: HookEvent, ctx: Ctx): Result 
   if (ev.pluginVersion !== undefined) s.pluginVersion = ev.pluginVersion;
   if (ev.kind !== "SessionEnd" || ev.reason !== "clear") addClaudeId(s, ev.claudeSessionId);
   if (ev.pid !== undefined) s.pid = ev.pid;
+  // RL-37: a hook ran, so the process runs again (fg).
+  delete s.suspended;
   if (ev.pane !== undefined) s.pane = ev.pane;
   if (ev.tmuxSocket !== undefined) s.tmuxSocket = ev.tmuxSocket;
   if (ev.transcriptPath !== undefined) s.transcriptPath = ev.transcriptPath;
@@ -280,8 +282,11 @@ export function runsShells(s: Session): boolean {
   return (s.shells ?? 0) > 0;
 }
 
-function applyEntry(s: Session, e: AgentEntry, now: number, shells?: number): void {
+function applyEntry(s: Session, e: AgentEntry, now: number, shells?: number, stopped?: boolean): void {
   s.seenByReconciler = true;
+  // RL-37: a process stopped by job control (Ctrl+Z); unknown (no /proc) leaves the flag as it is.
+  if (stopped === true) s.suspended = true;
+  else if (stopped === false || e.pid === undefined) delete s.suspended;
   // A headless run's session (RL-7 `print`) keeps its kind for the same process: `claude agents`
   // lists a `-p` process as interactive. Another pid (a resumed session) takes the entry's kind.
   const keepPrint = s.kind === "print" && e.pid !== undefined && e.pid === s.pid;
@@ -334,12 +339,23 @@ function applyEntry(s: Session, e: AgentEntry, now: number, shells?: number): vo
   }
 }
 
+/** RL-37: the `endedReason` of a record merged into another record of the same process (hidden). */
+export const DUPLICATE_REASON = "duplicate";
+
 /**
  * Apply one full `claude agents --json --all` listing. Sessions previously seen by the reconciler
  * whose process is no longer listed have ended (crash without SessionEnd included). `shells`: the
  * Bash tool commands each listed Claude pid runs now (a pid absent: unknown, the last count stays).
+ * RL-37: `stopped`: whether each listed pid is stopped by job control (absent: unknown). Two live
+ * records of one listed Claude process are merged into one (see `mergeDuplicates`).
  */
-export function applyObservation(sessions: Session[], entries: AgentEntry[], ctx: Ctx, shells?: ReadonlyMap<number, number>): Result {
+export function applyObservation(
+  sessions: Session[],
+  entries: AgentEntry[],
+  ctx: Ctx,
+  shells?: ReadonlyMap<number, number>,
+  stopped?: ReadonlyMap<number, boolean>,
+): Result {
   const next = sessions.map((x) => structuredClone(x));
   const changed = new Set<string>();
   const touched = new Set<string>();
@@ -364,12 +380,13 @@ export function applyObservation(sessions: Session[], entries: AgentEntry[], ctx
       }
     }
     const before = JSON.stringify(s);
-    applyEntry(s, e, ctx.now, e.pid !== undefined ? shells?.get(e.pid) : undefined);
+    applyEntry(s, e, ctx.now, e.pid !== undefined ? shells?.get(e.pid) : undefined, e.pid !== undefined ? stopped?.get(e.pid) : undefined);
     touched.add(s.sid);
     if (JSON.stringify(s) !== before) changed.add(s.sid);
   }
 
   const livePids = new Set(entries.filter((e) => e.pid !== undefined).map((e) => e.pid));
+  for (const sid of mergeDuplicates(next, livePids as Set<number>, ctx.now)) changed.add(sid);
   for (const s of next) {
     if (touched.has(s.sid) || s.state === "ended" || !s.seenByReconciler) continue;
     if (s.pid !== undefined && !livePids.has(s.pid)) {
@@ -378,6 +395,45 @@ export function applyObservation(sessions: Session[], entries: AgentEntry[], ctx
     }
   }
   return { sessions: next, changed: [...changed] };
+}
+
+/**
+ * RL-37: a Claude process has one session. When two live Claude Code records hold the same listed
+ * pid (a hook made a second record while the first had another folder, say), the record that holds
+ * a step survives, else the one the reconciler saw, else the one with the newest event; it gains the
+ * other's Claude session ids and the name, labels, accept rule and autopilot it lacks. The other ends
+ * as `DUPLICATE_REASON` and is hidden. Two records holding different steps are left as they are.
+ * Mutates `next`; returns the sids it changed.
+ */
+function mergeDuplicates(next: Session[], livePids: ReadonlySet<number>, now: number): string[] {
+  const byPid = new Map<number, Session[]>();
+  for (const s of next) {
+    if (s.state === "ended" || s.launching || s.agent === "opencode" || s.pid === undefined || !livePids.has(s.pid)) continue;
+    const list = byPid.get(s.pid) ?? [];
+    list.push(s);
+    byPid.set(s.pid, list);
+  }
+  const changed: string[] = [];
+  for (const group of byPid.values()) {
+    if (group.length < 2) continue;
+    const steps = new Set(group.flatMap((s) => (s.step !== undefined ? [s.step] : [])));
+    if (steps.size > 1) continue;
+    const rank = (s: Session) => (s.step !== undefined ? 2 : 0) + (s.seenByReconciler ? 1 : 0);
+    const keep = [...group].sort((a, b) => rank(b) - rank(a) || b.lastEventAt - a.lastEventAt || (a.sid < b.sid ? -1 : 1))[0] as Session;
+    for (const dup of group) {
+      if (dup === keep) continue;
+      for (const id of dup.claudeSessionIds) if (!keep.claudeSessionIds.includes(id)) keep.claudeSessionIds.push(id);
+      if (keep.name === undefined && dup.name !== undefined) keep.name = dup.name;
+      if (keep.labels === undefined && dup.labels !== undefined) keep.labels = dup.labels;
+      if (keep.accept === undefined && dup.accept !== undefined) keep.accept = dup.accept;
+      if (keep.autopilot === undefined && dup.autopilot !== undefined) keep.autopilot = dup.autopilot;
+      if (keep.step === undefined && dup.step !== undefined) keep.step = dup.step;
+      end(dup, now, DUPLICATE_REASON);
+      changed.push(dup.sid);
+    }
+    changed.push(keep.sid);
+  }
+  return changed;
 }
 
 export interface Launch {
@@ -429,9 +485,9 @@ export function applyLaunchScreen(sessions: Session[], sid: string, screen: stri
   return { sessions: put(sessions, s, i), changed: [sid] };
 }
 
-/** Records the list never shows: placeholders that ended (taken over, or their window closed). */
+/** Records the list never shows: placeholders that ended (taken over, or their window closed), and RL-37 merged duplicates. */
 export function isHidden(s: Session): boolean {
-  return s.launching === true && s.state === "ended";
+  return s.state === "ended" && (s.launching === true || s.endedReason === DUPLICATE_REASON);
 }
 
 /**
@@ -568,7 +624,8 @@ export function promptIsFree(s: Session, now: number, rules: Rules = DEFAULT_RUL
 /** Find a session by a user-facing selector: sid prefix, bg id, name, pane, repo name or cwd basename. */
 export function findSession(sessions: Session[], selector: string): Session | undefined {
   const q = selector.toLowerCase();
-  const live = sessions.filter((s) => s.state !== "ended");
+  // RL-37: a suspended session loses to a running one of the same name (names are often reused).
+  const live = sessions.filter((s) => s.state !== "ended").sort((a, b) => Number(a.suspended === true) - Number(b.suspended === true));
   const exact = (s: Session) =>
     s.sid === selector ||
     s.bgId === selector ||

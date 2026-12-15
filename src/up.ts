@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { listAgents, processRunner, stopBackground, toolShells, wakeBackground } from "./claude/index.ts";
+import { listAgents, processRunner, stopBackground, stoppedPids, toolShells, wakeBackground } from "./claude/index.ts";
 import { installService, loadConfig, parseArgs, pidAlive, reexec as realReexec, upgradeHeld, upgradeLockPath, webRootFor, type Command, type Io } from "./cli/index.ts";
 import { releaseBase } from "./core/index.ts";
 import { Daemon, defaultDeps, type DaemonDeps, type UpdateOptions } from "./daemon/index.ts";
@@ -119,6 +119,7 @@ export function upCommand(deps: UpDeps): Command {
         deps: defaultDeps({
           listAgents: () => listAgents(),
           shells: (pids) => toolShells(pids),
+          stopped: (pids) => stoppedPids(pids),
           paste: (pane, text, server) => pasteToPane(pane, text, server),
           paneText: (pane, server) => paneText(pane, server),
           wakeBackground: (t, text) => wakeBackground(t, text),

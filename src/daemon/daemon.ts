@@ -134,6 +134,11 @@ export interface DaemonDeps {
    * command keeps its session working (not idle, quiet or stalled). Default: none known.
    */
   shells?(pids: readonly number[]): ReadonlyMap<number, number>;
+  /**
+   * RL-37: whether each of these Claude processes is stopped by job control (Ctrl+Z); absent pid:
+   * unknown. Default: none known.
+   */
+  stopped?(pids: readonly number[]): ReadonlyMap<number, boolean>;
   /** Is this process alive? (OpenCode sessions end when their server's process is gone.) */
   alive?(pid: number): boolean;
   /** MM-1: the repos of the checkouts under the workspace roots (ids and names only). */
@@ -167,7 +172,7 @@ export interface DaemonDeps {
   /** RL-26: send one key to a tmux pane (a session's interrupt key). Without it nothing is sent. */
   sendKey?(pane: string, key: string, server: { socketPath?: string | undefined }): Promise<boolean>;
   /** RL-26: signal a session's agent process (default: `process.kill`); false when it failed. */
-  signal?(pid: number, signal: "SIGTERM"): boolean;
+  signal?(pid: number, signal: "SIGTERM" | "SIGCONT"): boolean;
   /** RL-26: `claude stop <bgId>`: stop a background session's process. */
   stopBackground?(bgId: string): Promise<{ ok: boolean; error?: string }>;
   /** RL-30: run `fn` in `ms` (default: an unref'd setTimeout; tests use a fake queue). */
@@ -1116,14 +1121,18 @@ export class Daemon {
     if (!s) return fail("no-session");
     const name = sessionName(s);
     const server = { socketPath: s.tmuxSocket };
-    const interrupt = async () => (s.pane && this.deps.sendKey ? await this.deps.sendKey(s.pane, "Escape", server) : false);
+    // RL-37: a suspended session's pane shows another program now; the key would reach that one.
+    const interrupt = async () => (s.pane && !s.suspended && this.deps.sendKey ? await this.deps.sendKey(s.pane, "Escape", server) : false);
     if (mode === "interrupt") {
+      if (s.suspended) return fail("suspended", name);
       if (!s.pane || !(await interrupt())) return fail("no-pane", name);
       return { state: "delivered", method: "interrupted", acted: true, name };
     }
     if (s.pane) {
       await interrupt();
       if (s.pid === undefined || !this.deps.signal?.(s.pid, "SIGTERM")) return fail("no-pane", name);
+      // RL-37: a stopped process takes its SIGTERM only once it continues.
+      if (s.suspended) this.deps.signal(s.pid, "SIGCONT");
     } else if (s.bgId) {
       const r = (await this.deps.stopBackground?.(s.bgId)) ?? { ok: false };
       if (!r.ok) return fail("no-pane", name);
@@ -1755,6 +1764,17 @@ export class Daemon {
     }
   }
 
+  /** RL-37: job-control state per Claude pid, or undefined when the daemon can't read it. */
+  private stoppedOf(pids: readonly number[]): ReadonlyMap<number, boolean> | undefined {
+    if (!this.deps.stopped || pids.length === 0) return undefined;
+    try {
+      return this.deps.stopped(pids);
+    } catch (e) {
+      this.deps.log(`process state sample failed: ${String(e)}`);
+      return undefined;
+    }
+  }
+
   handleHook(kind: HookKind, input: HookInput, headers: HookHeaders): object {
     const now = this.deps.now();
     const ev: HookEvent = toHookEvent(kind, input, headers, now);
@@ -1924,7 +1944,8 @@ export class Daemon {
   private async reconcileOnce(): Promise<void> {
     const entries = await this.deps.listAgents();
     if (entries !== null) {
-      this.commit(applyObservation(this.sessions, entries, this.ctx(), this.shellsOf(entries.flatMap((e) => (e.pid !== undefined ? [e.pid] : [])))));
+      const pids = entries.flatMap((e) => (e.pid !== undefined ? [e.pid] : []));
+      this.commit(applyObservation(this.sessions, entries, this.ctx(), this.shellsOf(pids), this.stoppedOf(pids)));
       await this.checkLaunches();
     }
     // RL-1: queue, budgets and ends of headless runs. An ended run waiting for the hub gets a

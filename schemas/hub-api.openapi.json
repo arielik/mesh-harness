@@ -977,6 +977,9 @@
                         "seenByReconciler": {
                           "type": "boolean"
                         },
+                        "suspended": {
+                          "type": "boolean"
+                        },
                         "launching": {
                           "type": "boolean"
                         },
