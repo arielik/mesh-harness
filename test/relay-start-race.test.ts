@@ -88,6 +88,18 @@ const pullLater = (p: Person): Promise<void> => {
   return x;
 };
 
+/**
+ * Waits until `cond` holds, with a reconcile before each check. A run that did not start is closed
+ * only by a reconcile, and the start attempt (git calls) can still be in flight when the test's own
+ * reconcile runs; a plain poll would then wait for a reconcile that never comes.
+ */
+async function reconcileUntil(p: Person, cond: () => Promise<boolean>, ms = 15_000): Promise<boolean> {
+  return until(async () => {
+    await reconcile(p);
+    return cond();
+  }, ms);
+}
+
 /** The settle rule: one more reconcile, a flush and 200 ms, so a late call has had time to happen. */
 async function settle(p: Person): Promise<void> {
   await reconcile(p);
@@ -356,7 +368,7 @@ async function addFails(stderr: string): Promise<{ k: Cast; id: string }> {
   await r.autoOffer(k.ann, id, k.self);
   await within(r.pull(k.ann), "pull");
   await reconcile(k.ann);
-  expect(await until(async () => (await r.stepOf(id)).state === "failed", 5_000), "step failed").toBe(true);
+  expect(await reconcileUntil(k.ann, async () => (await r.stepOf(id)).state === "failed"), "step failed").toBe(true);
   return { k, id };
 }
 
@@ -416,7 +428,7 @@ describe("RL-8 AC-03 git error text", { timeout: 60_000 }, () => {
 
 /** AC-04: everything a never-started run must (not) leave, asserted after the settle rule. */
 async function neverStarted(k: Cast, id: string, summary: string): Promise<void> {
-  expect(await until(async () => (await r.runOf(k.ann, id)).state === "finished", 5_000), "run finished").toBe(true);
+  expect(await reconcileUntil(k.ann, async () => (await r.runOf(k.ann, id)).state === "finished"), "run finished").toBe(true);
   await settle(k.ann);
   // 1. the step and its closing round
   const st = await r.stepOf(id);
