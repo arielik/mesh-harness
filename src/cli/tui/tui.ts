@@ -8,7 +8,8 @@ import { HOOKS_VERSION, parseLabels, type DebriefSummary, type DecidedView, type
 import { DaemonHttpError, updateCheckOffReason, type DaemonClient, type DaemonStatus } from "../client.ts";
 import { LoginCancelled } from "../login.ts";
 import { selfArgv } from "../reexec.ts";
-import { hubHost, hubOrigin, labelsLine, loginCase, loginNotice, MACHINES_FOOTER, noticeCase, ordered, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, PULSES_FOOTER, updateNotice, useColor, whoOf, type GoalRow, type LoginCase, type LoginInput, type NoticeCase, type NoticeInput } from "./render.ts";
+import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type Picker } from "./columns.ts";
+import { hubHost, hubOrigin, labelsLine, loginCase, loginNotice, MACHINES_FOOTER, noticeCase, ordered, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPicker, renderPulses, PULSES_FOOTER, updateNotice, useColor, whoOf, type GoalRow, type LoginCase, type LoginInput, type NoticeCase, type NoticeInput } from "./render.ts";
 
 const ALT_ON = "\x1b[?1049h\x1b[?25l";
 const ALT_OFF = "\x1b[?25h\x1b[?1049l";
@@ -83,6 +84,12 @@ export interface TuiOptions {
    * `cancel` aborts on Ctrl+C; a cancelled login rejects (with `LoginCancelled`) and saves nothing.
    */
   login?: ((hub: string, cancel: AbortController) => Promise<{ user: string }>) | undefined;
+  /** The columns of the session list (`--columns`, else the saved choice, else the defaults). */
+  columns?: readonly ColumnKey[] | undefined;
+  /** Save the columns the `c` picker chose (~/.config/mesh/tui.json). */
+  saveColumns?: ((keys: readonly ColumnKey[]) => void) | undefined;
+  /** The home folder, shown as `~` in the DIR column. */
+  home?: string | undefined;
 }
 
 /**
@@ -139,6 +146,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   let loginPending: { hub: string; at: number; until: number } | undefined;
   let prompt: { kind: "say" | "labels"; label: string; value: string; target: string } | undefined;
   let paused = false;
+  /** The columns of the list, and the `c` picker while it is open. */
+  let columns: readonly ColumnKey[] | undefined = opts.columns;
+  let picker: Picker | undefined;
   let goals: GoalRow[] | undefined;
   /** MM-1: the My machines panel (`m`) is open; `fleet` is its data, refreshed every 5 s. */
   let machines = false;
@@ -188,6 +198,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const notice = opts.version === undefined ? undefined : updateNotice(noticeInput(), width, color);
     const login = daemonStatus ? loginNotice(loginInput(daemonStatus), width, color, opts.login !== undefined) : undefined;
     const extra = { notice, login, confirm: confirm?.text };
+    if (picker) {
+      const lines = renderPicker(picker, { width, height: out.rows ?? 30, header: opts.header + hubTag, color, status });
+      out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
+      return;
+    }
     if (offersOpen) {
       const ids = panelIds();
       if (selectedOffer === undefined || !ids.includes(selectedOffer)) selectedOffer = ids[0];
@@ -227,6 +242,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       color,
       offers: offers.length + debriefs.length,
       loginKey: opts.login !== undefined && currentLogin() !== undefined,
+      columns,
+      home: opts.home,
       ...extra,
     });
     out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
@@ -646,6 +663,23 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         }
         return;
       }
+      if (picker) {
+        const r = pickerKey(picker, key);
+        if (r === "save") {
+          columns = pickerColumns(picker);
+          picker = undefined;
+          try {
+            opts.saveColumns?.(columns);
+            status = `columns: ${columns.join(",")}${opts.saveColumns ? " (saved)" : ""}`;
+          } catch (e) {
+            status = `columns not saved: ${e instanceof Error ? e.message : String(e)}`;
+          }
+        } else if (r === "cancel") {
+          picker = undefined;
+          status = undefined;
+        }
+        return draw();
+      }
       if (key === "\x12") return await ctrlR();
       // `l`, on every panel while the login notice offers it.
       if (key === "l") {
@@ -766,6 +800,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       if (key === "r") {
         status = "refreshing…";
         return void refresh(true);
+      }
+      if (key === "c") {
+        picker = openPicker(columns ?? DEFAULT_COLUMNS);
+        status = undefined;
+        return draw();
       }
       const s = current();
       if (!s) return;

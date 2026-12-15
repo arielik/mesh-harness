@@ -1,0 +1,113 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { Session } from "../../protocol/index.ts";
+import { cell, COLUMN_KEYS, DEFAULT_COLUMNS, fitColumns, loadColumns, openPicker, parseColumns, pickerColumns, pickerKey, saveColumns, tokens, tuiConfigPath } from "./columns.ts";
+import { render, table } from "./render.ts";
+
+const NOW = 10_000_000;
+const s = (over: Partial<Session> = {}): Session => ({
+  sid: "abcdef1234",
+  claudeSessionIds: ["c"],
+  cwd: "/home/u/vpc-devel/sdn-architecture-and-standards",
+  repo: { id: "x/sdn-architecture-and-standards", name: "sdn-architecture-and-standards" },
+  kind: "interactive",
+  state: "idle",
+  quiet: false,
+  startedAt: NOW - 3_600_000,
+  lastEventAt: NOW - 60_000,
+  lastStopAt: NOW - 60_000,
+  lastMessage: "Docs updated.",
+  turns: 3,
+  humanPrompts: 2,
+  seenByReconciler: true,
+  ...over,
+});
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+describe("columns", () => {
+  it("defaults to name, repo, step, status, ctx, age", () => {
+    expect(DEFAULT_COLUMNS).toStrictEqual(["name", "repo", "step", "status", "ctx", "age"]);
+  });
+
+  it("parses a list, adds STATUS when missing and refuses an unknown key", () => {
+    expect(parseColumns("name, REPO,ctx,name")).toStrictEqual(["name", "repo", "ctx", "status"]);
+    expect(() => parseColumns("name,branch")).toThrow(`unknown column "branch"; columns: ${COLUMN_KEYS.join(", ")}`);
+    expect(() => parseColumns(" , ")).toThrow("no columns given");
+  });
+
+  it("formats tokens", () => {
+    expect([tokens(undefined), tokens(850), tokens(92_400), tokens(999_499), tokens(1_234_000)]).toStrictEqual(["—", "850", "92k", "999k", "1.2M"]);
+  });
+
+  it("cuts to a fixed width, at the end or the start", () => {
+    expect(cell("frr-dplane-ovs", 10)).toBe("frr-dplan…");
+    expect(cell("abc", 5, true)).toBe("  abc");
+    expect(cell("/a/b/c/def", 6, false, true)).toBe("…c/def");
+  });
+
+  it("drops columns from the right when the terminal is narrow, never NAME, STATUS or AGE", () => {
+    expect(fitColumns(["name", "repo", "step", "status", "ctx", "age", "model"], 60, 4)).toStrictEqual(["name", "repo", "status", "age"]);
+    expect(fitColumns(["name", "repo", "status", "age"], 10, 4)).toStrictEqual(["name", "status", "age"]);
+  });
+
+  it("renders a row of fixed-width cells with a header", () => {
+    const lines = render({ sessions: [s({ name: "planner", ctxTokens: 92_400, model: "claude-opus-5-5" })], messages: [], now: NOW, width: 100, height: 10, header: "H", color: false });
+    expect(lines[2]).toBe("    NAME        REPO              STEP          STATUS                                     CTX   AGE");
+    expect(lines[4]).toBe("  ○ planner     sdn-architectur…  —             done: Docs updated.                        92k    1m");
+  });
+
+  it("shows the session label in NAME when REPO is hidden, and keeps hidden marks in STATUS", () => {
+    const lines = render({
+      sessions: [s({ autopilot: "chain", labels: ["docs"], ctxTokens: 5 })],
+      messages: [],
+      now: NOW,
+      width: 80,
+      height: 10,
+      header: "H",
+      color: false,
+      columns: ["name", "model", "status", "age"],
+    });
+    expect(lines[4]).toBe("  ○ sdn-archi…  —               chain [docs] done: Docs updated.              1m");
+  });
+
+  it("prints a plain table for mesh ls --columns", () => {
+    const out = table([s({ ctxTokens: 1500 })], [], ["sid", "dir", "status", "ctx"], { now: NOW, home: "/home/u" });
+    expect(out).toStrictEqual(["SID       DIR                           STATUS                 CTX", "abcdef12  …-architecture-and-standards  done: Docs updated.     2k"]);
+  });
+
+  it("saves and loads the choice, keeping other keys of tui.json", () => {
+    const d = mkdtempSync(join(tmpdir(), "mesh-cols-"));
+    dirs.push(d);
+    expect(loadColumns(d)).toBeUndefined();
+    writeFileSync(tuiConfigPath(d), JSON.stringify({ other: 1 }));
+    saveColumns(d, ["name", "ctx", "status"]);
+    expect(JSON.parse(readFileSync(tuiConfigPath(d), "utf8"))).toStrictEqual({ other: 1, columns: ["name", "ctx", "status"] });
+    expect(loadColumns(d)).toStrictEqual(["name", "ctx", "status"]);
+    writeFileSync(tuiConfigPath(d), JSON.stringify({ columns: ["bogus"] }));
+    expect(loadColumns(d)).toBeUndefined();
+  });
+
+  it("picker: toggles, moves, restores defaults, never hides STATUS", () => {
+    const p = openPicker(["name", "status", "age"]);
+    expect(p.order.slice(0, 4)).toStrictEqual(["name", "status", "age", "repo"]);
+    pickerKey(p, "j");
+    pickerKey(p, " ");
+    expect(pickerColumns(p)).toStrictEqual(["name", "status", "age"]);
+    pickerKey(p, "j");
+    pickerKey(p, "j");
+    pickerKey(p, " ");
+    pickerKey(p, "K");
+    pickerKey(p, "K");
+    expect(pickerColumns(p)).toStrictEqual(["name", "repo", "status", "age"]);
+    pickerKey(p, "d");
+    expect(pickerColumns(p)).toStrictEqual([...DEFAULT_COLUMNS]);
+    expect(pickerKey(p, "\r")).toBe("save");
+    expect(pickerKey(p, "\x1b")).toBe("cancel");
+  });
+});

@@ -44,7 +44,8 @@ import { assetsCommand } from "./assets.ts";
 import { ledgerCommand } from "./ledger.ts";
 import { defaultRoots, resolveRepo } from "./repos.ts";
 import { notATopic } from "./machine-commands.ts";
-import { age, groupOf, labelsLine, ordered, since } from "./tui/render.ts";
+import { COLUMN_KEYS, loadColumns, parseColumns, saveColumns, type ColumnKey } from "./tui/columns.ts";
+import { age, groupOf, labelsLine, ordered, since, table } from "./tui/render.ts";
 import { jump, runTui } from "./tui/tui.ts";
 import { install, installInfo, installKindLabel, installText, processUpgradeDeps, restartOnly, upgradeCommand } from "./upgrade.ts";
 import { reexec, selfArgv } from "./reexec.ts";
@@ -422,12 +423,29 @@ function line(s: Session, now: number): string {
 export function lsCommand(c: CliEnv): Command {
   return {
     name: "ls",
-    summary: "list your agent sessions (--json); [oc] marks OpenCode",
+    help: `usage: mesh ls [--json] [--columns|-o name,repo,…]\n  columns: ${COLUMN_KEYS.join(", ")}`,
+    summary: "list your agent sessions (--json, --columns name,repo,ctx,…); [oc] marks OpenCode",
     async run(args) {
-      const a = parseArgs(args);
+      const a = parseArgs(args.map((x) => (x === "-o" ? "--columns" : x)), ["columns"]);
+      let keys: ColumnKey[] | undefined;
+      if (a.has("columns")) {
+        const spec = a.str("columns");
+        try {
+          if (spec === undefined) throw new Error(`--columns needs a list; columns: ${COLUMN_KEYS.join(", ")}`);
+          keys = parseColumns(spec);
+        } catch (e) {
+          c.io.err(`mesh: ${e instanceof Error ? e.message : String(e)}`);
+          return 2;
+        }
+      }
       const data = await client(c).sessions();
       if (a.has("json")) {
         c.io.out(JSON.stringify(data, null, 2));
+        return 0;
+      }
+      if (keys) {
+        if (data.sessions.length === 0) c.io.out("No sessions.");
+        else for (const l of table(data.sessions, data.messages, keys, { now: Date.now(), home: c.env.HOME })) c.io.out(l);
         return 0;
       }
       const now = Date.now();
@@ -529,12 +547,32 @@ export function jumpCommand(c: CliEnv): Command {
   };
 }
 
+const TUI_USAGE = [
+  "usage: mesh [tui] [--columns|-o name,repo,step,status,ctx,age]",
+  "  the live session list (plain `mesh` opens it too). --columns chooses the columns for this run;",
+  "  the c key chooses them and saves the choice (~/.config/mesh/tui.json).",
+  `  columns: ${COLUMN_KEYS.join(", ")}`,
+].join("\n");
+
 export function tuiCommand(c: CliEnv): Command {
   return {
     name: "tui",
-    help: "usage: mesh tui     the live session list (plain `mesh` opens it too)",
-    summary: "the live session list (also: plain `mesh`)",
-    async run() {
+    help: TUI_USAGE,
+    summary: "the live session list (also: plain `mesh`); --columns name,repo,ctx,… chooses its columns",
+    async run(args) {
+      const a = parseArgs(args.map((x) => (x === "-o" ? "--columns" : x)), ["columns"]);
+      const spec = a.str("columns");
+      if (a.has("columns") && spec === undefined) {
+        c.io.err(TUI_USAGE);
+        return 2;
+      }
+      let columns: ColumnKey[] | undefined;
+      try {
+        columns = spec !== undefined ? parseColumns(spec) : loadColumns(c.paths.configDir);
+      } catch (e) {
+        c.io.err(`mesh: ${e instanceof Error ? e.message : String(e)}`);
+        return 2;
+      }
       const config = loadConfig(c.paths);
       // RL-33: the notice needs this mesh's version and install kind; Ctrl+R runs the same upgrade as `mesh upgrade`.
       const info = installInfo(c.self[1] ?? process.argv[1] ?? "");
@@ -549,6 +587,9 @@ export function tuiCommand(c: CliEnv): Command {
         argv: selfArgv(),
         // `l`: the login notice's key runs `mesh login`'s flow against the hub the daemon names.
         login: async (hub, cancel) => ({ user: (await loginAndSave(c, { hub, cancel, choose: true })).user.id }),
+        columns,
+        saveColumns: (keys) => saveColumns(c.paths.configDir, keys),
+        home: c.env.HOME,
       });
     },
   };

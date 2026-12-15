@@ -270,7 +270,7 @@ describe("AC-17 labels in the TUI", () => {
 
 // MM-3 AC-31: the "offered to you" badge, the session footer with `o offers`, and the offers panel.
 describe("AC-31 offers in the TUI", () => {
-  const SESSIONS_FOOTER = "⏎ jump · s say · a autopilot · L labels · n next step · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · q quit";
+  const SESSIONS_FOOTER = "⏎ jump · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · q quit";
   // RL-4 (Compatibility): the footer gains `u revert`.
   const OFFERS_FOOTER = "⏎ accept · d decline · u revert · o back to sessions · details: mesh offers";
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- new exports, read loosely

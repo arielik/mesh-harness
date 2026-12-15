@@ -1,6 +1,7 @@
 // Pure rendering of the session list (plan §9). No I/O, so it can be snapshot-tested.
 
-import { age, messageStage, needsLabel, offerLine, renderFleet, SESSION_STAGES, sessionLabel, sessionStage, type SessionStage } from "../../core/index.ts";
+import { age, messageStage, needsLabel, offerLine, renderFleet, SESSION_STAGES, sessionStage, type SessionStage } from "../../core/index.ts";
+import { cell, COLUMNS, DEFAULT_COLUMNS, fitColumns, headerCells, PICKER_FOOTER, statusWidth, type ColumnKey, type Picker } from "./columns.ts";
 import { compareSemver, type DebriefSummary, type DecidedView, type FleetView, type Message, type OfferView, type PulseView, type Session, type UpdateInfo } from "../../protocol/index.ts";
 
 /** Session groups come from the stage table in core (one source for every panel). */
@@ -92,7 +93,48 @@ export interface View {
   loginKey?: boolean | undefined;
   /** RL-33: the Ctrl+R confirm line, in place of the hints. */
   confirm?: string | undefined;
+  /** The columns of the list, in order (default `DEFAULT_COLUMNS`). */
+  columns?: readonly ColumnKey[] | undefined;
+  /** The home folder, shown as `~` in DIR. */
+  home?: string | undefined;
 }
+
+/** The cells of one session's row; STATUS is `statusW` wide (Infinity: not cut). */
+export function rowCells(s: Session, keys: readonly ColumnKey[], statusW: number, o: { now: number; pending: number; home?: string | undefined }): string[] {
+  // What a hidden column would show goes at the start of STATUS, so nothing is lost.
+  const marks = [
+    !keys.includes("msg") && o.pending ? `✉${o.pending}` : "",
+    !keys.includes("auto") && s.autopilot && s.autopilot !== "nudge" ? s.autopilot : "",
+    !keys.includes("kind") && s.bgId ? "bg" : "",
+    !keys.includes("labels") && s.labels?.length ? `[${s.labels.join(", ")}]` : "",
+  ].filter(Boolean);
+  const input = { now: o.now, pending: o.pending, detail: [...marks, detail(s, o.now)].join(" "), home: o.home, repoShown: keys.includes("repo") };
+  return keys.map((k) => {
+    const col = COLUMNS[k];
+    if (k === "status") return statusW === Infinity ? col.cell(s, input) : cell(col.cell(s, input), statusW);
+    if (k === "age") return cell(age(since(s, o.now)), col.width, true);
+    return cell(col.cell(s, input), col.width, col.right, k === "dir");
+  });
+}
+
+/** The widest STATUS of `mesh ls --columns` when other columns follow it. */
+export const TABLE_STATUS_MAX = 60;
+
+/** `mesh ls --columns`: a header and one line per session, STATUS cut at TABLE_STATUS_MAX only when other columns follow it. */
+export function table(sessions: readonly Session[], messages: readonly Message[], keys: readonly ColumnKey[], o: { now: number; home?: string | undefined }): string[] {
+  const pending = new Map<string, number>();
+  for (const m of messages) if (messageStage(m) === "waiting") pending.set(m.sid, (pending.get(m.sid) ?? 0) + 1);
+  const rows = ordered(sessions).map((s) => rowCells(s, keys, Infinity, { now: o.now, pending: pending.get(s.sid) ?? 0, home: o.home }));
+  const si = keys.indexOf("status");
+  // STATUS is cut at TABLE_STATUS_MAX when other columns follow it, so they stay in line.
+  const statusW = Math.min(TABLE_STATUS_MAX, Math.max(COLUMNS.status.header.length, ...rows.map((r) => [...(r[si] ?? "")].length)));
+  const pad = (r: string[]) => r.map((c, i) => (i === si && i < r.length - 1 ? cell(c, statusW) : c)).join("  ").trimEnd();
+  const head = keys.map((k) => (k === "status" ? COLUMNS.status.header : cell(COLUMNS[k].header, COLUMNS[k].width, COLUMNS[k].right)));
+  return [pad(head), ...rows.map(pad)];
+}
+
+/** The row indent: two spaces, the group icon, a space. */
+const INDENT = 4;
 
 const C = { reset: "\x1b[0m", bold: "\x1b[1m", dim: "\x1b[2m", inverse: "\x1b[7m", yellow: "\x1b[33m", green: "\x1b[32m", red: "\x1b[31m" };
 
@@ -111,10 +153,9 @@ export function render(v: View): string[] {
   if (list.length === 0) {
     lines.push("  No Claude Code sessions yet. Start one with `claude` or `mesh run <repo>`.");
   }
-  // OpenCode sessions carry a small agent marker.
-  const shown = (s: Session) => (s.agent === "opencode" ? `${sessionLabel(s)} ·oc` : sessionLabel(s));
-  const labelW = Math.min(24, Math.max(10, ...list.map((s) => shown(s).length)));
-  const stepW = Math.min(16, Math.max(0, ...list.map((s) => (s.step ?? "").length)));
+  const keys = fitColumns(v.columns ?? DEFAULT_COLUMNS, v.width, INDENT);
+  const statusW = statusWidth(keys, v.width, INDENT);
+  if (list.length) lines.push(paint(C.dim, `${" ".repeat(INDENT)}${headerCells(keys, statusW)}`.trimEnd()));
   let current: Group | undefined;
   for (const s of list) {
     const g = groupOf(s);
@@ -125,20 +166,15 @@ export function render(v: View): string[] {
       lines.push(paint(color, `${g} (${n})`));
       current = g;
     }
-    const pending = pendingBySid.get(s.sid);
-    const auto = s.autopilot && s.autopilot !== "nudge" ? `${s.autopilot} ` : "";
-    const right = `${pending ? `✉${pending} ` : ""}${auto}${s.bgId ? "bg " : ""}${age(since(s, v.now)).padStart(4)}`;
-    const left = `  ${ICON[g]} ${fit(shown(s), labelW)}  ${stepW ? `${fit(s.step ?? "—", stepW)}  ` : ""}`;
-    const text = (s.labels?.length ? `[${s.labels.join(", ")}] ` : "") + detail(s, v.now);
-    const middle = fit(text, Math.max(0, v.width - left.length - right.length - 1));
-    const row = `${left}${middle} ${right}`;
+    const row = `  ${ICON[g]} ${rowCells(s, keys, statusW, { now: v.now, pending: pendingBySid.get(s.sid) ?? 0, home: v.home }).join("  ")}`;
     lines.push(s.sid === v.selected ? paint(C.inverse, row) : row);
   }
 
   const footer: string[] = [];
   if (v.input) footer.push(paint(C.bold, `${v.input.label}${v.input.value}▌`));
   else if (v.confirm) footer.push(paint(C.bold, fit(v.confirm, v.width)));
-  else footer.push(paint(C.dim, `⏎ jump · s say · a autopilot · L labels · n next step · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · ${v.loginKey ? `${LOGIN_KEY} log in · ` : ""}q quit`));
+  // Cut to the width: a wrapped hint line scrolls the title off the screen.
+  else footer.push(paint(C.dim, fit(`⏎ jump · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · ${v.loginKey ? `${LOGIN_KEY} log in · ` : ""}q quit`, v.width).trimEnd()));
   if (failedDeliveries.length) footer.push(paint(C.red, fit(`${failedDeliveries.length} message(s) could not be delivered: ${failedDeliveries.map((m) => m.error ?? "?").slice(0, 2).join("; ")}`, v.width)));
   if (v.status) footer.push(fit(v.status, v.width));
   const slot = noticeSlot(v);
@@ -146,6 +182,29 @@ export function render(v: View): string[] {
   const body = lines.length > room ? [...lines.slice(0, Math.max(0, room - 1)), paint(C.dim, "  …")] : lines;
   while (body.length < room) body.push("");
   return [...body, ...slot, ...footer];
+}
+
+/** The `c` panel: every column with a mark, the cursor on one; a preview header of the choice. */
+export function renderPicker(p: Picker, v: { width: number; height: number; header: string; color: boolean; status?: string | undefined }): string[] {
+  const paint = (code: string, t: string) => (v.color ? `${code}${t}${C.reset}` : t);
+  const head: string[] = [paint(C.bold, fit(v.header, v.width)), "", paint(C.bold, "COLUMNS")];
+  const shown = p.order.filter((k) => p.on.has(k) || k === "status");
+  const tail = ["", paint(C.dim, fit(`  shown: ${shown.join(",")}`, v.width))];
+  const footer = [paint(C.dim, fit(PICKER_FOOTER, v.width)), ...(v.status ? [fit(v.status, v.width)] : [])];
+  const room = v.height - footer.length;
+  // The rows scroll so the cursor stays in view.
+  const rowsRoom = Math.max(1, room - head.length - tail.length);
+  const first = Math.min(Math.max(0, p.cursor - rowsRoom + 1), Math.max(0, p.order.length - rowsRoom));
+  const rows = p.order.slice(first, first + rowsRoom).map((k, j) => {
+    const col = COLUMNS[k];
+    const on = p.on.has(k) || k === "status";
+    const row = fit(`  ${on ? "[x]" : "[ ]"} ${col.header.padEnd(8)} ${col.width ? String(col.width).padStart(2) : " *"}  ${col.about}`, v.width);
+    return first + j === p.cursor ? paint(C.inverse, row) : row;
+  });
+  const lines = [...head, ...rows, ...tail];
+  const body = lines.length > room ? lines.slice(0, room) : lines;
+  while (body.length < room) body.push("");
+  return [...body, ...footer];
 }
 
 // ---------------------------------------------------------------------------------------------

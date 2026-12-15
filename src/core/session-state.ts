@@ -434,11 +434,15 @@ export function isHidden(s: Session): boolean {
   return s.launching === true && s.state === "ended";
 }
 
-/** Record the transcript file's modification time (daemon stats it every 30 s). */
-export function applyTranscriptMtime(sessions: Session[], sid: string, mtime: number): Result {
+/**
+ * Record the transcript file's modification time (daemon stats it every 30 s) and, when the daemon
+ * read it, the context the session uses now (`ctxTokens`, from the transcript's end).
+ */
+export function applyTranscriptMtime(sessions: Session[], sid: string, mtime: number, ctxTokens?: number): Result {
   const i = sessions.findIndex((s) => s.sid === sid);
-  if (i < 0 || sessions[i]?.transcriptMtime === mtime) return { sessions, changed: [] };
-  const s = { ...(sessions[i] as Session), transcriptMtime: mtime };
+  const cur = sessions[i];
+  if (i < 0 || !cur || (cur.transcriptMtime === mtime && (ctxTokens === undefined || cur.ctxTokens === ctxTokens))) return { sessions, changed: [] };
+  const s = { ...cur, transcriptMtime: mtime, ...(ctxTokens !== undefined ? { ctxTokens } : {}) };
   return { sessions: put(sessions, s, i), changed: [sid] };
 }
 

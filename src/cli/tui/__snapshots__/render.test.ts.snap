@@ -3,26 +3,26 @@
 exports[`render > renders the list (snapshot) 1`] = `
 "mesh 0.0.0 · ariel  ·  2 need you                                                                   
 
+    NAME        REPO              STEP          STATUS                                     CTX   AGE
 NEEDS YOU (2)
-  ● frr-dplane-ovs  permission                                                                    2m
-  ● vpc-node-agent  asks: Keep the v4 fallback on by default?                                     6m
+  ● —           frr-dplane-ovs    —             permission                                   —    2m
+  ● —           vpc-node-agent    —             asks: Keep the v4 fallback on by defau…      —    6m
 
 WORKING (1)
-  ◐ proto-defs      working · turn 14 · 3m                                                   ✉1   5s
+  ◐ —           proto-defs        —             ✉1 working · turn 14 · 3m                    —    5s
 
 STALLED / QUIET (1)
-  ◌ rust-ovs        quiet: no transcript activity for 25m                                        25m
+  ◌ —           rust-ovs          —             quiet: no transcript activity for 25m        —   25m
 
 IDLE (1)
-  ○ docs-bg         done: Docs updated.                                                      bg  30s
+  ○ docs-bg     e                 —             bg done: Docs updated.                       —   30s
 
 ENDED (1)
-  · f               ended (prompt_input_exit)                                                     1m
+  · —           f                 —             ended (prompt_input_exit)                    —    1m
 
 
 
 
 
-
-⏎ jump · s say · a autopilot · L labels · n next step · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · q quit"
+⏎ jump · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · p pulses ·…"
 `;
