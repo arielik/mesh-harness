@@ -7,7 +7,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { git, MESH_TOOL_RULES, Relay, until } from "./helpers/relay-kit.ts";
+import { git, MESH_TOOL_RULES, Relay } from "./helpers/relay-kit.ts";
 import { parseAgentFile } from "../src/core/index.ts";
 import { C1, H, H1, OTHER, REV1, REV2, REV3, SRC, SRC_URL } from "./helpers/roster-kit.ts";
 import type { Json, Person } from "./helpers/world.ts";
@@ -453,7 +453,7 @@ describe("AC-20 roster run", { timeout: 60_000 }, () => {
 
 describe("AC-21 roster run not started", { timeout: 60_000 }, () => {
   async function failed(k: HCast, reason: string | RegExp): Promise<void> {
-    expect(await until(async () => (await r.stepOf(k.id)).state === "failed", 8_000), "step failed").toBe(true);
+    expect(await r.reconcileUntil(k.ann, async () => (await r.stepOf(k.id)).state === "failed"), "step failed").toBe(true);
     const st = await r.stepOf(k.id);
     expect(st.rounds.at(-1).outcome).toBe("fail");
     const summary = st.rounds.at(-1).summary as string;
@@ -564,7 +564,7 @@ describe("RL-7 AC-08 invalid agents", { timeout: 60_000 }, () => {
     await r.autoOffer(ann, id, self);
     await r.pull(ann);
     await r.reconcile(ann);
-    expect(await until(async () => (await r.stepOf(id)).state === "failed", 8_000), "step failed").toBe(true);
+    expect(await r.reconcileUntil(ann, async () => (await r.stepOf(id)).state === "failed"), "step failed").toBe(true);
     const st = await r.stepOf(id);
     const inv = invalidOf(BAD);
     expect(typeof inv).toBe("string");

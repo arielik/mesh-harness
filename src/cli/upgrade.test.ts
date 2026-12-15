@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -62,7 +62,7 @@ interface WorldOpts {
 }
 
 function world(o: WorldOpts = {}) {
-  const root = mkdtempSync(join(tmpdir(), "mesh-upgrade-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "mesh-upgrade-")));
   dirs.push(root);
   const installed = o.installed ?? "0.1.51";
   const latest = o.latest ?? "0.1.52";
@@ -212,8 +212,8 @@ const fresh = (w: ReturnType<typeof world>, u: Partial<UpdateInfo>): UpdateInfo 
 describe("upgrade engine (RL-33)", () => {
   it("test_spawn_wrapper_own_group_and_timeout", async () => {
     const node = process.execPath;
-    // Its own process group: the child leads it (Linux: the pgrp field of /proc/self/stat).
-    const script = "const f=require('fs');const p='/proc/self/stat';console.log(f.existsSync(p)?(Number(f.readFileSync(p,'utf8').split(') ')[1].split(' ')[2])===process.pid?'leader':'member'):'leader')";
+    // Its own process group: the child leads it (its pgid, from ps, is its pid; Linux and macOS).
+    const script = "const g=Number(require('child_process').execFileSync('ps',['-o','pgid=','-p',String(process.pid)],{encoding:'utf8'}).trim());console.log(g===process.pid?'leader':'member')";
     const ok = await processSpawn(node, ["-e", script], { timeoutMs: 10_000, detached: true });
     expect(ok.code).toBe(0);
     expect(ok.out.trim()).toBe("leader");
@@ -440,7 +440,7 @@ describe("upgrade engine (RL-33)", () => {
   });
 
   it("test_AC11_lock_take_over_is_atomic", () => {
-    const root = mkdtempSync(join(tmpdir(), "mesh-upgrade-lock-"));
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "mesh-upgrade-lock-")));
     dirs.push(root);
     const file = join(root, "upgrade.lock");
     const now = 1_800_000_000_000;

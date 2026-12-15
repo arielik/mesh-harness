@@ -356,7 +356,7 @@ async function addFails(stderr: string): Promise<{ k: Cast; id: string }> {
   await r.autoOffer(k.ann, id, k.self);
   await within(r.pull(k.ann), "pull");
   await reconcile(k.ann);
-  expect(await until(async () => (await r.stepOf(id)).state === "failed", 5_000), "step failed").toBe(true);
+  expect(await r.reconcileUntil(k.ann, async () => (await r.stepOf(id)).state === "failed"), "step failed").toBe(true);
   return { k, id };
 }
 
@@ -416,7 +416,7 @@ describe("RL-8 AC-03 git error text", { timeout: 60_000 }, () => {
 
 /** AC-04: everything a never-started run must (not) leave, asserted after the settle rule. */
 async function neverStarted(k: Cast, id: string, summary: string): Promise<void> {
-  expect(await until(async () => (await r.runOf(k.ann, id)).state === "finished", 5_000), "run finished").toBe(true);
+  expect(await r.reconcileUntil(k.ann, async () => (await r.runOf(k.ann, id)).state === "finished"), "run finished").toBe(true);
   await settle(k.ann);
   // 1. the step and its closing round
   const st = await r.stepOf(id);

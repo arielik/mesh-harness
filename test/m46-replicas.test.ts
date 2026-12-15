@@ -145,7 +145,10 @@ describe.skipIf(!PG_URL)(`two hub replicas on one Postgres${PG_URL ? "" : " (ski
     await until(() => onB.some((h) => h.type === "changed"), 5_000, "the hint on B");
     // Let any echo arrive before counting: A must not see its own hints twice.
     await new Promise((ok) => setTimeout(ok, 200));
-    expect(onA.filter((h) => h.type === "changed")).toEqual(onB.filter((h) => h.type === "changed"));
+    // The same hints on both replicas. Not the same order: each NOTIFY goes out on a pool connection,
+    // and Postgres orders notifications only within one connection. Hints are wake-ups, not a log.
+    const changed = (hs: Hint[]) => hs.filter((h) => h.type === "changed").sort((x, y) => (x as { seq: number }).seq - (y as { seq: number }).seq);
+    expect(changed(onA)).toEqual(changed(onB));
     expect(new Set(onA.map((h) => JSON.stringify(h))).size).toBe(onA.length);
   });
 

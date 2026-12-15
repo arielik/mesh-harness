@@ -337,6 +337,18 @@ export class Relay {
     await this.w.flush();
   }
 
+  /**
+   * Waits until `cond` holds, with a reconcile before each check. A run that did not start is closed
+   * only by a reconcile, and its start attempt (git calls, agent checks) can still be in progress when
+   * the test's own reconcile runs; a plain poll would then wait for a reconcile that never comes.
+   */
+  async reconcileUntil(p: Person, cond: () => Promise<boolean>, ms = 20_000): Promise<boolean> {
+    return until(async () => {
+      await this.reconcile(p);
+      return cond();
+    }, ms);
+  }
+
   async runs(p: Person): Promise<Json[]> {
     const r = await this.local(p, "GET", "/local/runs");
     expect(r.status, JSON.stringify(r.json)).toBe(200);
