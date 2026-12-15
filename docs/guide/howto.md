@@ -50,18 +50,26 @@ mesh                                 # the list (also: mesh tui)
 ```
 mesh 0.1 · alice
 
+    NAME        REPO              STEP          STATUS                            CTX   AGE
 NEEDS YOU (1)
-  ● payments-web    asks: Keep the v1 endpoint for old clients?          2m
+  ● —           payments-web      —             asks: Keep the v1 endpoint for…  118k    2m
 WORKING (1)
-  ◐ payments-api    working · turn 4 · 1m                                 1m
+  ◐ api-fix     payments-api      G3.api        working · turn 4 · 1m             64k    1m
 IDLE (1)
-  ○ docs            done: Updated the README                              9m
+  ○ —           docs              —             done: Updated the README          12k    9m
 
-⏎ jump · s say · a autopilot · n next step · g goals · r refresh · ↑↓ move · q quit
+⏎ jump · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · …
 ```
+
+Each column has a fixed width; STATUS takes the rest of the line. NAME is the name you gave
+the session (`mesh run --session`), REPO its repo or folder, CTX the context the session used on
+its last call (input and cache tokens, read from the end of its transcript; `—` until it made
+one). When the terminal is narrow, columns drop from the right; NAME, STATUS and AGE stay.
 
 - **⏎** jumps to the session's tmux pane. Inside tmux, `prefix + m` brings you back to the list.
 - **s** sends a message. It is typed into an idle session, or handed over when the session's turn ends.
+- **c** chooses the columns: ↑↓ move, space shows or hides a column, `K`/`J` move it up or down,
+  `d` restores the defaults, ⏎ saves the choice in `~/.config/mesh/tui.json`, Esc cancels.
 - **a** sets autopilot:
   - `nudge` (default): a session that stops mid-step gets "continue" twice, then mesh notifies you;
   - `chain`: when a step is done, the session takes the next ready one;
@@ -71,10 +79,19 @@ The same from the shell:
 
 ```bash
 mesh ls                                        # plain list (--json for scripts)
+mesh ls -o name,repo,model,ctx,status          # the list with these columns, like ps -o
+mesh -o name,repo,dir,status,ctx,age           # the live list with these columns, for this run
 mesh say payments-web "yes, keep v1 until March"
 mesh jump payments-api
 mesh autopilot payments-api chain
 ```
+
+The columns: `name`, `repo`, `dir` (the folder, cut at the start), `step`, `labels`, `status`, `ctx`,
+`age`, `model`, `effort`, `mode` (permission mode), `turns`, `prompts` (prompts you typed), `up`
+(time since it started), `instate` (time in its current state), `auto`, `msg` (messages that wait),
+`shells`, `kind`, `agent`, `pid` and `sid`. The default is `name,repo,step,status,ctx,age`.
+`--columns` wins over the saved choice. What a hidden column would show (a waiting message,
+autopilot `chain`, `bg`, labels) goes at the start of STATUS.
 
 Sessions you start yourself with `claude` show up too. With the hooks installed, jump and say work for them.
 

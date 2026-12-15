@@ -4,7 +4,7 @@
 
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { homedir, hostname } from "node:os";
-import { statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { claudeVersion, computeHarness, readAgentFiles, run as runCommand, scanWorkflowRuns, type HeadlessRunner, type RunResult } from "../claude/index.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -16,6 +16,7 @@ import {
   endSessions,
   agentRecords,
   applyTranscriptMtime,
+  contextTokens,
   applyLaunch,
   applyLaunchScreen,
   isHidden,
@@ -115,6 +116,8 @@ export interface DaemonDeps {
   newId(): string;
   repoForCwd(cwd: string): Repo | undefined;
   mtime(path: string): number | undefined;
+  /** The last `bytes` of a file as text, or undefined when it cannot be read (the CTX column). */
+  tail?(path: string, bytes: number): string | undefined;
   log(line: string): void;
   /** fetch used for the hub (tests inject one). */
   fetch?: typeof fetch;
@@ -196,6 +199,26 @@ function notifyTarget(s: Session): NotifyTarget {
   return { ...(s.pid !== undefined ? { pid: s.pid } : {}), ...(s.pane ? { pane: s.pane } : {}), ...(s.tmuxSocket ? { tmuxSocket: s.tmuxSocket } : {}) };
 }
 
+/** How much of a transcript's end the daemon reads for the context in use (a few messages). */
+export const TRANSCRIPT_TAIL_BYTES = 256 * 1024;
+
+/** The last `bytes` of a file as UTF-8 text (the first character may be cut), or undefined. */
+export function readTail(path: string, bytes: number): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const size = fstatSync(fd).size;
+    const n = Math.min(size, bytes);
+    const buf = Buffer.alloc(n);
+    readSync(fd, buf, 0, n, size - n);
+    return buf.toString("utf8");
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 export const defaultDeps = (overrides: Partial<DaemonDeps> & Pick<DaemonDeps, "listAgents" | "paste" | "wakeBackground" | "notify">): DaemonDeps => ({
   now: () => Date.now(),
   newId: () => randomUUID(),
@@ -207,6 +230,7 @@ export const defaultDeps = (overrides: Partial<DaemonDeps> & Pick<DaemonDeps, "l
       return undefined;
     }
   },
+  tail: readTail,
   log: (line) => process.stderr.write(`${new Date().toISOString()} ${line}\n`),
   harness: (cwd, meshVersion) => computeHarness({ repoRoot: findRepoRoot(cwd), claudeHome: claudeHome(), meshVersion }),
   claudeVersion: () => claudeVersion(),
@@ -1932,6 +1956,9 @@ export class Daemon {
     }
   }
 
+  /** Sessions whose transcript end this daemon read at least once (the CTX column). */
+  private readonly ctxTried = new Set<string>();
+
   checkTranscripts(): void {
     for (const s of this.sessions) {
       if (s.state === "ended") continue;
@@ -1940,7 +1967,12 @@ export class Daemon {
       const path = s.transcriptPath ?? transcriptGuess(s);
       if (!path) continue;
       const m = this.deps.mtime(path);
-      if (m !== undefined) this.commit(applyTranscriptMtime(this.sessions, s.sid, m));
+      if (m === undefined) continue;
+      // The CTX column: read the transcript's end when it changed, and once per session after a start.
+      const read = m !== s.transcriptMtime || (s.ctxTokens === undefined && !this.ctxTried.has(s.sid));
+      if (read) this.ctxTried.add(s.sid);
+      const text = read ? this.deps.tail?.(path, TRANSCRIPT_TAIL_BYTES) : undefined;
+      this.commit(applyTranscriptMtime(this.sessions, s.sid, m, text === undefined ? undefined : { tokens: contextTokens(text) }));
     }
   }
 

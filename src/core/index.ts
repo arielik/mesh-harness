@@ -17,6 +17,7 @@ export * from "./suggest.ts";
 export * from "./profiles.ts";
 export * from "./redact.ts";
 export * from "./telemetry.ts";
+export * from "./context-usage.ts";
 export * from "./headless.ts";
 export * from "./roster.ts";
 export * from "./review.ts";

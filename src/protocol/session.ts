@@ -116,6 +116,11 @@ export const Session = z.object({
    * background), at the last sample; absent when none. A running command keeps the session working.
    */
   shells: z.number().int().min(1).optional(),
+  /**
+   * The context the session used on its last call (input + cache read + cache write tokens of the
+   * last main-chain assistant message in its transcript); absent until the daemon read one.
+   */
+  ctxTokens: z.number().int().min(0).optional(),
   turns: z.number().int(),
   humanPrompts: z.number().int(),
   /** Latest `claude agents --json` view of this session. */

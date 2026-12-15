@@ -28,6 +28,9 @@ interface Fakes {
   /** What each tmux pane shows (absent: the pane is gone). */
   screens: Record<string, string>;
   mtimes: Record<string, number>;
+  /** Transcript text by path (the CTX column), and the paths read. */
+  tails?: Record<string, string>;
+  tailReads?: string[];
   /** Every line the daemon logged. */
   logs: string[];
 }
@@ -57,6 +60,10 @@ async function boot(existing?: DaemonStore) {
     newId: () => `sid-${++ids}`,
     repoForCwd: (cwd) => (cwd === CWD ? { id: "gitlab.lab/vpc/interactive", name: "interactive" } : undefined),
     mtime: (p) => f.mtimes[p],
+    tail: (p) => {
+      (f.tailReads ??= []).push(p);
+      return f.tails?.[p];
+    },
     paneText: async (pane) => f.screens[pane],
     log: (l) => void f.logs.push(l),
   });
@@ -281,6 +288,28 @@ describe("sessions that started before mesh setup", () => {
     const [s] = await sessions();
     expect(s).toMatchObject({ state: "working", transcriptMtime: f.now - 60_000 });
     expect(s.hooksVersion).toBeUndefined();
+  });
+
+  it("reads the context in use from the transcript's end, again only when it changed", async () => {
+    await observe([live("busy")]);
+    const path = transcriptGuess((await sessions())[0], process.env.CLAUDE_CONFIG_DIR ?? join(process.env.HOME ?? "", ".claude")) as string;
+    const msg = (inp: number, side = false) => JSON.stringify({ type: "assistant", isSidechain: side, message: { usage: { input_tokens: inp, cache_read_input_tokens: 90_000, cache_creation_input_tokens: 500 } } });
+    f.tails = { [path]: `${msg(10)}\n${msg(7, true)}\n` };
+    f.mtimes[path] = f.now - 60_000;
+    daemon.checkTranscripts();
+    expect((await sessions())[0].ctxTokens).toBe(90_510);
+    const reads = f.tailReads?.length;
+    daemon.checkTranscripts();
+    expect(f.tailReads?.length).toBe(reads);
+    f.tails[path] = `${msg(2000)}\n`;
+    f.mtimes[path] = f.now - 1000;
+    daemon.checkTranscripts();
+    expect((await sessions())[0].ctxTokens).toBe(92_500);
+    // A new transcript without an assistant message yet (after /clear): no old value.
+    f.tails[path] = `${JSON.stringify({ type: "user", message: { content: "hi" } })}\n`;
+    f.mtimes[path] = f.now;
+    daemon.checkTranscripts();
+    expect((await sessions())[0].ctxTokens).toBeUndefined();
   });
 });
 

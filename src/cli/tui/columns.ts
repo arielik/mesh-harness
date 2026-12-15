@@ -1,0 +1,290 @@
+// The columns of the session list: fixed widths, chosen like `ps -o` (`mesh --columns`, the `c`
+// picker, ~/.config/mesh/tui.json). STATUS is the one column that takes the free width.
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { age, sessionLabel } from "../../core/index.ts";
+import type { Session } from "../../protocol/index.ts";
+
+export const COLUMN_KEYS = [
+  "name",
+  "repo",
+  "dir",
+  "step",
+  "labels",
+  "status",
+  "ctx",
+  "age",
+  "model",
+  "effort",
+  "mode",
+  "turns",
+  "prompts",
+  "up",
+  "instate",
+  "auto",
+  "msg",
+  "shells",
+  "kind",
+  "agent",
+  "pid",
+  "sid",
+] as const;
+export type ColumnKey = (typeof COLUMN_KEYS)[number];
+
+/** The columns of a plain `mesh`. */
+export const DEFAULT_COLUMNS: readonly ColumnKey[] = ["name", "repo", "step", "status", "ctx", "age"];
+
+/** Columns that stay when the terminal is too narrow for all of them. */
+const KEEP: ReadonlySet<ColumnKey> = new Set(["name", "status", "age"]);
+
+/** The narrowest STATUS before other columns are dropped. */
+export const STATUS_MIN = 16;
+
+/** What a cell needs besides the session. */
+export interface CellInput {
+  now: number;
+  /** Messages that wait for delivery to this session. */
+  pending: number;
+  /** The status text of the session (`done: …`, `idle`, `working · turn 4`…). */
+  detail: string;
+  /** The home folder, shown as `~` in DIR. */
+  home?: string | undefined;
+  /** The REPO column is shown: NAME then shows only a name the session was given. */
+  repoShown?: boolean | undefined;
+}
+
+export interface Column {
+  key: ColumnKey;
+  header: string;
+  /** Fixed width; 0 for STATUS (the free width). */
+  width: number;
+  right?: boolean;
+  /** What the column is, for the picker and `--columns help`. */
+  about: string;
+  cell(s: Session, c: CellInput): string;
+}
+
+/** Tokens as `850`, `92k`, `1.2M`. */
+export function tokens(n: number | undefined): string {
+  if (n === undefined) return "—";
+  if (n < 1000) return String(n);
+  if (n < 999_500) return `${Math.round(n / 1000)}k`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
+function folder(s: Session): string {
+  return s.cwd.split("/").filter(Boolean).at(-1) ?? "/";
+}
+
+const n0 = (n: number | undefined) => (n === undefined ? "—" : String(n));
+
+export const COLUMNS: Readonly<Record<ColumnKey, Column>> = {
+  name: {
+    key: "name",
+    header: "NAME",
+    width: 10,
+    about: "the session name (else its repo or folder, when REPO is hidden)",
+    cell: (s, c) => {
+      const n = c.repoShown ? (s.name ?? "—") : sessionLabel(s);
+      return s.agent === "opencode" ? `${n} ·oc` : n;
+    },
+  },
+  repo: { key: "repo", header: "REPO", width: 16, about: "the repo, else the folder name", cell: (s) => s.repo?.name ?? folder(s) },
+  dir: {
+    key: "dir",
+    header: "DIR",
+    width: 28,
+    about: "the working folder (cut at the start)",
+    cell: (s, c) => (c.home && (s.cwd === c.home || s.cwd.startsWith(`${c.home}/`)) ? `~${s.cwd.slice(c.home.length)}` : s.cwd),
+  },
+  step: { key: "step", header: "STEP", width: 12, about: "the mesh step it holds", cell: (s) => s.step ?? "—" },
+  labels: { key: "labels", header: "LABELS", width: 16, about: "its labels", cell: (s) => (s.labels?.length ? s.labels.join(",") : "—") },
+  status: { key: "status", header: "STATUS", width: 0, about: "what it does now (takes the free width)", cell: (_s, c) => c.detail },
+  ctx: { key: "ctx", header: "CTX", width: 5, right: true, about: "context in use, in tokens, at its last call", cell: (s) => tokens(s.ctxTokens) },
+  age: { key: "age", header: "AGE", width: 4, right: true, about: "time since its last activity", cell: () => "" },
+  model: { key: "model", header: "MODEL", width: 14, about: "the model", cell: (s) => (s.model ? s.model.replace(/^claude-/, "") : "—") },
+  effort: { key: "effort", header: "EFFORT", width: 6, about: "the effort of its last turn", cell: (s) => s.effort ?? "—" },
+  mode: { key: "mode", header: "MODE", width: 10, about: "the permission mode", cell: (s) => s.permissionMode ?? "—" },
+  turns: { key: "turns", header: "TURNS", width: 5, right: true, about: "turns it ran", cell: (s) => String(s.turns) },
+  prompts: { key: "prompts", header: "PROMPTS", width: 7, right: true, about: "prompts you typed", cell: (s) => String(s.humanPrompts) },
+  up: { key: "up", header: "UP", width: 4, right: true, about: "time since it started", cell: (s, c) => age(c.now - s.startedAt) },
+  instate: { key: "instate", header: "INSTATE", width: 7, right: true, about: "time in its current state", cell: (s, c) => (s.stateSince === undefined ? "—" : age(c.now - s.stateSince)) },
+  auto: { key: "auto", header: "AUTO", width: 5, about: "the autopilot level", cell: (s) => s.autopilot ?? "nudge" },
+  msg: { key: "msg", header: "MSG", width: 3, right: true, about: "messages that wait for delivery", cell: (_s, c) => (c.pending ? `✉${c.pending}` : "") },
+  shells: { key: "shells", header: "SH", width: 2, right: true, about: "Bash commands that run now", cell: (s) => (s.shells ? String(s.shells) : "") },
+  kind: { key: "kind", header: "KIND", width: 11, about: "interactive, background, print", cell: (s) => (s.bgId ? `bg ${s.bgId}` : s.kind) },
+  agent: { key: "agent", header: "AGENT", width: 8, about: "claude or opencode", cell: (s) => s.agent ?? "claude" },
+  pid: { key: "pid", header: "PID", width: 7, right: true, about: "the process id", cell: (s) => n0(s.pid) },
+  sid: { key: "sid", header: "SID", width: 8, about: "the mesh session id (start)", cell: (s) => s.sid.slice(0, 8) },
+};
+
+/** Terminal columns of one code point: 0 for combining marks and joiners, 2 for wide and emoji, else 1. */
+function cpWidth(cp: number): number {
+  if ((cp >= 0x300 && cp <= 0x36f) || (cp >= 0x200b && cp <= 0x200f) || cp === 0x2060 || (cp >= 0xfe00 && cp <= 0xfe0f)) return 0;
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe30 && cp <= 0xfe4f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1faff) ||
+    (cp >= 0x20000 && cp <= 0x3fffd)
+  )
+    return 2;
+  return 1;
+}
+
+/** Terminal columns of a text. */
+export function textWidth(text: string): number {
+  let w = 0;
+  for (const ch of text) w += cpWidth(ch.codePointAt(0) as number);
+  return w;
+}
+
+/** Text cut or padded to exactly `width` terminal columns (`…` marks a cut). */
+export function cell(text: string, width: number, right = false, cutStart = false): string {
+  if (width <= 0) return "";
+  const w = textWidth(text);
+  if (w <= width) return right ? " ".repeat(width - w) + text : text + " ".repeat(width - w);
+  const chars = [...text];
+  if (cutStart) chars.reverse();
+  let kept = "";
+  let used = 0;
+  for (const ch of chars) {
+    const cw = cpWidth(ch.codePointAt(0) as number);
+    if (used + cw > width - 1) break;
+    kept = cutStart ? ch + kept : kept + ch;
+    used += cw;
+  }
+  const pad = " ".repeat(width - 1 - used);
+  return cutStart ? `…${kept}${pad}` : `${kept}…${pad}`;
+}
+
+/**
+ * Parse a column list (`name,repo,ctx`). Throws an Error that names the bad key and the valid ones.
+ * Repeated keys count once. STATUS is added at the end when it is missing (it is the free width).
+ */
+export function parseColumns(spec: string): ColumnKey[] {
+  const out: ColumnKey[] = [];
+  for (const raw of spec.split(",")) {
+    const k = raw.trim().toLowerCase();
+    if (!k) continue;
+    if (!(COLUMN_KEYS as readonly string[]).includes(k)) throw new Error(`unknown column "${raw.trim()}"; columns: ${COLUMN_KEYS.join(", ")}`);
+    if (!out.includes(k as ColumnKey)) out.push(k as ColumnKey);
+  }
+  if (out.length === 0) throw new Error(`no columns given; columns: ${COLUMN_KEYS.join(", ")}`);
+  if (!out.includes("status")) out.push("status");
+  return out;
+}
+
+/** The columns that fit `width` (row indent included): drop from the right, keeping NAME, STATUS and AGE. */
+export function fitColumns(keys: readonly ColumnKey[], width: number, indent: number): ColumnKey[] {
+  const cols = [...keys];
+  const need = () => indent + cols.reduce((n, k) => n + (k === "status" ? STATUS_MIN : COLUMNS[k].width), 0) + 2 * (cols.length - 1);
+  while (need() > width) {
+    let i = cols.length - 1;
+    while (i >= 0 && KEEP.has(cols[i] as ColumnKey)) i--;
+    if (i < 0) break;
+    cols.splice(i, 1);
+  }
+  return cols;
+}
+
+/** The width STATUS gets in a row of `width` characters. */
+export function statusWidth(keys: readonly ColumnKey[], width: number, indent: number): number {
+  const fixed = keys.reduce((n, k) => n + (k === "status" ? 0 : COLUMNS[k].width), 0);
+  return Math.max(0, width - indent - fixed - 2 * (keys.length - 1));
+}
+
+/** The header line of the list (no indent). */
+export function headerCells(keys: readonly ColumnKey[], statusW: number): string {
+  return keys.map((k) => (k === "status" ? cell(COLUMNS[k].header, statusW) : cell(COLUMNS[k].header, COLUMNS[k].width, COLUMNS[k].right))).join("  ");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The saved choice: ~/.config/mesh/tui.json, `{ "columns": ["name", …] }`.
+
+export function tuiConfigPath(configDir: string): string {
+  return join(configDir, "tui.json");
+}
+
+/** The saved columns, or undefined when there is no valid saved choice. */
+export function loadColumns(configDir: string): ColumnKey[] | undefined {
+  const p = tuiConfigPath(configDir);
+  if (!existsSync(p)) return undefined;
+  try {
+    const j = JSON.parse(readFileSync(p, "utf8")) as { columns?: unknown };
+    if (!Array.isArray(j.columns) || !j.columns.every((x) => typeof x === "string")) return undefined;
+    return parseColumns(j.columns.join(","));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Save the columns; the other keys of tui.json stay. */
+export function saveColumns(configDir: string, keys: readonly ColumnKey[]): void {
+  const p = tuiConfigPath(configDir);
+  let prev: Record<string, unknown> = {};
+  try {
+    const j: unknown = JSON.parse(readFileSync(p, "utf8"));
+    if (typeof j === "object" && j !== null && !Array.isArray(j)) prev = j as Record<string, unknown>;
+  } catch {
+    // no file yet, or not JSON: write a new one
+  }
+  mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
+  writeFileSync(p, `${JSON.stringify({ ...prev, columns: keys }, null, 2)}\n`);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The `c` picker: every column, the shown ones first in their order.
+
+export interface Picker {
+  /** Every column key, in picker order. */
+  order: ColumnKey[];
+  on: Set<ColumnKey>;
+  cursor: number;
+}
+
+export function openPicker(current: readonly ColumnKey[]): Picker {
+  return { order: [...current, ...COLUMN_KEYS.filter((k) => !current.includes(k))], on: new Set(current), cursor: 0 };
+}
+
+/** The columns the picker would show, in order (STATUS always on). */
+export function pickerColumns(p: Picker): ColumnKey[] {
+  return p.order.filter((k) => p.on.has(k) || k === "status");
+}
+
+/** Apply a key to the picker. Returns "save", "cancel", or undefined (stay open). */
+export function pickerKey(p: Picker, key: string): "save" | "cancel" | undefined {
+  const at = p.order[p.cursor] as ColumnKey;
+  if (key === "\x1b[A" || key === "k") p.cursor = Math.max(0, p.cursor - 1);
+  else if (key === "\x1b[B" || key === "j") p.cursor = Math.min(p.order.length - 1, p.cursor + 1);
+  else if (key === " ") {
+    if (at !== "status") {
+      if (p.on.has(at)) p.on.delete(at);
+      else p.on.add(at);
+    }
+  } else if (key === "K" || key === "+") {
+    if (p.cursor > 0) {
+      [p.order[p.cursor - 1], p.order[p.cursor]] = [at, p.order[p.cursor - 1] as ColumnKey];
+      p.cursor--;
+    }
+  } else if (key === "J" || key === "-") {
+    if (p.cursor < p.order.length - 1) {
+      [p.order[p.cursor + 1], p.order[p.cursor]] = [at, p.order[p.cursor + 1] as ColumnKey];
+      p.cursor++;
+    }
+  } else if (key === "d") {
+    const fresh = openPicker(DEFAULT_COLUMNS);
+    p.order = fresh.order;
+    p.on = fresh.on;
+    p.cursor = 0;
+  } else if (key === "\r") return "save";
+  else if (key === "\x1b" || key === "q" || key === "c" || key === "\x03") return "cancel";
+  return undefined;
+}
+
+export const PICKER_FOOTER = "↑↓ move · space show/hide · K/J move up/down · d defaults · ⏎ save · esc cancel";
