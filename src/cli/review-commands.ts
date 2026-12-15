@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { skillStatus } from "../claude/index.ts";
 import { lineageRepo, repoName, runOf } from "../core/index.ts";
-import { MESH_DEBRIEF_SKILL, RunFile, Severity, type ConsumedItem, type DebriefView, type StageDecideResult, type ItemView, type RetargetResult, type SinkResult, type Step, type StepView, type StoredReview } from "../protocol/index.ts";
+import { MESH_DEBRIEF_SKILL, RunFile, Severity, type ConsumedItem, type DebriefView, type StageDecideResult, type ItemView, type ResolveItemResult, type RetargetResult, type SinkResult, type Step, type StepView, type StoredReview } from "../protocol/index.ts";
 import type { Command } from "./commands.ts";
 import { parseArgs, type CliEnv } from "./context.ts";
 import { HubCallError, HubClient } from "./hub-client.ts";
@@ -168,20 +168,54 @@ async function itemsRetarget(c: CliEnv, args: readonly string[], usage: string):
   }
 }
 
+/** RL-40: `mesh items resolve <lineage | step id> <fp> --evidence "<text>" [--json]`. */
+async function itemsResolve(c: CliEnv, args: readonly string[], usage: string): Promise<number> {
+  const a = parseArgs(args, ["evidence"]);
+  const [target, fp] = a.positional;
+  const evidence = a.str("evidence")?.trim();
+  if (!target || !fp || !evidence) {
+    c.io.err(usage);
+    return 2;
+  }
+  if (evidence.length > 500) {
+    c.io.err(`--evidence is at most 500 characters, got ${evidence.length}`);
+    return 2;
+  }
+  try {
+    const hub = HubClient.from(c.paths);
+    const lineage = target.includes("|") ? target : await lineageOfStep(hub, target);
+    if (!lineage) {
+      c.io.err(`${target} has no review record`);
+      return 1;
+    }
+    const r = await hub.post<ResolveItemResult>("/v1/items/resolve", { lineage, fp, evidence });
+    if (a.has("json")) c.io.out(JSON.stringify(r, null, 2));
+    else if (!r.changed) c.io.out("already resolved");
+    else c.io.out(`resolved ${r.fp} "${r.title}"; closed ${r.closed.length} finding steps; noted ${r.noted.length} held steps`);
+    return 0;
+  } catch (e) {
+    if (!(e instanceof HubCallError)) throw e;
+    c.io.err(e.message);
+    return 1;
+  }
+}
+
 export function itemsCommand(c: CliEnv): Command {
   const usage = [
     "usage: mesh items <lineage key | step id> [--all] [--json]",
     "       mesh items sink <lineage> --topic <t> [--min-severity S2] [--dry-run]",
     "       mesh items retarget <lineage> (<fp>… | --all) (--repo <r> | --from-key-path) [--dry-run]",
+    '       mesh items resolve <lineage | step id> <fp> --evidence "<text>" [--json]',
   ].join("\n");
   return {
     name: "items",
     help: usage,
     summary:
-      "items of a review lineage: <lineage key | step id> [--all] [--json]; sink <lineage> --topic <t> adds its filed items to a clean-audit goal; retarget <lineage> sets the repo its findings are about",
+      "items of a review lineage: <lineage key | step id> [--all] [--json]; sink <lineage> --topic <t> adds its filed items to a clean-audit goal; retarget <lineage> sets the repo its findings are about; resolve <lineage> <fp> --evidence closes one finding fixed outside an audit",
     async run(args) {
       if (args[0] === "sink") return await itemsSink(c, args.slice(1), usage);
       if (args[0] === "retarget") return await itemsRetarget(c, args.slice(1), usage);
+      if (args[0] === "resolve") return await itemsResolve(c, args.slice(1), usage);
       const a = parseArgs(args);
       const target = a.positional[0];
       if (!target) {

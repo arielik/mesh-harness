@@ -935,6 +935,16 @@ move, held step and note. Run it with `--dry-run` first. An admin, the owner of 
 goal, or the owner of a clean-audit goal that holds a live finding step of the lineage (not one
 moved away) may run it.
 
+**`mesh items resolve`** (RL-40, feature `items-resolve`). `mesh items resolve <lineage | step id>
+<fp> --evidence "<text>" [--json]` resolves one item fixed outside an audit (a commit, a closed backlog
+row) without waiting for the next complete audit: the item becomes `resolved` with a history entry
+of kind `resolve` (`by`, `evidence`), its ready or blocked finding steps close `done` with the summary
+`resolved by <you>: <evidence>`, and its held or failed ones get that text as a note. The evidence is
+required (1-500 characters). It prints `resolved <fp> "<title>"; closed <n> finding steps; noted <m>
+held steps`, or `already resolved` (nothing written). The same people as for `mesh items retarget`
+may run it (`POST /v1/items/resolve`). A later audit that still raises the finding marks it
+`regression` and opens it again.
+
 **Severity order.** Ready lists (`mesh next`, `mesh_next`, the TUI) keep their order, except that
 within each goal its finding steps are sorted by severity (`S1` first, then their previous order) in
 the positions they hold. Steps offered to your machine still come first.

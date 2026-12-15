@@ -186,7 +186,9 @@ const RevertEntry = z.object({
   via: z.literal("ui"),
   reason: z.string().optional(),
 });
-export const ItemHistoryEntry = HistoryBase.and(z.discriminatedUnion("kind", [FoldEntry, DispositionEntry, RevertEntry]));
+/** RL-40: an item resolved by a person with evidence (`mesh items resolve`); `goal`, `step`, `round` are the item's `last`. */
+const ResolveEntry = z.object({ kind: z.literal("resolve"), by: z.string(), evidence: z.string() });
+export const ItemHistoryEntry = HistoryBase.and(z.discriminatedUnion("kind", [FoldEntry, DispositionEntry, RevertEntry, ResolveEntry]));
 export type ItemHistoryEntry = z.infer<typeof ItemHistoryEntry>;
 
 export const DispositionRow = z.object({

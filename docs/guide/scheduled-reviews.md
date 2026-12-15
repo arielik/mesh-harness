@@ -751,6 +751,15 @@ steps start in the right checkout:
   `--from-key-path` takes each item's key `path` when it is a repo name (no `/`, no file extension);
   for one item, or a repo with a group (`group/api`), use `mesh items retarget <lineage> <fp> --repo
   <repo>`. Without `--dry-run` it sets the items' repo and moves their open steps.
+- **A finding fixed outside an audit** (a commit, a closed backlog row) closes without waiting for
+  the next complete audit:
+
+  ```console
+  $ mesh items resolve 'ci-relay|demo|auditor' 7xkq2bj5dmr3gq4a --evidence "commit 3ff132b3 removed the call"
+  resolved 7xkq2bj5dmr3gq4a "Unchecked build exit code"; closed 1 finding steps; noted 0 held steps
+  ```
+
+  The next audit that still raises it marks it `regression` and opens it again.
 
 The rules are in [concepts](concepts.md#clean-audit-goals).
 

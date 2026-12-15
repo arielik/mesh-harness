@@ -446,6 +446,30 @@ export interface RetargetResult {
   notes: string[];
 }
 
+/** RL-40: body of `POST /v1/items/resolve` (resolve one item of a lineage with evidence). */
+export const ResolveItemRequest = z
+  .object({
+    lineage: z.string().min(1).max(600),
+    fp: Fingerprint,
+    evidence: z.string().trim().min(1).max(500),
+  })
+  .strict();
+export type ResolveItemRequest = z.infer<typeof ResolveItemRequest>;
+
+/**
+ * RL-40: reply of `POST /v1/items/resolve`. `from` the item's state before the call; `changed` false
+ * when it was already `resolved` (nothing written); `closed` the finding steps closed `done`, `noted`
+ * the held or failed ones noted.
+ */
+export interface ResolveItemResult {
+  fp: string;
+  title: string;
+  from: string;
+  changed: boolean;
+  closed: string[];
+  noted: string[];
+}
+
 /** RL-4: reply of `POST /v1/steps/:id/dispositions`. */
 export interface DisposeResult {
   disposition: DispositionRow;
@@ -988,7 +1012,7 @@ export interface FleetView {
 }
 
 /** RL-11: the feature names `GET /healthz` reports (sorted; a release adds names, never removes one). */
-export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "alert-notify", "changes", "commits", "debrief-sla", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "overlap-policy", "preset-check", "profile-fit", "pulse-runs", "questions-list", "review-decisions", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
+export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "alert-notify", "changes", "commits", "debrief-sla", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "pulse-runs", "questions-list", "review-decisions", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
 
 /** RL-30: how a subagent run ended, from its workflow state (REQ-AGRUN-6). */
 export const AgentOutcome = z.enum(["ok", "failed", "cancelled", "unknown"]);
