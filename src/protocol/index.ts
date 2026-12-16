@@ -19,3 +19,4 @@ export * from "./system-ca.ts";
 export * from "./opencode.ts";
 export * from "./headless.ts";
 export * from "./update.ts";
+export * from "./aide-pack.ts";
