@@ -692,3 +692,38 @@ describe("RL-8 AC-07 print kind world", { timeout: 60_000 }, () => {
     expect(ended.state).toBe("ended");
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+
+describe("RL-8 one started report", { timeout: 60_000 }, () => {
+  it("test_started_report_once_with_reconcile_during_start", async () => {
+    const k = await cast({ hold: { hold: false } });
+    const id = await headlessStep(k, { id: "once" });
+    const runPath = `/v1/steps/${id}/run`;
+    let open: () => void = () => undefined;
+    k.ann.hold = { path: new RegExp(`^${esc(runPath)}$`), until: new Promise<void>((res) => (open = res)) };
+    const startedReqs = () => k.ann.requests.filter((q) => q.method === "POST" && q.path === runPath && (q.key ?? "").endsWith("-started"));
+    try {
+      await r.autoOffer(k.ann, id, k.self);
+      const pulling = pullLater(k.ann);
+      // The start path's `started` report is in flight (held): the start has not ended.
+      expect(await until(() => startedReqs().length >= 1, 8_000), "the started report is sent").toBe(true);
+      // A reconcile now must not send it again (it would also be held, so it is not awaited here).
+      const rec = r.reconcile(k.ann);
+      rec.catch(() => undefined);
+      await sleep(300);
+      expect(startedReqs()).toHaveLength(1);
+      open();
+      await within(pulling, "pull");
+      await within(rec, "reconcile");
+    } finally {
+      open();
+      k.ann.hold = undefined;
+    }
+    r.go(`go-${id}`);
+    await r.endRun(k.ann, id);
+    await settle(k.ann);
+    expect(startedReqs()).toHaveLength(1);
+    expect((await r.runOf(k.ann, id)).state).toBe("finished");
+  });
+});
