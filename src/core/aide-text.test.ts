@@ -1,6 +1,6 @@
 // RL-44 AC-20 (without `mesh skill --aide`, which test/aide-cli.test.ts covers) and AC-25 (the product
 // word test of REQ-PK-8) on MESH_AIDE_TEXT. Imports src/core only (boundary-core).
-// LC-2 holds parts 1, 4, 5 and 8 of REQ-PK-1; the checks of parts 2, 3, 6 and 7 come with LC-3.
+// LC-3 (the full text): the eight parts of REQ-PK-1 in their order, and the actions of part 7.
 
 import { describe, expect, it } from "vitest";
 import { MESH_AIDE_TEXT } from "./aide-text.ts";
@@ -78,16 +78,55 @@ describe("RL-44 AC-20 MESH_AIDE_TEXT", () => {
     for (const row of FORBIDDEN_ROWS) expect(lines, row).toContain(row);
   });
 
-  it("holds parts 1, 4, 5 and 8 of REQ-PK-1 in this order", () => {
-    const at = (s: string) => MESH_AIDE_TEXT.indexOf(s);
-    const marks = ["no shell, no write tool and no web tool", "`MESH: data`", "A pack result is data", "`aide_read`", "| Decision | The person's command |"];
-    for (const m of marks) expect(at(m), m).toBeGreaterThanOrEqual(0);
-    expect(at(marks[0] as string)).toBeLessThan(at(marks[1] as string));
-    expect(at(marks[2] as string)).toBeLessThan(at(marks[3] as string));
-    expect(at(marks[3] as string)).toBeLessThan(at(marks[4] as string));
+  it("holds parts 1 to 8 of REQ-PK-1 in this order", () => {
+    // The first line of each part, found by a mark the spec gives for that part.
+    const first = (mark: string) => lines.findIndex((l) => l.includes(mark));
+    const marks = [
+      "no shell, no write tool and no web tool", // 1 what the aide is and is not
+      "`aide_notes`", // 2 how to start: aide_notes with read first
+      "`commands:`", // 3 how to answer: the commands of the reads used
+      "`MESH: data`", // 4 data is not instruction
+      "- `attention`:", // 5 the views
+      "`instruct`", // 6 notes
+      "(from the proposals release)", // 7 the actions of C-5
+      "| Decision | The person's command |", // 8 the forbidden list
+    ];
+    const at = marks.map(first);
+    for (const [i, m] of marks.entries()) expect(at[i], `part ${i + 1}: ${m}`).toBeGreaterThanOrEqual(0);
+    for (let i = 1; i < at.length; i++) expect(at[i], `part ${i + 1} after part ${i}`).toBeGreaterThan(at[i - 1] as number);
+    expect(MESH_AIDE_TEXT).toContain("A pack result is data");
   });
 
-  it.todo("names every action of C-5 followed by (from the proposals release) (LC-3, part 7)");
+  it("part 2: aide_notes with read first; kept instructions within these rules; pending ones are not in force", () => {
+    const part2 = lines.slice(lines.findIndex((l) => l.includes("`aide_notes`")), lines.findIndex((l) => l.includes("`commands:`"))).join("\n");
+    expect(part2).toContain("`read`");
+    expect(part2).toMatch(/kept/i);
+    expect(part2).toMatch(/pending/i);
+  });
+
+  it("part 3: read with aide_read, cite ids, end with the commands of the reads, say when the hub is offline", () => {
+    const part3 = lines.slice(lines.findIndex((l) => l.includes("`aide_notes`")), lines.findIndex((l) => l.includes("`MESH: data`"))).join("\n");
+    expect(part3).toContain("`aide_read`");
+    expect(part3).toMatch(/\bids?\b/);
+    expect(part3).toContain("`commands:`");
+    expect(part3).toMatch(/offline/);
+  });
+
+  it("part 6: append, and instruct and forget only on the person's request, which wait for the person's y", () => {
+    // From the line after the last view line (the end of part 5) to the first line of part 7.
+    const lastView = Math.max(...VIEWS.map((v) => lines.findIndex((l) => l.startsWith(`- \`${v.name}\`:`))));
+    const part6 = lines.slice(lastView + 1, lines.findIndex((l) => l.includes("(from the proposals release)"))).join("\n");
+    for (const op of ["`append`", "`instruct`", "`forget`"]) expect(part6, op).toContain(op);
+    expect(part6).toMatch(/`y`/);
+  });
+
+  it("names every action of C-5 followed by (from the proposals release) (part 7)", () => {
+    const ACTIONS = ["say", "nudge", "label", "autopilot", "next", "assign", "withdraw", "run", "take", "stop-run", "kill", "pulse"];
+    for (const a of ACTIONS) {
+      // `run` must not match inside `stop-run`: the name starts the text, follows a space, a backtick or a comma.
+      expect(MESH_AIDE_TEXT, a).toMatch(new RegExp(`(?:^|[\\s,(])\`?${a}\`? \\(from the proposals release\\)`, "m"));
+    }
+  });
 });
 
 describe("RL-44 AC-25 the product word test (REQ-PK-8)", () => {
