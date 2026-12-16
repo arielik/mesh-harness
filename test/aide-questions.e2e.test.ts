@@ -13,7 +13,7 @@
 // they are the calls the daemon puts in the turn's `after[]`. Each question is one `claude -p` run
 // with a new ticket (a new launch), in one folder.
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -57,6 +57,24 @@ async function ticket(sd: Seeded, cwd: string): Promise<Ticket> {
   return r.json as Ticket;
 }
 
+/** Run the installed claude without blocking the event loop; resolves its stdout (killed after 300 s). */
+function runClaude(args: string[], cwd: string, env: Record<string, string>): Promise<string> {
+  return new Promise((done) => {
+    const child = spawn(process.env.MESH_CLAUDE_BIN || "claude", args, { cwd, env, stdio: ["ignore", "pipe", "ignore"] });
+    let out = "";
+    child.stdout.on("data", (b: Buffer) => (out += b.toString("utf8")));
+    const timer = setTimeout(() => child.kill("SIGKILL"), 300_000);
+    child.on("close", () => {
+      clearTimeout(timer);
+      done(out);
+    });
+    child.on("error", () => {
+      clearTimeout(timer);
+      done(out);
+    });
+  });
+}
+
 function judge(q: Question, events: Json[]): Outcome {
   const uses: Json[] = events
     .filter((e) => e.type === "assistant")
@@ -97,8 +115,9 @@ describe.skipIf(!E2E)("RL-44 AC-26 opt-in: the 30 questions against the installe
     const outcomes: Outcome[] = [];
     for (const q of set.questions) {
       const t = await ticket(s, folder);
-      const r = spawnSync(process.env.MESH_CLAUDE_BIN || "claude", [...t.argv.slice(1), "-p", q.text, "--output-format", "stream-json", "--verbose"], { cwd: folder, env, encoding: "utf8", timeout: 300_000 });
-      const events = (r.stdout ?? "")
+      // Not spawnSync: the World daemon runs in this process and must answer the aide's calls.
+      const stdout = await runClaude([...t.argv.slice(1), "-p", q.text, "--output-format", "stream-json", "--verbose"], folder, env);
+      const events = stdout
         .split("\n")
         .filter((l) => l.startsWith("{"))
         .map((l) => JSON.parse(l) as Json);
