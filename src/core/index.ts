@@ -31,3 +31,4 @@ export * from "./profile-fit.ts";
 export * from "./changes.ts";
 export * from "./sla.ts";
 export * from "./update.ts";
+export * from "./aide-views.ts";

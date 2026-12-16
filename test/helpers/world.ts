@@ -51,12 +51,18 @@ export interface Person {
   upgradeHeld?: boolean;
   /** MM-3: the next request whose path matches is sent to the hub, but its reply is lost (a network error instead). */
   dropReplyOnce(path: RegExp): void;
-  /** MM-3: awaited before a request whose path matches is sent to the hub (to hold it in flight). */
-  hold?: { path: RegExp; until: Promise<void> } | undefined;
+  /**
+   * MM-3: awaited before a request whose path matches is sent to the hub (to hold it in flight).
+   * RL-43: `until` may be a function, run once per matching call; the hold ends early (rejects with
+   * the signal's reason) when the request's signal aborts, as a real `fetch` does.
+   */
+  hold?: { path: RegExp; until: Promise<void> | (() => Promise<void>) } | undefined;
   /** MM-4: every line this daemon passed to `deps.log`, oldest first (printed too under WORLD_LOG). */
   logs: string[];
   /** RL-1: the next request whose path matches is answered with `status` and `{error: "simulated"}`, never sent. */
   failOnce(path: RegExp, status: number): void;
+  /** RL-43: the next request whose path matches is answered with `status` and `body` as is (content-type JSON), never sent. */
+  rawReplyOnce(path: RegExp, status: number, body: string): void;
   /** RL-1: the headless deps this machine's daemon was made with (kept across `restart`). */
   headless?: HeadlessOptions | undefined;
   /** RL-1: `deps.runsDir` when headless (default `<dir>/runs`). */
@@ -86,6 +92,27 @@ export interface HeadlessOptions {
 /** RL-1: the fake `claude` executable (test/fixtures/claude/fake-claude/claude). */
 export const FAKE_CLAUDE = join(import.meta.dirname, "..", "fixtures", "claude", "fake-claude", "claude");
 
+/** RL-43: wait for a hold (a promise, or a function run once for this call), or until `signal` aborts. */
+function holdUntil(until: Promise<void> | (() => Promise<void>), signal: AbortSignal | undefined): Promise<void> {
+  const wait = typeof until === "function" ? until() : until;
+  if (!signal) return wait;
+  if (signal.aborted) return Promise.reject(signal.reason as Error);
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason as Error);
+    signal.addEventListener("abort", onAbort, { once: true });
+    wait.then(
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      },
+      (e: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(e as Error);
+      },
+    );
+  });
+}
+
 export interface PersonOptions {
   solo?: Credentials;
   shareSessions?: DaemonConfig["shareSessions"];
@@ -100,6 +127,8 @@ export interface PersonOptions {
   noCredentials?: boolean;
   /** RL-1: give the daemon headless deps (runner, runsDir, the fake claude, meshCommand, findCheckout). */
   headless?: HeadlessOptions;
+  /** RL-43: extra options of the `Daemon` constructor (e.g. `readDeadlineMs`), passed loosely. */
+  daemon?: Record<string, unknown>;
 }
 
 export class World {
@@ -115,7 +144,7 @@ export class World {
   machines: Person[] = [];
   private dirs: string[] = [];
   private drops = new Map<Person, RegExp[]>();
-  private fails = new Map<Person, { path: RegExp; status: number }[]>();
+  private fails = new Map<Person, { path: RegExp; status: number; body?: string }[]>();
   private installs = 0;
 
   /**
@@ -228,9 +257,10 @@ export class World {
       bgStops: [],
       dropReplyOnce: (path) => void drops.push(path),
       failOnce: (path, status) => void fails.push({ path, status }),
+      rawReplyOnce: (path, status, body) => void fails.push({ path, status, body }),
     };
     const drops: RegExp[] = [];
-    const fails: { path: RegExp; status: number }[] = [];
+    const fails: { path: RegExp; status: number; body?: string }[] = [];
     this.drops.set(p, drops);
     this.fails.set(p, fails);
     if (opts.headless) {
@@ -306,11 +336,12 @@ export class World {
         const b = JSON.parse(init.body) as { state: string; method?: string };
         p.acks.push({ id: Number(ack[1]), state: b.state, ...(b.method !== undefined ? { method: b.method } : {}) });
       }
-      if (p.hold && p.hold.path.test(path)) await p.hold.until;
+      if (p.hold && p.hold.path.test(path)) await holdUntil(p.hold.until, init?.signal ?? undefined);
       const f = fails.findIndex((x) => x.path.test(path));
       if (f >= 0) {
-        const status = fails.splice(f, 1)[0]?.status ?? 500;
-        return new Response(JSON.stringify({ error: "simulated" }), { status, headers: { "content-type": "application/json" } });
+        const fail = fails.splice(f, 1)[0];
+        const status = fail?.status ?? 500;
+        return new Response(fail?.body ?? JSON.stringify({ error: "simulated" }), { status, headers: { "content-type": "application/json" } });
       }
       const res = await fetch(url, init);
       const i = drops.findIndex((re) => re.test(path));
@@ -373,7 +404,8 @@ export class World {
         ...(headlessDeps as Partial<Parameters<typeof defaultDeps>[0]>),
       }),
       intervals: { reconcileMs: 0, transcriptMs: 0, tickMs: 0, deliveryMs: 0 },
-    });
+      ...((opts.daemon ?? {}) as object),
+    } as ConstructorParameters<typeof Daemon>[0]);
   }
 
   async stop(): Promise<void> {

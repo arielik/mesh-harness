@@ -8,7 +8,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { stringify, parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { sha256 } from "../auth/index.ts";
-import { BUILTIN_PRESETS, instantiate, parsePreset, presetKindProblem, presetText, repoMatches, type Preset } from "../core/index.ts";
+import { BUILTIN_PRESETS, instantiate, jsonSafe, parsePreset, presetKindProblem, presetText, repoMatches, type Preset } from "../core/index.ts";
 import { NICKNAME_RULE, nicknameOk, PlanAc, PlanInput, writeFileAtomic, type Goal, type GoalDetail, type GoalMembership, type Step, type TopicView, type TrailFile } from "../protocol/index.ts";
 import { DaemonClient } from "./client.ts";
 import type { Command } from "./commands.ts";
@@ -21,6 +21,9 @@ import { autoNickname, machineCommand, machinesCommand, setNickname } from "./ma
 import { deciderCommand } from "./decider-commands.ts";
 import { renderGoal } from "./show.ts";
 import { writeTrailHere } from "./trail-files.ts";
+
+/** RL-43 REQ-SR-6: a hub body as `--json` prints it (C1 and bidi characters escaped). */
+const printJson = (body: unknown): string => jsonSafe(JSON.stringify(body, null, 2));
 
 const stepLine = (s: Step) => `${s.id.padEnd(20)} ${s.state.padEnd(8)} ${s.kind.padEnd(9)} ${(s.repo || "-").padEnd(18)} ${s.holderUser ? `@${s.holderUser} ` : ""}${s.title}`;
 
@@ -203,12 +206,12 @@ export function goalCommand(c: CliEnv): Command {
   const usage = [
     "usage:",
     '  mesh goal new "<title>" [--repo R] [--repos a,b] [--topics a,b] [--refs spec=SPEC-7,backlog=ROW-42] [--preset sdd-split] [--reworks G3] [--issue URL] [--priority 0-9]',
-    "  mesh goal ls [--topic a,b] [--pulses] [--mine | --member <user>] [--state open|done|dropped|all]",
+    "  mesh goal ls [--topic a,b] [--pulses] [--mine | --member <user>] [--state open|done|dropped|all] [--json]",
     "                                      # only goals with every topic given; --pulses: also goals made by pulses",
     "                                      # open: also done goals with a pending plan; +<n>: its members",
     "  mesh goal join <G>                  # follow a goal as a member; leave <G> to stop",
     "  mesh goal tag <G> <topic>…          # untag <G> <topic>… to take topics off",
-    "  mesh goal show <G>",
+    "  mesh goal show <G> [--json]",
     "  mesh goal plan <G> --file plan.yaml [--no-approve]",
     "  mesh goal plan <G> --preset sdd-split --repo R [--params k=v,k2=v2] [--acs acs.yaml] [--no-approve]",
     '  mesh goal approve <G> [--comment "…"]',
@@ -255,6 +258,11 @@ export function goalCommand(c: CliEnv): Command {
           }).toString();
           const q = query ? `?${query}` : "";
           const { goals } = await hub().get<{ goals: (Goal & { members?: string[] })[] }>(`/v1/goals${q}`);
+          // RL-43 REQ-SR-8: the hub's goals, as JSON.
+          if (a.has("json")) {
+            c.io.out(printJson({ goals }));
+            return 0;
+          }
           if (goals.length === 0) c.io.out(member || state ? "No goals match." : topics.length ? `No goals with topic ${topics.join(" and ")}.` : "No goals yet. Create one: mesh goal new \"<title>\"");
           for (const g of goals) {
             const members = g.members?.length ? `+${g.members.length} ` : "";
@@ -284,7 +292,7 @@ export function goalCommand(c: CliEnv): Command {
           const id = a.positional[0];
           if (!id) break;
           const d = await hub().get<GoalDetail>(`/v1/goals/${encodeURIComponent(id)}`);
-          c.io.out(renderGoal(d, { color: process.stdout.isTTY === true }));
+          c.io.out(a.has("json") ? printJson(d) : renderGoal(d, { color: process.stdout.isTTY === true }));
           return 0;
         }
         case "plan": {
@@ -415,13 +423,14 @@ export function showCommand(c: CliEnv): Command {
     name: "show",
     summary: "a goal and its step DAG: mesh show <goal>",
     async run(args) {
-      const [id] = args;
+      const a = parseArgs(args);
+      const [id] = a.positional;
       if (!id) {
-        c.io.err("usage: mesh show <goal>");
+        c.io.err("usage: mesh show <goal> [--json]");
         return 2;
       }
       const d = await HubClient.from(c.paths).get<GoalDetail>(`/v1/goals/${encodeURIComponent(id)}`);
-      c.io.out(renderGoal(d, { color: process.stdout.isTTY === true }));
+      c.io.out(a.has("json") ? printJson(d) : renderGoal(d, { color: process.stdout.isTTY === true }));
       return 0;
     },
   };
@@ -437,6 +446,11 @@ export function nextCommand(c: CliEnv): Command {
       let { steps } = await HubClient.from(c.paths).get<{ steps: Step[] }>(`/v1/steps?${q}`);
       const repo = a.str("repo");
       if (repo) steps = steps.filter((s) => !s.repo || repoMatches({ id: s.repo, name: s.repo.split("/").at(-1) ?? s.repo }, repo));
+      // RL-43 REQ-SR-8: the ready steps after the --repo filter, as JSON.
+      if (a.has("json")) {
+        c.io.out(printJson({ steps }));
+        return 0;
+      }
       if (steps.length === 0) c.io.out("No ready steps.");
       for (const s of steps) c.io.out(stepLine(s));
       return 0;

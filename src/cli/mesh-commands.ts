@@ -35,6 +35,7 @@ import { loadConfig, newConfig, parseArgs, saveConfig, type CliEnv } from "./con
 export type { CliEnv } from "./context.ts";
 import { HubClient, loadCredentials } from "./hub-client.ts";
 import { hubCommands } from "./hub-commands.ts";
+import { statusCommands } from "./status-commands.ts";
 import { loginAndSave } from "./login.ts";
 import { offerCommands } from "./offer-commands.ts";
 import { debriefCommand } from "./review-commands.ts";
@@ -879,8 +880,8 @@ const HELP_TEXT: Record<string, string> = {
   jump: "usage: mesh jump <session>     switch to a session's tmux pane, or attach a background session",
   logout: "usage: mesh logout     log out of the hub",
   whoami: "usage: mesh whoami     show who you are on the hub",
-  show: "usage: mesh show <goal>     a goal and its step DAG",
-  next: "usage: mesh next [--repo R]     list ready steps",
+  show: "usage: mesh show <goal> [--json]     a goal and its step DAG (--json: the hub's goal body)",
+  next: "usage: mesh next [--repo R] [--goal G] [--json]     list ready steps (--json: {steps})",
   take: "usage: mesh take <step>     take over a paused or stalled step",
   machines: "usage: mesh machines [--label L] [--json]     your machines and their sessions (also: mesh fleet)",
   fleet: [
@@ -908,6 +909,7 @@ export function meshCommands(c: CliEnv): Command[] {
     ledgerCommand(c),
     assetsCommand(c),
     ...hubCommands(c),
+    ...statusCommands(c),
     pulseCommand(c),
     agentsCommand(c),
     agentCommand(c),

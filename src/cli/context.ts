@@ -91,4 +91,6 @@ export interface CliEnv {
   /** Read one line from the person (tests inject one); resolves "" when `signal` aborts. */
   readLine?: (prompt: string, signal: AbortSignal) => Promise<string>;
   version: string;
+  /** RL-43: the wait of a status read from the daemon (tests set it; the binary does not). */
+  daemonReadTimeoutMs?: number;
 }

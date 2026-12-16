@@ -1,3 +1,4 @@
+import { secondsText } from "../core/aide-views.ts";
 import { KEY_HEADER, SayResponse, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult } from "../protocol/index.ts";
 
 export class DaemonUnreachable extends Error {
@@ -5,6 +6,29 @@ export class DaemonUnreachable extends Error {
     super(`the mesh daemon is not running on 127.0.0.1:${port}. Start it with: mesh up`);
   }
 }
+
+/** RL-43: the daemon took the connection but did not answer in time (it is running; it is not "not running"). */
+export class DaemonTimeout extends Error {
+  constructor(ms: number) {
+    super(`the mesh daemon did not answer within ${secondsText(ms)} s`);
+  }
+}
+
+/** RL-43: the reply of `GET /local/read/:view` (REQ-SR-2). */
+export interface ReadReply {
+  view: string;
+  at: number;
+  offline: boolean;
+  text: string;
+  json?: unknown;
+  authored: string[];
+}
+
+/** RL-43: the default wait of `DaemonClient.read`, longer than the daemon's read deadline (20 s). */
+export const READ_TIMEOUT_MS = 30_000;
+const CALL_TIMEOUT_MS = 5_000;
+
+const isTimeout = (e: unknown): boolean => e instanceof Error && (e.name === "TimeoutError" || (e.cause instanceof Error && e.cause.name === "TimeoutError"));
 
 /** The daemon answered with an error status (the message is its `error`; `body` the whole answer). */
 export class DaemonHttpError extends Error {
@@ -22,28 +46,43 @@ export class DaemonClient {
   private base: string;
   private key: string;
   private port: number;
+  private readTimeoutMs: number;
 
-  constructor(config: Pick<DaemonConfig, "port" | "key">) {
+  /** `readTimeoutMs`: RL-43, the wait of `read` (default 30 s; tests set it lower). */
+  constructor(config: Pick<DaemonConfig, "port" | "key">, opts: { readTimeoutMs?: number | undefined } = {}) {
     this.port = config.port;
     this.base = `http://127.0.0.1:${config.port}`;
     this.key = config.key;
+    this.readTimeoutMs = opts.readTimeoutMs ?? READ_TIMEOUT_MS;
   }
 
-  private async call(method: string, path: string, body?: unknown): Promise<unknown> {
+  private async call(method: string, path: string, body?: unknown, timeoutMs = CALL_TIMEOUT_MS): Promise<unknown> {
     let res: Response;
+    let json: { error?: string };
     try {
       res = await fetch(this.base + path, {
         method,
         headers: { [KEY_HEADER]: this.key, "content-type": "application/json" },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(5_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
-    } catch {
+      json = (await res.json().catch((e: unknown) => {
+        if (isTimeout(e)) throw e;
+        return {};
+      })) as { error?: string };
+    } catch (e) {
+      // RL-43: a timeout is a daemon that runs and does not answer; anything else is no daemon.
+      if (isTimeout(e)) throw new DaemonTimeout(timeoutMs);
       throw new DaemonUnreachable(this.port);
     }
-    const json = (await res.json().catch(() => ({}))) as { error?: string };
     if (!res.ok) throw new DaemonHttpError(res.status, typeof json.error === "string" ? json.error : `daemon returned ${res.status}`, json);
     return json;
+  }
+
+  /** RL-43: one status read (`GET /local/read/:view`), waiting `readTimeoutMs`. */
+  async read(view: string, args: Record<string, string>, format: "text" | "json"): Promise<ReadReply> {
+    const q = new URLSearchParams({ ...args, ...(format === "json" ? { format } : {}) }).toString();
+    return (await this.call("GET", `/local/read/${encodeURIComponent(view)}${q ? `?${q}` : ""}`, undefined, this.readTimeoutMs)) as ReadReply;
   }
 
   async health(): Promise<{ ok: boolean; sessions: number }> {
