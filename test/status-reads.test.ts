@@ -11,10 +11,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { age } from "../src/core/fleet.ts";
 import { HUB_FEATURES, hubOpenApi } from "../src/protocol/index.ts";
 import { HOUR, MIN, NOW } from "./helpers/attention-kit.ts";
+import { body } from "./helpers/pulse-kit.ts";
 import {
   auditLines,
   auditWorld,
   cli,
+  fireDone,
   firedAuditWorld,
   linesOf,
   lines,
@@ -23,6 +25,7 @@ import {
   OFFLINE_PREFIX,
   queuedRunWorld,
   readView,
+  SOLO_REVIEW,
   statusWorld,
   type StatusWorld,
 } from "./helpers/status-kit.ts";
@@ -133,6 +136,10 @@ describe("RL-43 AC-1 every view answers from the hub", { timeout: 120_000 }, () 
     const nope = await readView(ann, "nope");
     expect(nope.status).toBe(404);
     expect(nope.json.code).toBe("view-unknown");
+    // A view name that does not decode is no view, not a daemon error.
+    const bad8 = await readView(ann, "%E0%A4%A");
+    expect(bad8.status).toBe(404);
+    expect(bad8.json.code).toBe("view-unknown");
     // Control: a whole number from 1 to 200 and the two since forms are accepted.
     expect((await readView(ann, "attention", { limit: "200" })).status).toBe(200);
     expect((await readView(ann, "changes", { since: "4h" })).status).toBe(200);
@@ -230,6 +237,23 @@ describe("RL-43 AC-3 AC-14 audit", { timeout: 120_000 }, () => {
     ann.failOnce(new RegExp(`^/v1/pulses/${p1}/runs`), 404);
     const r = await ok(ann, "audit");
     expect(lines(r.text)[0]).toMatch(new RegExp(`^${p2} "`));
+  });
+
+  it("RL-43 REQ-SR-5 audit with repo leaves out the review pulses of another repo", async () => {
+    const a = await firedAuditWorld();
+    stops.push(() => a.k.stop());
+    const ann = a.k.c.ann;
+    const [p1] = a.review;
+    const beta = (await a.pk.pulseOk("ann", body({ params: { repo: "beta" }, overlap: "allow" }, "rev-beta", SOLO_REVIEW))).id as string;
+    await fireDone(a, beta, 1, "c0");
+    a.k.tick(MIN);
+    // Control: with no repo, the newest fired review slot is the one of the beta pulse.
+    expect(lines((await ok(ann, "audit")).text)[0]).toMatch(new RegExp(`^${beta} "`));
+    expect(lines((await ok(ann, "audit", { repo: "alpha" })).text)[0]).toMatch(new RegExp(`^${p1} "`));
+    expect(lines((await ok(ann, "audit", { repo: "beta" })).text)[0]).toMatch(new RegExp(`^${beta} "`));
+    const none = await ok(ann, "audit", { repo: "gamma", format: "json" });
+    expect(none.text).toBe("no fired slot");
+    expect(none.json).toStrictEqual({ audit: null });
   });
 });
 
@@ -357,6 +381,23 @@ describe("RL-43 AC-5 offline and timeouts", { timeout: 120_000 }, () => {
     const r = await readView(slow, "audit");
     expect(r.status, JSON.stringify(r.json)).toBe(502);
     expect(r.json).toMatchObject({ code: "hub-unreachable", error: "the hub did not answer this read within 1 s" });
+  }, 30_000);
+
+  it("RL-43 REQ-SR-2 at the read deadline the queued hub calls do not start", async () => {
+    const a = await auditWorld();
+    stops.push(() => a.k.stop());
+    for (let i = 0; i < 6; i++) await a.pk.pulseOk("ann", body({ params: { repo: "alpha" }, overlap: "allow" }, `rev-x${i}`, SOLO_REVIEW));
+    const slow = await a.k.w.person("ann", "svc", { daemon: { readDeadlineMs: 300 } });
+    await a.k.w.flush();
+    slow.hold = { path: /^\/v1\/pulses/, until: (() => new Promise<void>((res) => setTimeout(res, 200))) as unknown as Promise<void> };
+    const pulseCalls = () => slow.requests.filter((x) => x.path.startsWith("/v1/pulses")).length;
+    const before = pulseCalls();
+    const r = await readView(slow, "audit");
+    expect(r.status, JSON.stringify(r.json)).toBe(502);
+    // The list (0 to 200 ms), then at most 4 of the 9 details (200 to 400 ms): the deadline (300 ms)
+    // stops the details that wait and the run pages. With no stop, the daemon makes 18 calls.
+    await new Promise((res) => setTimeout(res, 1_000));
+    expect(pulseCalls() - before).toBeLessThanOrEqual(5);
   }, 30_000);
 });
 

@@ -115,6 +115,7 @@ import {
   type RenderCtx,
   type View,
 } from "../core/aide-views.ts";
+import { limiter } from "../core/limiter.ts";
 import { catalogPushes, scanAgents, type GitRun } from "./roster.ts";
 import { runTool, stepMessage, type ToolHost } from "./tools.ts";
 import { writePending, writeTrail } from "./trail.ts";
@@ -390,20 +391,13 @@ const READ_ID_REQUIRED: readonly View[] = ["goal", "pulse", "suggest"];
 /** RL-43: the most run cards an audit reads per pulse to find a fired slot. */
 const AUDIT_CARDS_MAX = 100;
 
-/** RL-43: run `f` with at most `n` at the same time. */
-function limiter(n: number): <T>(f: () => Promise<T>) => Promise<T> {
-  let active = 0;
-  const waiting: (() => void)[] = [];
-  return async <T>(f: () => Promise<T>): Promise<T> => {
-    while (active >= n) await new Promise<void>((r) => waiting.push(r));
-    active++;
-    try {
-      return await f();
-    } finally {
-      active--;
-      waiting.shift()?.();
-    }
-  };
+/** RL-43: the view name of a read path; a name that does not decode is no view (404 `view-unknown`). */
+function viewName(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new HttpError(404, "no such view", "view-unknown");
+  }
 }
 
 export class Daemon {
@@ -1633,19 +1627,21 @@ export class Daemon {
     const link = this.link;
     if (!link) throw new HttpError(409, "not logged in to a hub; run: mesh login", "hub-login");
     const lim = limiter(READ_PARALLEL);
-    const get = <T>(path: string): Promise<T> => lim(() => link.rpc<T>("GET", path, undefined, undefined, { strictJson: true }));
+    const get = <T>(path: string): Promise<T> => lim.run(() => link.rpc<T>("GET", path, undefined, undefined, { strictJson: true }));
+    // At the deadline the calls that wait in the queue reject and do not start (review r1 N2).
+    const deadline = <T>(p: Promise<T>): Promise<T> => this.withReadDeadline(p, (e) => lim.stop(e));
     const sinceQ = since !== undefined ? `?since=${since}` : "";
     try {
       if (view === "runs") {
         const local = this.runs?.list() ?? [];
         try {
-          return answer(false, { hub: await this.withReadDeadline(get(`/v1/runs${sinceQ}`)), local });
+          return answer(false, { hub: await deadline(get(`/v1/runs${sinceQ}`)), local });
         } catch (e) {
           if (!offlineError(e)) throw e;
           return answer(true, { hub: null, local });
         }
       }
-      return answer(false, await this.withReadDeadline(this.readSource(view, get, { id, repo, team: team === "1", sinceQ })));
+      return answer(false, await deadline(this.readSource(view, get, { id, repo, team: team === "1", sinceQ })));
     } catch (e) {
       if (offlineError(e)) return { view, at: now, offline: true, text: `the hub is offline: ${(e as Error).message}`, authored: [] };
       throw readError(e);
@@ -1742,12 +1738,19 @@ export class Daemon {
     return auditJoin(found);
   }
 
-  /** RL-43: `p`, or 502 `hub-unreachable` when the read passes its deadline (a real timer). */
-  private withReadDeadline<T>(p: Promise<T>): Promise<T> {
+  /**
+   * RL-43: `p`, or 502 `hub-unreachable` when the read passes its deadline (a real timer). At the
+   * deadline `onTimeout` gets the error first.
+   */
+  private withReadDeadline<T>(p: Promise<T>, onTimeout?: (e: HttpError) => void): Promise<T> {
     const ms = this.readDeadlineMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new HttpError(502, `the hub did not answer this read within ${secondsText(ms)} s`, "hub-unreachable")), ms);
+      timer = setTimeout(() => {
+        const e = new HttpError(502, `the hub did not answer this read within ${secondsText(ms)} s`, "hub-unreachable");
+        onTimeout?.(e);
+        reject(e);
+      }, ms);
       timer.unref();
     });
     return Promise.race([p, deadline]).finally(() => clearTimeout(timer));
@@ -2498,7 +2501,7 @@ export class Daemon {
         await this.reconcile();
         return send(res, 200, this.snapshot());
       }
-      if (req.method === "GET" && path.startsWith("/local/read/")) return send(res, 200, await this.readView(decodeURIComponent(path.slice("/local/read/".length)), url.searchParams));
+      if (req.method === "GET" && path.startsWith("/local/read/")) return send(res, 200, await this.readView(viewName(path.slice("/local/read/".length)), url.searchParams));
       throw new HttpError(404, "not found");
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;
