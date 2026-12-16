@@ -13,6 +13,8 @@ writes to the hub.
 
 All examples below are examples: your ids, ages and texts are different.
 
+The [aide](aide.md) reads the same views (`mesh aide`): ask it a question in a terminal.
+
 ## The commands
 
 Each command prints one row per item, ids first, then the age (`45s`, `2h`, `3d`), then the rest.
