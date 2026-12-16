@@ -3,6 +3,7 @@ export { openDb, openSyncDb, SOLE_LEADER, SqliteDb, SyncDb, type Channel, type D
 export { describeDbTarget, isPostgresUrl, LOCKS, POSTGRES, SQLITE, toPgPlaceholders, type Dialect, type DialectName, type LockKey } from "./dialect.ts";
 export { openPgDb, PgDb } from "./pg.ts";
 export { copyHubToPostgres, type HubCopyReport } from "./hub-copy.ts";
+export { AIDE_MIGRATIONS, AideStore, type AideInstruction, type AideLaunch, type AideNote, type AideTurn, type LaunchState } from "./aide-store.ts";
 export { DAEMON_MIGRATIONS, DaemonStore, type HubMessageRef, type HubMessageSeen, type PendingCall } from "./daemon-store.ts";
 export {
   HUB_MIGRATIONS,

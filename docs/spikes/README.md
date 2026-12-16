@@ -14,6 +14,7 @@ Run them with `pnpm spike print|interactive|background|skills` (set `MESH_SPIKE_
 | S8 | Bracketed paste vs an open dialog and an idle prompt | ✅ guard kept; paste + Enter submits at idle | [s8](s8-paste.md) |
 | S9 | Session ids across `/clear`, `/compact`, resume and startup | ✅ rebind by pid; ids can change at startup without SessionEnd | [s9](s9-session-ids.md) |
 | S10 | Skill hooks: `PostToolUse` matcher `Skill` and `UserPromptExpansion` on 2.1.322 and 2.1.335 (RL-30) | ✅ S1 to S4 and S6 hold on both; S5 false (a typed `/<name>` fires no `PostToolUse`); no model on `PostToolUse`; `prompt_id` on `UserPromptExpansion` | [s10](s10-skill-hooks.md) |
+| S11 | The aide launch (C-9) on 2.1.314 and 2.1.349: tools, hooks, permissions, context, paste, trust, cache, `--disable-slash-commands` | ✅ every stop item passes on both; `MIN_AIDE_CLAUDE_VERSION` 2.1.314; 1-hour cache; `--disable-slash-commands` joins C-9; a bare `!` paste runs a shell command | [s11](s11-aide-launch.md) |
 
 The Kanidm/OIDC spike (old S5) is no longer in M0. It is part of task 2.8 (plan v2).
 

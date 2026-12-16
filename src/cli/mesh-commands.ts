@@ -1,7 +1,7 @@
 // The M1 commands: setup, doctor, ls, say, jump, run, tui (plan §6.2, §7, §9).
 
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import {
   claudeMdInstalled,
   claudeStatePath,
@@ -16,6 +16,7 @@ import {
   uninstallSkill,
   installSettingsFile,
   mcpInstalled,
+  MIN_AIDE_CLAUDE_VERSION,
   MIN_CLAUDE_VERSION,
   PROMPT_EXPANSION_SINCE,
   run as runProgram,
@@ -27,7 +28,9 @@ import {
 import { findSession, needsLabel, sessionLabel } from "../core/index.ts";
 import { installPlugin, opencodeSupported, opencodeVersion, pluginStatus, uninstallPlugin, type PluginOptions } from "../opencode/index.ts";
 import { bindReturnKey, hasSession, newSession, newWindow, paneSocket, serverFromEnv, type TmuxServer } from "../mux/index.ts";
-import { compareSemver, HOOKS_VERSION, MESH_DEBRIEF_SKILL, MESH_SKILL, MIN_OPENCODE_VERSION, OPENCODE_PLUGIN_VERSION, parseAccept, parseLabels, ShareLevel, type DaemonConfig, type NotifyMode, type GoalDetail, type MessageResult, type Session, type Step, type UpdateCheckOffReason } from "../protocol/index.ts";
+import { MESH_AIDE_TEXT } from "../core/aide-text.ts";
+import { aideConfigReason, aideFolderInState, aideKeyText, AideConfig, compareSemver, HOOKS_VERSION, MESH_DEBRIEF_SKILL, MESH_SKILL, MIN_OPENCODE_VERSION, OPENCODE_PLUGIN_VERSION, parseAccept, parseLabels, ShareLevel, type DaemonConfig, type NotifyMode, type GoalDetail, type MessageResult, type Session, type Step, type UpdateCheckOffReason } from "../protocol/index.ts";
+import { aideRow } from "./aide-commands.ts";
 import { DaemonClient } from "./client.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, newConfig, parseArgs, saveConfig, type CliEnv } from "./context.ts";
@@ -199,6 +202,13 @@ export function setupCommand(c: CliEnv): Command {
         const { maxSessions: _, ...rest } = config;
         config = rest;
       } else if (maxArg !== undefined) config = { ...config, maxSessions: maxArg };
+      // RL-44 REQ-AD-4: the raw `aide` value goes back unchanged, whatever the parse gave.
+      const rawAide = fresh ? undefined : rawAideKey(c.paths.daemonConfig);
+      if (rawAide !== undefined) {
+        config = { ...config, aide: rawAide as DaemonConfig["aide"] };
+        const reason = aideConfigReason(rawAide);
+        if (reason !== undefined) c.io.err(`! aide: ${aideKeyText(reason)}`);
+      }
       saveConfig(c.paths, config);
       const shareLine = shareArg !== undefined || fresh ? SHARE_LINES[config.shareSessions] : "";
       const acceptLine = !acceptArg
@@ -300,9 +310,9 @@ export function setupCommand(c: CliEnv): Command {
 export function skillCommand(c: CliEnv): Command {
   return {
     name: "skill",
-    summary: "print the mesh skill for Claude Code (mesh setup installs it); --debrief prints the mesh-debrief skill",
+    summary: "print the mesh skill for Claude Code (mesh setup installs it); --debrief prints the mesh-debrief skill, --aide the aide's charter text",
     async run(args) {
-      c.io.out((args.includes("--debrief") ? MESH_DEBRIEF_SKILL : MESH_SKILL).trimEnd());
+      c.io.out((args.includes("--aide") ? MESH_AIDE_TEXT : args.includes("--debrief") ? MESH_DEBRIEF_SKILL : MESH_SKILL).trimEnd());
       return 0;
     },
   };
@@ -342,6 +352,23 @@ export function doctorCommand(c: CliEnv): Command {
         else ok(`claude ${v}`);
         if ((await runner("curl", ["--version"], { timeoutMs: 5_000 })).code === 0) ok("curl");
         else bad("curl not found (the hooks use it)");
+        // RL-44 REQ-AD-16: the aide's lines (a `!` line does not fail doctor).
+        const bin = c.env.MESH_CLAUDE_BIN || "claude";
+        const av = bin === "claude" ? v : await claudeVersion(runner, bin);
+        if (!av) warn(`aide: ${bin} not found; mesh aide needs Claude Code ${MIN_AIDE_CLAUDE_VERSION} or newer`);
+        else if (compareVersions(av, MIN_AIDE_CLAUDE_VERSION) < 0) warn(`aide: claude ${av} is older than ${MIN_AIDE_CLAUDE_VERSION}; mesh aide needs it`);
+        else ok(`aide: claude ${av} can run the aide`);
+      }
+      const rawAide = rawAideKey(c.paths.daemonConfig);
+      const aideReason = rawAide === undefined ? undefined : aideConfigReason(rawAide);
+      if (aideReason !== undefined) warn(`aide: ${aideKeyText(aideReason)}`);
+      else if (rawAide !== undefined) {
+        const cwd = AideConfig.parse(rawAide).cwd;
+        if (cwd !== undefined) {
+          if (!isAbsolute(cwd)) warn(`aide: folder ${cwd} is not an absolute path`);
+          else if (!existsSync(cwd)) warn(`aide: folder ${cwd} does not exist`);
+          else if (aideFolderInState(cwd, c.paths)) warn(`aide: folder ${cwd} is inside the state or config folder`);
+        }
       }
       if ((await runner("tmux", ["-V"], { timeoutMs: 5_000 })).code === 0) ok("tmux");
       else warn("tmux not found: jump and typing into sessions need it");
@@ -414,12 +441,13 @@ export function doctorCommand(c: CliEnv): Command {
   };
 }
 
-function line(s: Session, now: number): string {
+function line(s: Session, now: number, aide: readonly string[] = []): string {
   const g = groupOf(s);
   const what =
     s.suspended && s.state !== "ended" ? `suspended (Ctrl+Z)${s.pane ? ` in ${s.pane}` : ""}: fg in its shell to resume` : g === "NEEDS YOU" ? needsLabel(s) : g === "IDLE" && s.lastMessage ? `done: ${s.lastMessage}` : g.toLowerCase();
   const ago = age(since(s, now));
-  const label = s.agent === "opencode" ? `${sessionLabel(s)} [oc]` : sessionLabel(s);
+  // RL-44 REQ-AD-9: the aide is marked as OpenCode is.
+  const label = s.agent === "opencode" ? `${sessionLabel(s)} [oc]` : aide.includes(s.sid) ? `${sessionLabel(s)} [aide]` : sessionLabel(s);
   return `${label.padEnd(24)} ${(s.step ?? "-").padEnd(14)} ${s.state.padEnd(9)} ${ago.padStart(4)}  ${s.pane ?? s.bgId ?? "-"}  ${what}`;
 }
 
@@ -427,7 +455,7 @@ export function lsCommand(c: CliEnv): Command {
   return {
     name: "ls",
     help: `usage: mesh ls [--json] [--columns|-o name,repo,…]\n  columns: ${COLUMN_KEYS.join(", ")}`,
-    summary: "list your agent sessions (--json, --columns name,repo,ctx,…); [oc] marks OpenCode",
+    summary: "list your agent sessions (--json, --columns name,repo,ctx,…); [oc] marks OpenCode, [aide] the aide",
     async run(args) {
       const a = parseArgs(args.map((x) => (x === "-o" ? "--columns" : x)), ["columns"]);
       let keys: ColumnKey[] | undefined;
@@ -454,7 +482,7 @@ export function lsCommand(c: CliEnv): Command {
       const now = Date.now();
       const list = ordered(data.sessions);
       if (list.length === 0) c.io.out("No sessions.");
-      for (const s of list) c.io.out(line(s, now));
+      for (const s of list) c.io.out(line(s, now, data.aide));
       return 0;
     },
   };
@@ -876,7 +904,7 @@ const HELP_TEXT: Record<string, string> = {
   doctor: "usage: mesh doctor     check the installation (config, Claude Code, hooks, MCP, skill, daemon)",
   skill: "usage: mesh skill      print the mesh skill for Claude Code (mesh setup installs it)",
   status: "usage: mesh status     the daemon and hub: team, Solo, or offline and working locally",
-  ls: "usage: mesh ls [--json]     list your agent sessions; [oc] marks OpenCode",
+  ls: "usage: mesh ls [--json]     list your agent sessions; [oc] marks OpenCode, [aide] the aide",
   jump: "usage: mesh jump <session>     switch to a session's tmux pane, or attach a background session",
   logout: "usage: mesh logout     log out of the hub",
   whoami: "usage: mesh whoami     show who you are on the hub",
@@ -898,6 +926,7 @@ export function meshCommands(c: CliEnv): Command[] {
     doctorCommand(c),
     skillCommand(c),
     statusCommand(c),
+    aideRow(c),
     lsCommand(c),
     sayCommand(c),
     labelCommand(c),
@@ -923,4 +952,13 @@ function withHelp(commands: Command[]): Command[] {
     const help = HELP_TEXT[cmd.name];
     return cmd.help === undefined && help !== undefined ? { ...cmd, help } : cmd;
   });
+}
+
+/** RL-44 REQ-AD-4: the raw `aide` value of daemon.json (undefined: no file, no key or no JSON). */
+function rawAideKey(file: string): unknown {
+  try {
+    return (JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>).aide;
+  } catch {
+    return undefined;
+  }
 }

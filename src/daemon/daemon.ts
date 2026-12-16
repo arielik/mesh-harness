@@ -4,7 +4,7 @@
 
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { homedir, hostname } from "node:os";
-import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { claudeVersion, computeHarness, readAgentFiles, run as runCommand, scanWorkflowRuns, type HeadlessRunner, type RunResult } from "../claude/index.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -55,6 +55,9 @@ import {
   toHookEvent,
   ToolCall,
   TOOL_NAMES,
+  AIDE_TOOL_NAMES,
+  type AideToolName,
+  type MeshPaths,
   type AgentOutcome,
   type AgentRun,
   type Credentials,
@@ -120,6 +123,8 @@ import { catalogPushes, scanAgents, type GitRun } from "./roster.ts";
 import { runTool, stepMessage, type ToolHost } from "./tools.ts";
 import { writePending, writeTrail } from "./trail.ts";
 import type { PendingCall } from "../store/index.ts";
+import { AideHost, NOT_FOR_AIDE } from "./aide.ts";
+import { HttpError } from "./http-error.ts";
 
 export interface DaemonDeps {
   listAgents(): Promise<AgentEntry[] | null>;
@@ -196,6 +201,11 @@ export interface DaemonDeps {
   stopBackground?(bgId: string): Promise<{ ok: boolean; error?: string }>;
   /** RL-30: run `fn` in `ms` (default: an unref'd setTimeout; tests use a fake queue). */
   after?(ms: number, fn: () => void): void;
+  /**
+   * RL-44: the raw `aide` value of daemon.json (undefined: no key), read at each ticket and each
+   * `GET /local/aide`. Default: read from `paths.daemonConfig`.
+   */
+  readAideConfig?(): unknown;
 }
 
 /** `kill -0`: EPERM means the process exists but belongs to someone else. */
@@ -369,17 +379,6 @@ const RESTART_KV = "restart:last";
 const CATALOG_RETRY_MIN_MS = 30_000;
 const CATALOG_RETRY_MAX_MS = 15 * 60_000;
 
-class HttpError extends Error {
-  status: number;
-  /** RL-43: a code for the error body (only the read route sets one). */
-  code?: string;
-  constructor(status: number, message: string, code?: string) {
-    super(message);
-    this.status = status;
-    if (code !== undefined) this.code = code;
-  }
-}
-
 /** RL-43: the read deadline of `GET /local/read/:view` (REQ-SR-2). */
 const READ_DEADLINE_MS = 20_000;
 /** RL-43: the hub calls of one read that run at the same time. */
@@ -461,9 +460,18 @@ export class Daemon {
   }
   /** RL-1: headless runs (only with a runner and a runs directory). */
   readonly runs: HeadlessRuns | undefined;
-  /** RL-1: a headless run's session: no messages reach it (no Stop reply, paste, nudge or escalation). */
+  /** RL-44: the aide (only with the `paths` option). */
+  readonly aide: AideHost | undefined;
+  /**
+   * RL-1: a headless run's session: no messages reach it (no Stop reply, paste, nudge or escalation).
+   * RL-44 REQ-AD-9: nor an aide session.
+   */
   private quiet(sid: string): boolean {
-    return this.runs?.isRunSession(sid) ?? false;
+    return (this.runs?.isRunSession(sid) ?? false) || this.aideSession(sid);
+  }
+  /** RL-44 REQ-AD-5: an aide session (a launch's uuid, or the second key while a launch is pending). */
+  aideSession(sid: string): boolean {
+    return this.aide?.isAideSession(sid) ?? false;
   }
   /**
    * RL-1: messages for a session that is quiet, or that belonged to a run that finished less than an
@@ -501,6 +509,8 @@ export class Daemon {
     update?: UpdateOptions;
     /** RL-43: the deadline of one `GET /local/read/:view` (default 20 s). */
     readDeadlineMs?: number;
+    /** RL-44: this machine's paths (the aide's folders and files). Without it the daemon has no aide. */
+    paths?: MeshPaths;
   }) {
     this.readDeadlineMs = opts.readDeadlineMs ?? READ_DEADLINE_MS;
     this.config = opts.config;
@@ -578,6 +588,20 @@ export class Daemon {
             notify: (body) => this.ownerNotice(body),
           })
         : undefined;
+    const paths = opts.paths;
+    this.aide = paths
+      ? new AideHost({
+          paths,
+          now: () => this.deps.now(),
+          readAideConfig: () => (this.deps.readAideConfig ? this.deps.readAideConfig() : rawAideKey(paths.daemonConfig)),
+          meshCommand: this.deps.meshCommand ?? ["mesh"],
+          hook: () => ({ port: this.port, key: this.config.key }),
+          sessions: () => this.sessions,
+          reconcile: () => void this.reconcile().catch((e) => this.deps.log(`error: ${String(e)}`)),
+          readView: (view, q) => this.readView(view, q),
+          log: (l) => this.deps.log(l),
+        })
+      : undefined;
   }
 
   /**
@@ -702,6 +726,8 @@ export class Daemon {
 
   async start(port = this.config.port): Promise<void> {
     this.sessions = this.store.loadSessions();
+    // RL-44: the launches of aide.db (when it exists) and the restart check of the bound one.
+    await this.aide?.load(this.sessions);
     // RL-30: the window of runs this daemon sends starts with the first 0.1.47 daemon; then the
     // finished runs a restart left unsent are sent or get their timer.
     this.agentRunsSince();
@@ -764,6 +790,7 @@ export class Daemon {
       await new Promise<void>((r) => this.server?.close(() => r()));
     }
     this.server = undefined;
+    this.aide?.close();
   }
 
   // ---------- state ----------
@@ -771,6 +798,8 @@ export class Daemon {
   private commit(result: Result): void {
     const before = new Map(this.sessions.map((s) => [s.sid, s]));
     this.sessions = result.sessions;
+    // RL-44 REQ-AD-5: bind, move or end the aide's launch in the same synchronous step.
+    this.aide?.afterCommit();
     if (result.changed.length === 0) return;
     // RL-14: every change closes the session's open state-time interval.
     const now = this.deps.now();
@@ -1109,7 +1138,8 @@ export class Daemon {
       return "handling";
     }
     const s = this.sessions.find((x) => x.sid === m.toSid && x.state !== "ended");
-    if (!s) return "unknown";
+    // RL-44 REQ-AD-9: a message for an aide session is handled as one for an unknown session.
+    if (!s || this.aideSession(s.sid)) return "unknown";
     const goal = typeof m.data?.goal === "string" ? m.data.goal : undefined;
     if (m.kind === "plan_approved" && goal) {
       if (s.step === `${goal}.design`) this.update(s.sid, { clearStep: true });
@@ -1391,6 +1421,17 @@ export class Daemon {
         }
         return await this.ackOffer(m, r.state, r.method);
       }
+      // RL-44 REQ-AD-9: an auto offer that names an aide session is declined.
+      if (d.auto === true && sid !== undefined && this.aideSession(sid)) {
+        try {
+          await link.rpc("POST", `/v1/steps/${encodeURIComponent(step)}/decline`, { note: "aide-not-target: the aide takes no step" }, key);
+        } catch (e) {
+          if (refused(e)) return await this.ackOffer(m, "failed", (e as Error).message);
+          this.offersAwaitingRetry.add(m.id);
+          return;
+        }
+        return await this.ackOffer(m, "delivered", "declined");
+      }
       if (d.auto === true) {
         // A retry keeps the session it picked before (the hub may already hold the step for it);
         // sessions reserved for other offers are left out: offers of one pull run concurrently.
@@ -1519,6 +1560,11 @@ export class Daemon {
     const link = this.link;
     if (!link?.credentials()) throw new HttpError(409, "not logged in to a hub; run: mesh login");
     if (typeof b.step !== "string" || !b.step) throw new HttpError(400, "expected {step, target?}");
+    // RL-44 REQ-AD-9: an aide session is no target; only this check runs before the hub request.
+    if (typeof b.target === "string" && b.target) {
+      const t = findSession(this.sessions, b.target);
+      if (t && this.aideSession(t.sid)) throw notTarget(t);
+    }
     try {
       const view = await link.rpc<StepView>("GET", `/v1/steps/${encodeURIComponent(b.step)}`);
       const st = view.context.step;
@@ -1827,6 +1873,8 @@ export class Daemon {
   }
 
   async callTool(tool: ToolName, call: ToolCall): Promise<{ text: string; isError?: boolean }> {
+    // RL-44 REQ-AD-10: a worker tool from the aide (its ticket, or the pid of a live aide session).
+    if (call.aide !== undefined || this.aide?.isAidePid(call.pid)) return { text: NOT_FOR_AIDE, isError: true };
     // OpenCode names the session in each MCP call; Claude Code's shim is bound to its Claude pid.
     const byPid = () => this.sessions.find((x) => x.agent !== "opencode" && x.pid === call.pid && x.state !== "ended");
     let s = call.agentSessionId ? this.sessions.find((x) => x.state !== "ended" && x.claudeSessionIds.includes(call.agentSessionId as string)) : byPid();
@@ -1907,6 +1955,7 @@ export class Daemon {
   async assignNext(target: string): Promise<{ step?: string; message: string }> {
     const s = findSession(this.sessions, target);
     if (!s) throw new HttpError(404, `no live session matches "${target}"`);
+    if (this.aideSession(s.sid)) throw notTarget(s);
     const host = this.toolHost();
     const q = s.repo ? `&repo=${encodeURIComponent(s.repo.id)}` : "";
     const { steps } = await host.link.rpc<{ steps: { id: string }[] }>("GET", `/v1/steps?ready=1${q}`);
@@ -2066,6 +2115,8 @@ export class Daemon {
       }
     }
     const sid = this.applyEvent(ev);
+    // RL-44 REQ-AD-11: the role session's prompt opens a turn, its Stop closes it.
+    this.aide?.onHook(kind, sid, ev);
 
     // RL-1: a headless run's session gets no messages; they stay in the inbox.
     if (kind === "Stop" && this.quiet(sid)) return {};
@@ -2097,7 +2148,8 @@ export class Daemon {
     }
     // The step to bind: the hook's MESH_STEP, else the step of the `mesh run` placeholder this
     // session just took over (MM-3: `mesh accept --launch` and the launcher open such windows).
-    const hint = ev.stepHint ?? (placeholders.has(sid) ? this.sessions.find((x) => x.sid === sid)?.step : undefined);
+    // RL-44 REQ-AD-5: an aide session binds no step from X-Mesh-Step.
+    const hint = this.aideSession(sid) ? undefined : (ev.stepHint ?? (placeholders.has(sid) ? this.sessions.find((x) => x.sid === sid)?.step : undefined));
     if (ev.kind === "SessionStart" && hint && this.link) {
       const s = this.sessions.find((x) => x.sid === sid);
       // Bind the step to this session at the hub (so its messages reach it), once per session and
@@ -2295,6 +2347,7 @@ export class Daemon {
   say(target: string, text: string): { message: Message; sid: string } {
     const s = findSession(this.sessions, target);
     if (!s) throw new HttpError(404, `no live session matches "${target}"`);
+    if (this.aideSession(s.sid)) throw notTarget(s);
     const message = this.store.queueMessage(s.sid, text, this.deps.now());
     void this.deliverPending(s.sid).catch(() => undefined);
     return { message, sid: s.sid };
@@ -2380,6 +2433,7 @@ export class Daemon {
     return {
       sessions: this.sessions.filter((s) => !isHidden(s) && (s.state !== "ended" || now - (s.endedAt ?? 0) < SHOW_ENDED_MS)),
       messages: this.store.recentMessages(now - SHOW_ENDED_MS),
+      ...(this.aide ? { aide: this.aide.roleSids() } : {}),
     };
   }
 
@@ -2449,11 +2503,14 @@ export class Daemon {
         return send(res, 200, this.say(body.data.target, body.data.text));
       }
       if (req.method === "POST" && path.startsWith("/local/mcp/")) {
-        const tool = path.slice("/local/mcp/".length) as ToolName;
-        if (!TOOL_NAMES.includes(tool)) throw new HttpError(404, "unknown tool");
+        const name = path.slice("/local/mcp/".length);
+        const aideTool = (AIDE_TOOL_NAMES as string[]).includes(name);
+        if (!(TOOL_NAMES as string[]).includes(name) && !aideTool) throw new HttpError(404, "unknown tool");
         const call = ToolCall.safeParse(await readJson(req));
         if (!call.success) throw new HttpError(400, "expected {pid, args, key}");
-        return send(res, 200, await this.callTool(tool, call.data));
+        // RL-44 REQ-AD-10: an aide tool is checked (`not-aide`), counted, then run.
+        if (aideTool) return send(res, 200, this.aide ? await this.aide.call(name as AideToolName, call.data) : { text: "not-aide: this daemon has no aide", isError: true });
+        return send(res, 200, await this.callTool(name as ToolName, call.data));
       }
       if (req.method === "GET" && path === "/local/status") return send(res, 200, { ...this.status(), host: hostname() });
       if (req.method === "POST" && path === "/local/update-check") {
@@ -2502,12 +2559,30 @@ export class Daemon {
         return send(res, 200, this.snapshot());
       }
       if (req.method === "GET" && path.startsWith("/local/read/")) return send(res, 200, await this.readView(viewName(path.slice("/local/read/".length)), url.searchParams));
+      if (path.startsWith("/local/aide")) return await this.aideRoute(req, res, path);
       throw new HttpError(404, "not found");
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;
       if (status === 500) this.deps.log(`error: ${String(e)}`);
       send(res, status, { error: e instanceof Error ? e.message : String(e), ...(e instanceof HttpError && e.code !== undefined ? { code: e.code } : {}) });
     }
+  }
+
+  /** RL-44: the aide's routes (REQ-AD-6, REQ-AD-13, REQ-AD-14, REQ-AD-15). */
+  private async aideRoute(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+    const aide = this.aide;
+    if (!aide) throw new HttpError(404, "this daemon has no aide");
+    if (req.method === "GET" && path === "/local/aide") return send(res, 200, aide.status());
+    if (req.method === "POST" && path === "/local/aide/ticket") return send(res, 200, await aide.ticket(await readJson(req)));
+    if (req.method === "GET" && path === "/local/aide/notes") return send(res, 200, aide.notesRoute());
+    if (req.method === "POST" && path === "/local/aide/instruction-decide") return send(res, 200, aide.decide(await readJson(req)));
+    if (req.method === "POST" && path === "/local/aide/pack-call") {
+      await aide.packCall(await readJson(req));
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    throw new HttpError(404, "not found");
   }
 
   /**
@@ -2558,6 +2633,20 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
     return JSON.parse(text);
   } catch {
     throw new HttpError(400, "invalid JSON");
+  }
+}
+
+/** RL-44 REQ-AD-9: the refusal of a route that would give an aide session a text or a step. */
+function notTarget(s: Session): HttpError {
+  return new HttpError(409, `${sessionName(s)} is the aide; the aide takes no step and no message`, "aide-not-target");
+}
+
+/** RL-44: the raw `aide` value of a daemon.json (undefined: no file, no key or no JSON). */
+function rawAideKey(file: string): unknown {
+  try {
+    return (JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>).aide;
+  } catch {
+    return undefined;
   }
 }
 

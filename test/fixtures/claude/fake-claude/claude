@@ -16,10 +16,16 @@
 //   {"waitFor": "<name>"}     poll every 20 ms until $FAKE_CLAUDE_DIR/go/<name> exists
 //   {"sleepMs": n}
 //   {"exit": n}
+// `--version` prints $FAKE_CLAUDE_VERSION (default 2.1.349), as `claude --version` does (RL-44).
 "use strict";
 const { execFileSync, spawn } = require("node:child_process");
 const { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, writeSync } = require("node:fs");
 const { join } = require("node:path");
+
+if (process.argv[2] === "--version") {
+  process.stdout.write(`${process.env.FAKE_CLAUDE_VERSION || "2.1.349"} (Claude Code)\n`);
+  process.exit(0);
+}
 
 const dir = process.env.FAKE_CLAUDE_DIR;
 const step = process.env.MESH_STEP || "nostep";

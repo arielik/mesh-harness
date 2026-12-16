@@ -71,6 +71,17 @@ export interface Person {
   keys: { pane: string; key: string }[];
   signals: { pid: number; signal: string }[];
   bgStops: string[];
+  /** RL-44: extra Daemon options and deps this machine's daemon was made with (kept across `restart`). */
+  daemonExtra?: DaemonExtra | undefined;
+}
+
+/**
+ * RL-44: extra `Daemon` constructor options and `DaemonDeps` for one machine, passed loosely (the
+ * aide paths and `readAideConfig` of docs/specs/RL-44.md REQ-AD-6 and step 7).
+ */
+export interface DaemonExtra {
+  options?: Record<string, unknown>;
+  deps?: Record<string, unknown>;
 }
 
 /** RL-1: daemon deps for headless runs. The real `claude` is never used: `claudeBin` defaults to the fake. */
@@ -129,6 +140,8 @@ export interface PersonOptions {
   headless?: HeadlessOptions;
   /** RL-43: extra options of the `Daemon` constructor (e.g. `readDeadlineMs`), passed loosely. */
   daemon?: Record<string, unknown>;
+  /** RL-44: extra Daemon options and deps (kept across `restart`). */
+  daemonExtra?: DaemonExtra;
 }
 
 export class World {
@@ -267,6 +280,7 @@ export class World {
       p.headless = opts.headless;
       if (!opts.headless.keepRoots) p.config.workspaceRoots = [dir];
     }
+    if (opts.daemonExtra) p.daemonExtra = opts.daemonExtra;
     p.daemon = this.makeDaemon(p, opts);
     await p.daemon.start(0);
     writeFileSync(p.configPath, JSON.stringify({ ...config, port: p.daemon.port }));
@@ -351,7 +365,9 @@ export class World {
       }
       return res;
     };
+    const extra = opts.daemonExtra ?? p.daemonExtra;
     return new Daemon({
+      ...((extra?.options ?? {}) as object),
       config: p.config,
       store: p.store,
       credentialsPath: p.credentialsPath,
@@ -402,6 +418,7 @@ export class World {
         }) as typeof fetch,
         ...launch,
         ...(headlessDeps as Partial<Parameters<typeof defaultDeps>[0]>),
+        ...((extra?.deps ?? {}) as Partial<Parameters<typeof defaultDeps>[0]>),
       }),
       intervals: { reconcileMs: 0, transcriptMs: 0, tickMs: 0, deliveryMs: 0 },
       ...((opts.daemon ?? {}) as object),
