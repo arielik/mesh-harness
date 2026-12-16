@@ -50,9 +50,29 @@ the aide waits up to 10 minutes for its start.
 | use the tools of a pack that you added | make a decision of yours (below) |
 
 The aide never makes these decisions, and it does not ask a session to make them. It gives you the
-command: pass or reject a gate, approve or revise a plan, resume or park a step, drop a goal, answer
-a hub question, a debrief decision, a stage decision, resolve or retarget items, accept or decline
-an offer, a consent or policy of `mesh setup`, and the aide's own config and packs.
+command, and you run it. The aide's text has the same list.
+
+| Decision | Your command |
+|---|---|
+| approve, edit or reject a hub draft | not on this hub yet; the person's own review |
+| accept, mute or set `auto` on a coordinator entry | not on this hub yet; the person's own review |
+| pass or reject a gate | `mesh step approve <step>`, `mesh step reject <step> --reopen a,b` |
+| approve, revise or replan a plan | `mesh goal approve <goal>`, `mesh goal revise <goal> <comment>`, `mesh goal replan <goal>` |
+| resume or park a step | `mesh step resume <step>`, `mesh step park <step> <reason>` |
+| drop a goal | `mesh goal drop <goal>` |
+| answer a hub question | `mesh answer <question id> <text>` |
+| a debrief decision or a spot check | `mesh debrief <step>` |
+| a stage decision | `mesh decide <review-step> <fp> accepted\|deferred\|dismissed --reason <text>` |
+| an overrule | the dashboard |
+| resolve, sink or retarget items | `mesh items resolve ...`, `mesh items sink ...`, `mesh items retarget ...` |
+| accept or decline an offer | `mesh accept <step>`, `mesh decline <step>` |
+| a consent or policy (`accept`, `teamOffers`, `remoteStop`, `shareSessions`) | `mesh setup --accept ... \| --team-offers ... \| --remote-stop ... \| --share-sessions ...` |
+| the aide's own config and packs | `mesh aide pack add\|rm ...` |
+| fleet pause or resume | `mesh fleet pause\|resume` |
+| decider suspend or lift | `mesh decider suspend\|lift ...` |
+| pulse add, update or remove | `mesh pulse add\|update\|rm ...` |
+| profile, preset, topic and roster writes | `mesh profile ...`, `mesh preset ...`, `mesh topic ...`, `mesh agent ...` |
+| login, logout, upgrade, tokens | `mesh login`, `mesh logout`, `mesh upgrade`, `mesh hub token` |
 
 A standing instruction is a rule the aide follows in every later session. The aide can only propose
 one, when you ask for it. It is not in force until you keep it with `mesh aide notes --confirm`.
