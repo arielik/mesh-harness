@@ -8323,8 +8323,9 @@ export class HubService {
   /** RL-42 REQ-DAC-5: once per process, in its first tick as leader: every ready debrief, one transaction each. */
   private async debriefBackfill(now: number): Promise<void> {
     if (this.debriefBackfilled) return;
+    const ready = await this.store.listSteps({ state: "ready" });
     this.debriefBackfilled = true;
-    for (const seen of await this.store.listSteps({ state: "ready" })) {
+    for (const seen of ready) {
       if (!isDebrief(seen.policy)) continue;
       try {
         await this.goalTx(async () => {
