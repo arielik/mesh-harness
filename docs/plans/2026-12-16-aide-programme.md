@@ -27,7 +27,7 @@ lines. A closed release collapses to one queue line with its tag and landing SHA
 | Release | WPs | Spec | State |
 |---|---|---|---|
 | H-0 | - | - | done (plan section 2) |
-| status-reads | LC-1 | RL-43 | done v0.1.64 `bc9030e`; release CI green; handed off 2026-12-16 |
+| status-reads | LC-1 | RL-43 | done v0.1.64 `bc9030e`; lab hub live (DEPLOY-264) 2026-12-16 |
 | aide | LC-2, LC-3, spike s11 | RL-44 | spec approved (r4); build in-flight on `feat/aide` (wave 2 `wf_4bf5800f-1d8`) |
 | aide-session | LC-4 | RL-45 | spec approved (r3); H5 TUI in-flight on `tui/aide-session` |
 | aide-proposals | LC-5 | RL-46 | spec in-flight on `spec/rl46` |
