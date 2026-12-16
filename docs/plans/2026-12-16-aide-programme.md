@@ -51,7 +51,13 @@ lines. A closed release collapses to one queue line with its tag and landing SHA
 
 ## Gate verdicts
 
-(none yet)
+- Spike s11 (spec/aide `2ef3f98`, judge `2a64c88`): PASS. Hard items S-a, S-b, S-c, S-j, S-k, S-m
+  re-run by the judge on 2.1.314 and 2.1.350: all pass. S-h partial fail (a charter change needs a new
+  session; `/compact` keeps the launch text). S-i: 1-hour cache, cold aide about 8.5k tokens.
+  `MIN_AIDE_CLAUDE_VERSION` 2.1.314; `--disable-slash-commands` joins C-9. S-e: a bare `!` in a paste
+  runs a shell command even under `--restricted`. S-m: Claude Code passes its whole environment to
+  MCP servers (the pack proxy must set the pack server's environment itself).
+- Spec review, wave 1 (cap 3): RL-43 majors 2, 1, 2; RL-44 majors 5, 1, 1. Both CHANGES_REQUESTED at r3.
 
 ## Ids reserved
 
@@ -59,7 +65,9 @@ RL-43 status-reads, RL-44 aide (LC-2 + LC-3), RL-45 aide-session. Spike `s11`. R
 
 ## Decisions and why
 
-(none yet)
+- 2026-12-16: the orchestrator, standing in for the owner at the spec review cap (D3), extended RL-43
+  and RL-44 to rounds 4 and 5: the open majors were narrow (one AC each, no contract change).
+  Wave 1b run `wf_01697edf-989`.
 
 ## Open questions and hand-offs
 
