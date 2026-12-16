@@ -759,6 +759,21 @@ describe("RL-45-diff-tui r1 M1 a confirm line that does not fit", () => {
     const c = confirmOf("Answer in short lines.");
     expect(confirmLines(c, 80, 7).join(" ")).toContain("y keep · n reject");
   });
+  it("r2 N2: on a terminal shorter than the confirm line, the start stays and y is not offered", () => {
+    const c = confirmOf("word ".repeat(60).trim());
+    expect(wrapText(c, 80)).toHaveLength(6);
+    expect(confirmFits(c, 80, 6)).toBe(true);
+    expect(confirmFits(c, 80, 5)).toBe(false);
+    expect(confirmFits(c, 80, 0)).toBe(false);
+    const panel = renderAide(frame(80, { confirm: c, confirmId: 7, status: "a status line", height: 5 }));
+    expect(panel).toHaveLength(5);
+    expect(panel[0]).toMatch(/^Keep standing instruction i7: "word/);
+    expect(panel.join(" ")).toContain("mesh aide notes --confirm i7");
+    expect(panel.join(" ")).not.toContain("y keep");
+    const tall = renderAide(frame(80, { confirm: c, confirmId: 7, height: 6 }));
+    expect(tall[0]).toMatch(/^Keep standing instruction i7: "word/);
+    expect(tall.join(" ")).toContain("y keep");
+  });
 });
 
 describe("RL-45-diff-tui r1 N5 the header part of a panel", () => {

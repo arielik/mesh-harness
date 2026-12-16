@@ -1271,6 +1271,91 @@ describe("RL-45-diff-tui r1: the confirm line, the turns route, the role and the
   });
 });
 
+describe("RL-45-diff-tui r2: a short terminal, the old turns route, a failed turns read, the dim header", () => {
+  beforeEach(() => {
+    restore = [];
+  });
+
+  it("N2: a confirm line taller than the terminal: y decides nothing, n still rejects", async () => {
+    const f = aideFake();
+    f.notes = { instructions: [{ id: 4, op: "instruct", text: "word ".repeat(60).trim(), at: NOW - 120_000, from: "agent", state: "pending" }], notes: [] };
+    const { t, stop } = await start(f);
+    const out = process.stdout as unknown as { columns: number; rows: number };
+    out.columns = 80;
+    out.rows = 5;
+    await t.press("T");
+    await sleep(80);
+    t.mark();
+    await t.press(DOWN, ENTER);
+    const asked = t.since().replace(/\s+/g, " ");
+    t.mark();
+    await t.press("y");
+    await sleep(60);
+    const pressedY = t.since();
+    await t.press(ENTER, "n");
+    await sleep(60);
+    await stop();
+    expect(asked).toContain("Keep standing instruction i4");
+    expect(asked).not.toContain("y keep");
+    expect(pressedY).toContain("not decided: i4; the text does not fit");
+    expect(argsOf(f, "instructionDecide")).toEqual([[4, "reject"]]);
+  });
+
+  it("N3: the old-daemon text of the turns route is set once; a later status stays", async () => {
+    const f = aideFake();
+    Object.assign(f.client, {
+      aideTurns: async () => {
+        throw new DaemonHttpError(404, "not found", { error: "not found" });
+      },
+    });
+    const { t, stop } = await start(f);
+    await t.press("T");
+    await sleep(80);
+    // The decide reads the turns again, after it sets its status.
+    await t.press(DOWN, ENTER, "n");
+    await sleep(80);
+    const last = t.frames.at(-1) ?? "";
+    await stop();
+    expect(argsOf(f, "instructionDecide")).toEqual([[4, "reject"]]);
+    expect(last).toContain("i4 rejected");
+    expect(last).not.toContain(OLD_AIDE_DAEMON);
+  });
+
+  it("N3: a failed turns read removes the turns of an earlier read", async () => {
+    const f = aideFake();
+    let fail = false;
+    Object.assign(f.client, {
+      aideTurns: async () => {
+        if (fail) throw new Error("the daemon is busy");
+        return { turns: f.turns };
+      },
+    });
+    const { t, stop } = await start(f);
+    await t.press("T");
+    await sleep(80);
+    const before = t.frames.at(-1) ?? "";
+    fail = true;
+    await t.press(DOWN, ENTER, "n");
+    await sleep(80);
+    const after = t.frames.at(-1) ?? "";
+    await stop();
+    expect(before).toContain("two reviews");
+    expect(after).toContain("the daemon is busy");
+    expect(after).not.toContain("two reviews");
+    expect(after).toContain("No questions yet. Press t to ask.");
+  });
+
+  it("N3: the o panel's header has the dim aide part with colour", async () => {
+    const f = aideFake({ view: { enabled: true, state: "idle", turnsToday: 0, packs: [], openProposals: 0 } });
+    const { t, stop } = await start(f);
+    await t.press("o");
+    await sleep(80);
+    const last = t.frames.at(-1) ?? "";
+    await stop();
+    expect(last).toContain("\x1b[2m · aide 0");
+  });
+});
+
 describe("RL-45 AC-10 header and notice", () => {
   beforeEach(() => {
     restore = [];
