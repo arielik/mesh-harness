@@ -365,4 +365,3 @@ describe("RL-43 AC-15 mesh runs", { timeout: 120_000 }, () => {
     expect(JSON.parse(j.out)).toStrictEqual({ hub: null, local: localRuns });
   });
 });
-

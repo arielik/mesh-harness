@@ -176,7 +176,8 @@ Reply 200:
 - `json`: only with `format=json`. The hub's answer as it is, or the join of the view (`goal`:
   `{goal, timeline}`; `stuck`: `{stuck, waiting}`; `audit`: `{audit}`; `runs`: `{hub, local}`).
 - `authored`: the source labels (`goal:G1`, `step:G1.a`, `question:12`, `session:<8 characters>`,
-  `item:<fp>`, `pulse:P3`) of the texts in `text` that a person or an agent wrote, each once.
+  `item:<fp>`, `pulse:P3`, `run:<runId>`) of the texts in `text` that a person or an agent wrote,
+  each once. An attention item of a kind that this daemon does not know gets `attention:<kind>`.
 - `offline: true`: the hub link is offline. `text` then starts with `the hub is offline: `, and there
   is no `json` (except for `runs`, whose `json` is `{hub: null, local: [...]}`).
 
