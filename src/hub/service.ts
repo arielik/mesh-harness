@@ -7802,7 +7802,7 @@ export class HubService {
     if (b.step === undefined) return { decider: person, run: false };
     const step = await this.store.getStep(b.step);
     if (!step) throw new HubError(404, `no step ${b.step}`);
-    if ((step.state !== "claimed" && step.state !== "paused") || step.holderUser !== actor.userId) throw new HubError(403, `${step.id} is held by ${step.holderUser ?? "nobody"}`);
+    if ((step.state !== "claimed" && step.state !== "paused") || step.holderUser !== actor.userId) throw new HubError(403, step.holderUser === actor.userId ? `${step.id} is ${step.state}, not held` : `${step.id} is held by ${step.holderUser ?? "nobody"}`);
     if (!(await this.runHeld(step))) return { decider: person, run: false };
     if (!b.agent) throw new HubError(400, "agent required for a run call");
     return { decider: { kind: "agent", key: b.agent.key, ...(b.agent.hash ? { hash: b.agent.hash } : {}) }, run: true };
