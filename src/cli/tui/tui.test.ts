@@ -955,3 +955,81 @@ describe("RL-37: jump to a suspended session", () => {
     expect(r.message).toContain("fg");
   });
 });
+
+// RL-49 AC-5 (REQ-WATCH-4): Enter on a headless run's `print` session opens the read-only watch view
+// (docs/specs/RL-49.md, The TUI and the CLI).
+describe("RL-watch AC-5: the watch view", () => {
+  beforeEach(() => {
+    restore = [];
+  });
+  const printSession = { sid: "s9", claudeSessionIds: ["c-run"], pid: 4343, cwd: "/w/runs/r1/worktree", kind: "print", state: "working", quiet: false, startedAt: NOW - 60_000, lastEventAt: NOW - 1_000, turns: 1, humanPrompts: 0, seenByReconciler: true, step: "G1.audit", name: "auditor" } as Session;
+  const run = { runId: "g1-audit-r1", step: "G1.audit", goal: "G1", repo: "svc", state: "running", acceptedAt: NOW - 70_000, deadline: NOW + 3_600_000, sessionId: "c-run", checkout: "/w", dir: "/w/runs/r1", startedAt: NOW - 60_000, profile: { name: "default", sha256: "0".repeat(64), base: "read-only" }, budget: { turns: 30, minutes: 30 } };
+  const entry = (seq: number, kind: string, text: string, tool?: string) => ({ seq, at: NOW, kind, ...(tool ? { tool } : {}), text });
+
+  function watchClient(o: { runs?: unknown[]; states?: string[] } = {}) {
+    const f = fakeClient({ sessions: [printSession] });
+    const states = [...(o.states ?? ["running"])];
+    const c = f.client as unknown as Record<string, unknown>;
+    c.runs = async (...a: unknown[]) => {
+      f.calls.push({ name: "runs", args: a });
+      return o.runs ?? [run];
+    };
+    let n = 0;
+    c.activity = async (...a: unknown[]) => {
+      f.calls.push({ name: "activity", args: a });
+      n++;
+      const state = states.length > 1 ? (states.shift() as string) : (states[0] as string);
+      const entries = n === 1 ? [entry(1, "status", "started · model claude-opus-5-5"), entry(2, "tool", "ls -la /w", "Bash")] : n === 2 ? [entry(3, "text", "looking at the files")] : [];
+      return { step: "G1.audit", goal: "G1", runId: run.runId, machine: "m-1", state, sending: true, entries, next: n === 1 ? 2 : 3, dropped: 0, turns: n };
+    };
+    for (const name of ["say", "autopilot", "next", "labels"]) {
+      c[name] = async (...a: unknown[]) => {
+        f.calls.push({ name, args: a });
+        return {};
+      };
+    }
+    return f;
+  }
+
+  it("RL-watch AC-5 opens on Enter, renders, ignores other keys, q returns, stops at ended", async () => {
+    const f = watchClient({ states: ["running", "running", "ended"] });
+    const { t, stop } = await start(f);
+    t.mark();
+    await t.press(ENTER);
+    await sleep(80);
+    const opened = t.since();
+    expect(opened).toContain("G1.audit");
+    expect(opened).toContain("ls -la /w");
+    expect(opened).toContain("Bash");
+    expect(opened).not.toContain("isn't in tmux");
+    const mutating = () => f.calls.filter((c) => ["say", "kill", "autopilot", "next", "labels", "accept", "decline", "revert"].includes(c.name)).length;
+    await t.press("s", "x", "a", "n", "L", "hello", "\r");
+    expect(mutating()).toBe(0);
+    expect(t.since()).not.toContain("say to");
+    // Polls every second until `ended`, then stops.
+    await sleep(2_600);
+    expect(t.since()).toContain("looking at the files");
+    const polls = count(f, "activity");
+    expect(polls).toBe(3);
+    await sleep(1_300);
+    expect(count(f, "activity")).toBe(polls);
+    t.mark();
+    await t.press("q");
+    const back = t.since();
+    expect(back).toContain("⏎ jump");
+    await stop();
+    expect(mutating()).toBe(0);
+  }, 15_000);
+
+  it("RL-watch AC-5 a print session with no local run keeps the refusal", async () => {
+    const f = watchClient({ runs: [] });
+    const { t, stop } = await start(f);
+    t.mark();
+    await t.press(ENTER);
+    await sleep(80);
+    const text = t.since();
+    await stop();
+    expect(text).toContain("this session isn't in tmux; switch to its terminal yourself");
+    expect(count(f, "activity")).toBe(0);
+  });
+});
