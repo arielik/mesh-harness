@@ -94,6 +94,7 @@ export interface AideTicket {
 
 export class AideHost {
   private store: AideStore | undefined;
+  private opening: Promise<AideStore> | undefined;
   private readonly launches = new Map<string, Launch>();
   /** The uuids of every launch in aide.db, in any state. */
   private readonly launchIds = new Set<string>();
@@ -129,13 +130,19 @@ export class AideHost {
     this.store = undefined;
   }
 
+  /** Open aide.db once: two first tickets at the same time share one open (review lc2 r1 N6). */
   private async openStore(): Promise<AideStore> {
     if (this.store) return this.store;
-    const dir = this.deps.paths.aideDir;
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    chmodSync(dir, 0o700);
-    this.store = await AideStore.open(this.dbPath);
-    return this.store;
+    this.opening ??= (async () => {
+      const dir = this.deps.paths.aideDir;
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      chmodSync(dir, 0o700);
+      this.store = await AideStore.open(this.dbPath);
+      return this.store;
+    })().finally(() => {
+      this.opening = undefined;
+    });
+    return this.opening;
   }
 
   private remember(l: AideLaunch, real?: string): void {
