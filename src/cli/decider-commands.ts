@@ -1,12 +1,13 @@
 // RL-31: `mesh decider list | suspend | lift` (decider suspension at the hub).
 
+import { jsonSafe } from "../core/index.ts";
 import type { DeciderList, DeciderSuspension } from "../protocol/index.ts";
 import type { Command } from "./commands.ts";
 import { parseArgs, type CliEnv } from "./context.ts";
 import { HubCallError, HubClient, loadCredentialsOrSolo } from "./hub-client.ts";
 
 const USAGE = [
-  "usage: mesh decider list",
+  "usage: mesh decider list [--json]",
   "       mesh decider suspend <key> [--hash H] --reason TEXT",
   "       mesh decider lift <key> [--hash H] --reason TEXT",
 ].join("\n");
@@ -44,6 +45,11 @@ export function deciderCommand(c: CliEnv): Command {
       try {
         if (sub === "list") {
           const r = await hub.get<DeciderList>("/v1/deciders");
+          // RL-43 REQ-SR-8: the hub's body, as JSON.
+          if (a.has("json")) {
+            c.io.out(jsonSafe(JSON.stringify(r, null, 2)));
+            return 0;
+          }
           for (const s of r.suspensions) c.io.out(deciderLine(s));
           c.io.out(ruleLine(r.rule));
           return 0;
