@@ -93,6 +93,8 @@ export const SyncRequest = z.object({
       runStop: z.boolean().optional(),
       /** RL-32: the daemon guards a headless run's pushes (`run-push`). A sync with `machine` stores an absent one as false. */
       runPush: z.boolean().optional(),
+      /** RL-49: the daemon pushes its runs' activity (`runActivity` in daemon.json). A sync with `machine` stores an absent one as false. */
+      runActivity: z.boolean().optional(),
     })
     .optional(),
 });
@@ -702,6 +704,35 @@ export const RunReport = z.object({
   /** RL-13: the run's result commit (finished reports with a round only). */
   commit: Commit.optional(),
 });
+/** RL-49: one activity entry of a headless run (`POST /v1/steps/:id/activity`, `GET` of the same path). */
+export const ActivityEntry = z
+  .object({
+    seq: z.number().int().min(0),
+    at: z.number(),
+    kind: z.enum(["status", "text", "tool", "error", "result"]),
+    tool: z.string().max(100).optional(),
+    text: z.string().max(600),
+  })
+  .strict();
+export type ActivityEntry = z.infer<typeof ActivityEntry>;
+/** RL-49: body of `POST /v1/steps/:id/activity` (the run's machine only). */
+export const ActivityPush = z.object({ runId: z.string().min(1).max(100), entries: z.array(ActivityEntry).min(1).max(100) }).strict();
+export type ActivityPush = z.infer<typeof ActivityPush>;
+/** RL-49: reply of `GET /v1/steps/:id/activity` (and of the daemon's `GET /local/activity`, which adds `turns`). */
+export const RunActivityView = z.object({
+  step: z.string(),
+  goal: z.string(),
+  runId: z.string().nullable(),
+  machine: z.string().nullable(),
+  state: z.enum(["running", "ended", "unknown", "none"]),
+  sending: z.boolean(),
+  entries: z.array(ActivityEntry),
+  next: z.number().int(),
+  dropped: z.number().int(),
+  /** `GET /local/activity` of a run of this machine: the stream's turns so far. */
+  turns: z.number().int().optional(),
+});
+export type RunActivityView = z.infer<typeof RunActivityView>;
 export const GateDecision = z.object({ comment: z.string().max(4000).optional(), rule: z.string().max(60).optional(), inputs: z.record(z.string(), z.unknown()).optional(), reopen: z.array(z.string()).max(50).optional() });
 export const ResumeRequest = z.object({ comment: z.string().max(4000).optional() });
 /** RL-22: `POST /v1/steps/:id/park`: a person parks a claimed or paused step by hand. */
@@ -1039,7 +1070,7 @@ export interface FleetView {
 }
 
 /** RL-11: the feature names `GET /healthz` reports (sorted; a release adds names, never removes one). */
-export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "alert-notify", "changes", "commits", "debrief-auto-close", "debrief-sla", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "pulse-runs", "questions-list", "review-decisions", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
+export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "alert-notify", "changes", "commits", "debrief-auto-close", "debrief-sla", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "pulse-runs", "questions-list", "review-decisions", "run-activity", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
 
 /** RL-30: how a subagent run ended, from its workflow state (REQ-AGRUN-6). */
 export const AgentOutcome = z.enum(["ok", "failed", "cancelled", "unknown"]);

@@ -85,6 +85,8 @@ export const DaemonConfig = z.object({
    * notice. Local only; the hub does not see it. `mesh setup --update-check on|off`.
    */
   updateCheck: z.boolean().default(true),
+  /** RL-49: push the live activity of this machine's headless runs to the hub (the hub sees the fact); absent means true. */
+  runActivity: z.boolean().optional(),
 });
 export type DaemonConfig = z.infer<typeof DaemonConfig>;
 export type NotifyMode = "desktop" | "terminal" | "both" | "off";

@@ -127,8 +127,15 @@ import {
   type FitRun,
   type Sighting,
   slaState,
+  redactSecrets,
+  cutText,
+  ACTIVITY_TEXT_MAX,
+  ACTIVITY_TOOL_MAX,
 } from "../core/index.ts";
 import type {
+  ActivityEntry,
+  ActivityPush,
+  RunActivityView,
   AcState,
   AgentCompare,
   ProfileFit,
@@ -468,6 +475,10 @@ export const ALERT_REMIND_MS = 4 * 3_600_000;
 const ALERT_RECIPIENT_MS = 14 * DAY_MS;
 /** RL-25: resolved alert episodes are kept this long after their last change. */
 const ALERT_KEEP_MS = 7 * DAY_MS;
+/** RL-49: a run's machine may push activity this long after its `finished` report. */
+export const ACTIVITY_GRACE_MS = 60_000;
+/** RL-49: the newest entries kept per run. */
+export const MAX_RUN_ACTIVITY = 500;
 
 /** RL-25: what an alert's notices and event say about it. */
 interface AlertInfo {
@@ -1417,8 +1428,11 @@ export class HubService {
         });
         // RL-3: the run of a pending pulse slot started.
         await this.markSlotStarted(step);
+        // RL-49: the run's record (a repeated report of the same run changes nothing).
+        await this.store.addRunRecord({ step: step.id, runId: b.runId, goal: step.goal, machine: actor.machineId ?? null, startedAt: this.now() });
         return step;
       }
+      await this.store.finishRunRecord(step.id, b.runId, this.now());
       let out = step;
       if (b.round !== undefined) {
         const r = step.rounds?.find((x) => x.n === b.round);
@@ -1447,6 +1461,40 @@ export class HubService {
       });
       return out;
     });
+  }
+
+  /** RL-49: `POST /v1/steps/:id/activity`: the run's machine pushes activity entries of the step's current run. */
+  async pushActivity(actor: Actor, id: string, b: ActivityPush): Promise<{ stored: number }> {
+    const step = await this.stepOr404(id);
+    const run = await this.store.currentRunRecord(step.id);
+    if (!run || run.runId !== b.runId) throw new HubError(409, `${b.runId} is not the step's run`);
+    if (run.machine === null || actor.machineId !== run.machine) throw new HubError(403, `only the run's machine pushes its activity`);
+    if (run.finishedAt !== undefined && this.now() - run.finishedAt > ACTIVITY_GRACE_MS) throw new HubError(403, `${b.runId}: run ended`);
+    const entries = b.entries.map((e) => ({
+      seq: e.seq,
+      value: {
+        seq: e.seq,
+        at: e.at,
+        kind: e.kind,
+        ...(e.tool !== undefined ? { tool: cutText(redactSecrets(e.tool).text, ACTIVITY_TOOL_MAX) } : {}),
+        text: cutText(redactSecrets(e.text).text, ACTIVITY_TEXT_MAX),
+      },
+    }));
+    return { stored: await this.store.appendRunActivity(step.id, run.runId, entries, MAX_RUN_ACTIVITY) };
+  }
+
+  /** RL-49: `GET /v1/steps/:id/activity`: a reader (an admin, the goal's owner or a member) reads the current run's activity. */
+  async readActivity(actor: Actor, id: string, after: number, limit: number): Promise<RunActivityView> {
+    const step = await this.stepOr404(id);
+    const goal = await this.goalOr404(step.goal);
+    const reader = actor.roles.includes("admin") || goal.ownerId === actor.userId || (await this.store.goalMembers(goal.id)).includes(actor.userId);
+    if (!reader) throw new HubError(403, `not a member of ${goal.id}`);
+    const run = await this.store.currentRunRecord(step.id);
+    if (!run) return { step: step.id, goal: goal.id, runId: null, machine: null, state: "none", sending: false, entries: [], next: after, dropped: 0 };
+    const machine = run.machine !== null ? await this.store.getMachine(run.machine) : undefined;
+    const state = run.finishedAt !== undefined ? "ended" : machine !== undefined && this.now() - machine.lastSeen > this.config.thresholds.machineOfflineMs ? "unknown" : "running";
+    const entries = (await this.store.runActivity(step.id, run.runId, after, limit)) as ActivityEntry[];
+    return { step: step.id, goal: goal.id, runId: run.runId, machine: run.machine, state, sending: machine?.runActivity === true, entries, next: entries.at(-1)?.seq ?? after, dropped: run.dropped };
   }
 
   /**
@@ -4450,6 +4498,7 @@ export class HubService {
             teamOffers: req.machine.teamOffers === true,
             runStop: req.machine.runStop === true,
             runPush: req.machine.runPush === true,
+            runActivity: req.machine.runActivity === true,
           }
         : undefined;
       const prior = facts ? await this.store.getMachine(machine) : undefined;
@@ -8872,6 +8921,8 @@ export class HubService {
   private debriefBackfilled = false;
   /** RL-1: when artifact content was last pruned (undefined: not since start). */
   private lastArtifactPrune: number | undefined;
+  /** RL-49: when run activity was last pruned (undefined: not since start). */
+  private lastRunActivityPrune: number | undefined;
 
   /** RL-1: drop the content of artifacts of done/dropped goals older than `retentionDays`. */
   private async pruneArtifactContent(now: number): Promise<number> {
@@ -8888,6 +8939,11 @@ export class HubService {
     if (this.lastArtifactPrune === undefined || now - this.lastArtifactPrune >= 6 * 3_600_000) {
       this.lastArtifactPrune = now;
       await this.pruneArtifactContent(now);
+    }
+    if (this.lastRunActivityPrune === undefined || now - this.lastRunActivityPrune >= 6 * 3_600_000) {
+      this.lastRunActivityPrune = now;
+      const days = this.config.runActivity.retentionDays;
+      await this.store.pruneRunActivity(now - days * DAY_MS, now - (days + 1) * DAY_MS);
     }
     if (now - this.lastPrune > 6 * 3_600_000) {
       this.lastPrune = now;

@@ -1,6 +1,7 @@
 // RL-49: the live activity of a headless run, one redacted and bounded entry per stream event that
 // shows what the run does (docs/specs/RL-49.md, The mapping). Pure.
 
+import { cutText } from "./finding-step.ts";
 import { redactCommand, redactSecrets } from "./redact.ts";
 
 export type ActivityKind = "status" | "text" | "tool" | "error" | "result";
@@ -21,11 +22,6 @@ const ERROR_MAX = 120;
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
-
-/** At most `n` characters: the first n-1 and `…` when it is longer. */
-export function cutText(s: string, n: number): string {
-  return s.length <= n ? s : `${s.slice(0, n - 1)}…`;
-}
 
 /** A tool call's input as one line a person can read; never a Grep pattern. Redacted, not cut. */
 function toolSummary(name: string, input: Obj, secrets: readonly string[]): string {
@@ -109,7 +105,7 @@ export function activityFromStream(lines: readonly string[], o: { secrets: reado
 }
 
 /** One line of a watch view or `mesh watch`: `HH:MM:SS  kind  tool  text` (UTC), newlines as spaces. */
-export function activityLine(e: Pick<ActivityEntry, "at" | "kind" | "tool" | "text">): string {
+export function activityLine(e: { at: number; kind: string; tool?: string | undefined; text: string }): string {
   const time = new Date(e.at).toISOString().slice(11, 19);
   const text = e.text.replace(/\s*\n\s*/g, " ");
   return `${time}  ${e.kind.padEnd(6)}  ${e.tool ? `${e.tool}  ` : ""}${text}`;
