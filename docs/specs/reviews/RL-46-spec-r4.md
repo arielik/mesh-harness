@@ -24,8 +24,7 @@ checked for new faults.
   `pullInbox`), `src/daemon/daemon.ts` (536 `afterSync`, 636-662 `catalogPassOnce`, 720-736 the
   timers, 1164-1194 `killSuspended`, 1238-1248 `sweepKeptOffers`, 1478-1507 `bindRunSession`,
   1855-1904 `labels`, `unknownOf`, 1907-1919 `assignNext`), `src/daemon/tools.ts` (191
-  `stepMessage`,
-  218-226 `orQueue`), `src/claude/agents.ts:6`, `src/hub/service.ts` (405, 782, 908, 1019-1032,
+  `stepMessage`, 218-226 `orQueue`), `src/claude/agents.ts:6`, `src/hub/service.ts` (405, 782, 908, 1019-1032,
   2994-3030, 4228, 4300-4323, 4367, 5097-5121, 8097), `src/protocol/hub.ts` (29, 1042),
   `src/protocol/session.ts` (43, 51), `src/core/session-state.ts` (628, 647),
   `src/mux/exec.ts:20`, `src/up.ts:138`, `test/helpers/world.ts:406`, `test/health-hub.test.ts:439`,
