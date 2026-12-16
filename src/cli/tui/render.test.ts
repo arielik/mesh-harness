@@ -4,7 +4,7 @@ import type { FleetMachine, FleetSession, FleetView, Session } from "../../proto
 import * as coreModule from "../../core/index.ts";
 import type { AideInstruction, AideNotes, AideTurn, AideView } from "../client.ts";
 import { textWidth } from "./columns.ts";
-import { age, AIDE_FOOTER, AIDE_NO_TURNS, AIDE_NOTICE, aideHeaderPart, aideLayout, aideStateLine, cleanLines, GROUP_ORDER, groupOf, instructionConfirmText, promptLine, renderAide, wrapText, type AideFrame, loginCase, loginNotice, MACHINES_FOOTER, noticeCase, OFFERS_FOOTER, ordered, PULSES_FOOTER, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, updateNotice, useColor } from "./render.ts";
+import { age, AIDE_FOOTER, AIDE_NO_TURNS, AIDE_NOTICE, aideHeaderPart, aideLayout, aideStateLine, cleanLines, CONFIRM_MAX_LINES, confirmFits, confirmLines, confirmTooLongText, GROUP_ORDER, panelHeader, groupOf, instructionConfirmText, promptLine, renderAide, wrapText, type AideFrame, loginCase, loginNotice, MACHINES_FOOTER, noticeCase, OFFERS_FOOTER, ordered, PULSES_FOOTER, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, updateNotice, useColor } from "./render.ts";
 import * as renderModule from "./render.ts";
 
 const NOW = 10_000_000;
@@ -733,6 +733,44 @@ describe("RL-45 AC-9 renderAide", () => {
     expect(forget).toContain('Forget standing instruction i2: "Kept one."? (pending since');
     expect(forget).toContain("from an agent turn");
     expect(renderAide(frame(20, { confirm: "w ".repeat(200) })).filter((l) => l.startsWith("w")).length).toBe(6);
+  });
+});
+
+describe("RL-45-diff-tui r1 M1 a confirm line that does not fit", () => {
+  const confirmOf = (text: string) => instructionConfirmText({ id: 7, op: "instruct", text, at: NOW, from: "agent", state: "pending" }, undefined);
+  it("300 characters in words fit at 80 columns but not at 60", () => {
+    const c = confirmOf("word ".repeat(60).trim());
+    expect(confirmFits(c, 80)).toBe(true);
+    expect(confirmFits(c, 60)).toBe(false);
+  });
+  it("300 wide characters do not fit at 80 columns: the first lines, then the way out, and no y", () => {
+    const c = confirmOf("漢".repeat(300));
+    expect(confirmFits(c, 80)).toBe(false);
+    const lines = confirmLines(c, 80, 7);
+    expect(lines.length).toBeLessThanOrEqual(CONFIRM_MAX_LINES);
+    expect(lines.join(" ")).toMatch(/^Keep standing instruction i7: "漢/);
+    expect(lines.join(" ")).toContain(confirmTooLongText(7));
+    expect(lines.join(" ")).not.toContain("y keep");
+    const panel = renderAide(frame(80, { confirm: c, confirmId: 7 })).join(" ");
+    expect(panel).toContain("mesh aide notes --confirm i7");
+    expect(panel).not.toContain("y keep");
+  });
+  it("a text that fits is shown in full with y", () => {
+    const c = confirmOf("Answer in short lines.");
+    expect(confirmLines(c, 80, 7).join(" ")).toContain("y keep · n reject");
+  });
+});
+
+describe("RL-45-diff-tui r1 N5 the header part of a panel", () => {
+  it("dim when 0 with colour, plain without; no aide part: the header as before", () => {
+    expect(panelHeader("mesh", undefined, true)).toBe("mesh");
+    expect(panelHeader("mesh", { text: "aide 0", dim: true }, false)).toBe("mesh · aide 0");
+    expect(panelHeader("mesh", { text: "aide 0", dim: true }, true)).toBe("mesh\x1b[2m · aide 0\x1b[0m");
+    expect(panelHeader("mesh", { text: "aide 2", dim: false }, true)).toBe("mesh · aide 2");
+    expect(panelHeader("mesh 0.0.0", { text: "aide 0", dim: true }, true, 8)).toBe("mesh 0.…");
+  });
+  it("the aide panel's header is dim too", () => {
+    expect(renderAide(frame(80, { color: true, headerAide: { text: "aide 0", dim: true } }))[0]).toBe("mesh 0.0.0 · ariel\x1b[2m · aide 0\x1b[0m");
   });
 });
 
