@@ -147,6 +147,8 @@ export class HeadlessRuns {
   private busy = false;
   /** RL-8: runIds whose start is in progress in this process (a run is started at most once). */
   private starting = new Set<string>();
+  /** The start in progress of each runId in `starting`, for a reconcile to wait on. */
+  private starts = new Map<string, Promise<void>>();
 
   constructor(deps: RunsDeps) {
     this.deps = deps;
@@ -367,12 +369,17 @@ export class HeadlessRuns {
   }
 
   /** RL-8: start a run reserved by `beginStart`; the reservation ends when the start has ended. */
-  private async start(run: RunFile): Promise<void> {
-    try {
-      await this.startInner(run);
-    } finally {
-      this.starting.delete(run.runId);
-    }
+  private start(run: RunFile): Promise<void> {
+    const p = (async () => {
+      try {
+        await this.startInner(run);
+      } finally {
+        this.starting.delete(run.runId);
+        this.starts.delete(run.runId);
+      }
+    })();
+    this.starts.set(run.runId, p);
+    return p;
   }
 
   /**
@@ -742,10 +749,10 @@ export class HeadlessRuns {
       let ended = false;
       for (const run of [...this.runs.values()]) {
         if (run.state !== "running") continue;
-        // A run still being started is left to its start: it registers its session and sends its own
-        // `started` report (RL-7). A reconcile meanwhile would send that report a second time, or end
-        // the run before the hub heard it started. The next reconcile takes it over.
-        if (this.starting.has(run.runId)) continue;
+        // A run still being started: wait for its start, which registers its session and sends its own
+        // `started` report (RL-7). Not waiting would send that report a second time, or end the run
+        // before the hub heard it started; skipping it would leave a run that already exited unended.
+        await this.starts.get(run.runId)?.catch(() => undefined);
         const cur = this.runs.get(run.runId) as RunFile;
         if (cur.endedAt === undefined) {
           if (!this.end(cur).startedDone) await this.reportStarted(cur);
