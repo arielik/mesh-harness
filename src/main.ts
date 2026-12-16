@@ -138,8 +138,13 @@ const mcp: Command = {
     const pack = parseArgs(args, ["pack"]).str("pack");
     if (pack !== undefined) {
       // RL-44 REQ-PK-5: the pack proxy in place of the shim. With no daemon.json the report fails,
-      // so each call answers pack-unavailable.
-      const c = existsSync(p.daemonConfig) ? (JSON.parse(readFileSync(p.daemonConfig, "utf8")) as { port?: number; key?: string }) : {};
+      // so each call answers pack-unavailable. A daemon.json that is not valid JSON counts as none.
+      let c: { port?: number; key?: string } = {};
+      try {
+        if (existsSync(p.daemonConfig)) c = JSON.parse(readFileSync(p.daemonConfig, "utf8")) as { port?: number; key?: string };
+      } catch {
+        c = {};
+      }
       await runPackProxy({ name: pack, paths: p, daemon: new DaemonClient({ port: c.port ?? 0, key: c.key ?? "" }) });
     } else {
       await runShim({ daemonConfigPath: p.daemonConfig, claudePid: process.ppid, version: pkg.version });
