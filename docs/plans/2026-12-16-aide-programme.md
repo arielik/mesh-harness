@@ -27,9 +27,9 @@ lines. A closed release collapses to one queue line with its tag and landing SHA
 | Release | WPs | Spec | State |
 |---|---|---|---|
 | H-0 | - | - | done (plan section 2) |
-| status-reads | LC-1 | next free (RL-43 at 2026-12-16) | not-started |
-| aide | LC-2, LC-3, spike s11 | next free | not-started |
-| aide-session | LC-4 | next free | not-started |
+| status-reads | LC-1 | RL-43 | in-flight (wave 1 workflow wf_6309b7f4-0b8) |
+| aide | LC-2, LC-3, spike s11 | RL-44 | spike + spec in-flight on spec/aide |
+| aide-session | LC-4 | RL-45 | spec in-flight on spec/aide |
 | aide-proposals | LC-5 | next free | not-started |
 | aide-digest | LC-6 | next free | not-started |
 | aide-pin | LC-8 | next free | not-started |
@@ -45,6 +45,9 @@ lines. A closed release collapses to one queue line with its tag and landing SHA
 ## Environment facts
 
 - Plan working labels RL-42 to RL-48 are stale: RL-42 is the debrief auto-close (v0.1.63).
+- Toolchain: Node 24 at `~/.nvm/versions/node/v24.22.2/bin` (the default `node` is 18) and
+  `corepack pnpm` (pnpm 12.16.1 from `packageManager`); the `pnpm` on PATH is 9.15.9 and calls the
+  two-document lockfile broken. Baseline `pnpm check` at `b99e05b`: 209 files, 3491 passed, 122 skipped.
 
 ## Gate verdicts
 
@@ -52,7 +55,7 @@ lines. A closed release collapses to one queue line with its tag and landing SHA
 
 ## Ids reserved
 
-(none yet)
+RL-43 status-reads, RL-44 aide (LC-2 + LC-3), RL-45 aide-session. Spike `s11`. Re-check before landing.
 
 ## Decisions and why
 
@@ -64,4 +67,7 @@ lines. A closed release collapses to one queue line with its tag and landing SHA
 
 ## RESUME
 
-- worktree: none yet; branch: `main`; next: LC-1 spec, spike s11, RL for LC-2 draft in parallel.
+- worktrees: `../mesh-harness-wt-status-reads` (`feat/status-reads`), `../mesh-harness-wt-aide-spec`
+  (`spec/aide`: spike s11, RL-44, RL-45 specs; merged into `feat/aide` when it is cut).
+- wave 1 run: RL-43 spec to approved diff; spike, judge, RL-44 and RL-45 specs. Next: land
+  status-reads (merge, bump, tag, hand-off), cut `feat/aide` from main, build RL-44.
