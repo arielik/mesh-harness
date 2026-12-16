@@ -15,7 +15,7 @@
 
 **Park by hand** (0.1.42, feature `step-park`). The goal owner, an approver or an admin parks a claimed or paused step with `mesh step park <step> <reason…>` (`POST /v1/steps/:id/park`) when work on it should stop until someone looks. The step becomes *parked* with the reason `operator: <reason>`, the holder fields are removed, no round is added, and the holder session gets one message telling it to stop. No process is signalled: a headless run holding the step goes on until it ends, and its `mesh_done` is refused as for any step it no longer holds. `mesh step resume` lets the step go on. A gate, a debrief, or a step that is not claimed or paused is not parked by hand.
 
-**Team attention** (0.1.42, feature `team-attention`): `GET /v1/attention?team=1` answers, for an admin or a service with `goals:read`, every open item of the team in one read (plans, gates, debriefs, questions, parked, failed, paused, stalled and stuck work, sessions that need someone, missed or blocked pulses, unclaimed ready steps and open offers), each naming the one person it waits on; the personal `GET /v1/attention` is unchanged ([auth](auth.md)).
+**Team attention** (0.1.42, feature `team-attention`): `GET /v1/attention?team=1` answers, for an admin or a service with `goals:read`, every open item of the team in one read (plans, gates, debriefs, questions, parked, failed, paused, stalled and stuck work, sessions that need someone, missed or blocked pulses, unclaimed ready steps and open offers), each naming the one person it waits on; the personal `GET /v1/attention` is unchanged ([auth](auth.md)). To read attention, stuck work and runs from the command line, use `mesh attention`, `mesh stuck` and `mesh runs` ([status reads](status.md)).
 - A test or review step that finds a problem finishes with outcome `fail` and reopens earlier steps (a fix cycle).
 - A paused step can be taken over (`mesh take`).
 
@@ -341,6 +341,8 @@ and `profileHash`, `sessionId`, `turns`, `tokensIn`, `tokensOut`, `cacheRead`, `
 - The round also records the **machine** that ran it (`round.machine`, from 0.1.30).
 
 ## Runs
+
+`mesh runs` prints the runs of this machine and of the hub ([status reads](status.md)).
 
 `GET /v1/runs` (0.1.30; scope `goals:read`) lists headless runs that closed a round, newest first:
 one row per round with telemetry, joined to its step (`kind`, `repo`, `branch`, the round's `commit`
