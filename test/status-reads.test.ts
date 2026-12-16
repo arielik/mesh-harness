@@ -4,12 +4,11 @@
 // more line (AC-11), local runs (AC-15), since, ready and the attention labels (AC-16). Written
 // from the spec's contract only. Rows are found by ids; times come from `w.clock`.
 
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { age } from "../src/core/fleet.ts";
-import { HUB_FEATURES, hubOpenApi } from "../src/protocol/index.ts";
+import { hubOpenApi } from "../src/protocol/index.ts";
 import { HOUR, MIN, NOW } from "./helpers/attention-kit.ts";
 import { body } from "./helpers/pulse-kit.ts";
 import {
@@ -443,55 +442,14 @@ describe("RL-43 AC-7 authored strings", { timeout: 120_000 }, () => {
 // =============================================================================================
 
 describe("RL-43 AC-9 no hub route, schema or feature", () => {
-  it("RL-43 AC-9 the hub API and HUB_FEATURES are those of 0.1.63", () => {
+  // The hub API file is the one the code makes (the `pnpm schemas` check). No fixed hash or feature
+  // list of one release: the next release that adds a route or a feature must not break this test
+  // (review r1 N3). That this diff adds no route, schema or feature is a check of the diff review.
+  it("RL-43 AC-9 the hub API file is the one the code makes", () => {
     const file = readFileSync(join(import.meta.dirname, "..", "schemas", "hub-api.openapi.json"), "utf8");
     expect(`${JSON.stringify(hubOpenApi(), null, 2)}\n`).toBe(file);
-    expect(createHash("sha256").update(file, "utf8").digest("hex")).toBe(OPENAPI_0_1_63);
-    expect([...HUB_FEATURES]).toStrictEqual(FEATURES_0_1_63);
   });
 });
-
-const OPENAPI_0_1_63 = "9d92f2881ec61054148a8a14b9ef0142fdc32e0cc837b2825603bedae4cf3f7a";
-const FEATURES_0_1_63 = [
-  "agent-compare",
-  "agent-runs",
-  "alert-notify",
-  "changes",
-  "commits",
-  "debrief-auto-close",
-  "debrief-sla",
-  "decide-for",
-  "decider-suspend",
-  "efficiency",
-  "findings-rollup",
-  "fleet-pause",
-  "goal-members",
-  "health",
-  "items-reopen",
-  "items-resolve",
-  "overlap-policy",
-  "preset-check",
-  "profile-fit",
-  "pulse-runs",
-  "questions-list",
-  "review-decisions",
-  "run-push",
-  "run-stop",
-  "runs",
-  "session-stop",
-  "skills",
-  "spot-checks",
-  "stage-caps",
-  "stage-decide-remote",
-  "stage-overrule",
-  "stage-skip-on-fail",
-  "step-assign-for",
-  "step-park",
-  "step-trial",
-  "team-attention",
-  "team-offers",
-  "trial",
-];
 
 // =============================================================================================
 // AC-11 the more line
