@@ -27,6 +27,8 @@ class Fake {
   /** Answers of the next activity pushes (status), in order; none: 200. */
   answers: number[] = [];
   offline = false;
+  /** The next `/run` reports that answer 503. */
+  runFails = 0;
   runs: HeadlessRuns;
 
   constructor() {
@@ -46,6 +48,10 @@ class Fake {
       rpc: async (method: string, path: string, body?: unknown) => {
         if (f.offline) throw new HubRpcError(503, "the hub is offline", { offline: true });
         f.calls.push({ method, path, body: body as Call["body"] });
+        if (path.endsWith("/run") && f.runFails > 0) {
+          f.runFails--;
+          throw new HubRpcError(503, "simulated 503");
+        }
         if (path.endsWith("/activity")) {
           const status = f.answers.shift() ?? 200;
           if (status !== 200) throw new HubRpcError(status, `simulated ${status}`);
@@ -206,6 +212,17 @@ describe("RL-watch AC-4 daemon push", () => {
     expect(iPush).toBeGreaterThan(-1);
     expect(iPush).toBeLessThan(iFinished);
     expect(seqs(f.calls[iPush])).toStrictEqual([2, 3]);
+  });
+
+  it("RL-watch AC-4 r1 N2 no push until the hub has the started report", async () => {
+    const f = fake();
+    writeFileSync(join(f.runDir, "end.json"), JSON.stringify({}));
+    f.runFails = 1;
+    f.lines(2);
+    await f.tick();
+    expect(f.pushes()).toStrictEqual([]);
+    await f.tick(5_000);
+    expect(seqs(f.pushes()[0])).toStrictEqual([1, 2]);
   });
 
   it("RL-watch AC-4 runActivity false: no push", async () => {

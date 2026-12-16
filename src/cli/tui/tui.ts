@@ -398,6 +398,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       w.state = page.state;
       if (page.turns !== undefined) w.turns = page.turns;
       if (page.state === "ended" || page.state === "unknown") stopWatchTimer();
+      // r1 N3: the header shows the exit of a run that ended while watched.
+      if (page.state === "ended" && w.exit === undefined) {
+        const run = (await client.runs().catch(() => [] as RunFile[])).find((r) => r.runId === w.runId);
+        if (watch === w && run?.exit !== undefined) w.exit = run.exit;
+      }
       if (status?.startsWith("watch:")) status = undefined;
     } catch (e) {
       status = `watch: ${e instanceof Error ? e.message : String(e)}`;

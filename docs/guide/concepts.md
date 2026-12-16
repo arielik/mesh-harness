@@ -378,10 +378,13 @@ words, at most 600 characters), `error` (a tool call that failed), `status` (a r
 secrets: the values of the run's own secrets, `NAME=value` where the name holds TOKEN, SECRET,
 PASSWORD, PASSWD, API_KEY, ACCESS_KEY, PRIVATE_KEY or CREDENTIAL(S) (also with a suffix, such as
 `DB_PASSWORD_PROD=`), the password of a `scheme://user:password@` URL, `Bearer` tokens, the value
-of `Authorization`, `PRIVATE-TOKEN`, `X-Api-Key` and `*-Token` headers, and in commands
+of `Authorization`, `PRIVATE-TOKEN`, `X-Api-Key` and `*-Token` headers (a scheme and its token, or
+one token that ends the value; also the JSON form `"Authorization": "Basic …"`), and in commands
 `-u user:password`, `--token`, `--password`, `--secret`, `--api-key` values and `mysql -p<password>`.
 Each becomes `[REDACTED]`; the hub redacts each entry again. Nothing is queued while the hub is
-offline: a live view has no value later. `"runActivity": false` in `daemon.json` turns the push off
+offline: a live view has no value later, and nothing is sent before the hub has the run's
+`started` report. Only the run's machine, the step's holder or a hub admin may report a run
+`finished` (else `403`). `"runActivity": false` in `daemon.json` turns the push off
 for the machine.
 
 - **Read.** `GET /v1/steps/:id/activity?after=<seq>&limit=<1-500, default 200>` (scope

@@ -770,7 +770,8 @@ export class HeadlessRuns {
    * later. A 400, 403, 404 or 409 stops the run's pushes for good.
    */
   private async pushActivity(run: RunFile, force: boolean): Promise<void> {
-    if (this.deps.runActivity?.() === false || run.startedAt === undefined) return;
+    // r1 N2: the hub has no run record before it has the started report (a push would be a final 409).
+    if (this.deps.runActivity?.() === false || run.startedAt === undefined || !this.end(run).startedDone) return;
     const path = this.file(run, "activity.json");
     const st = readJsonFile<ActivityState>(path, { offset: 0, seq: 0 });
     if (st.stopped !== undefined) return;

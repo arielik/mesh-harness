@@ -1432,7 +1432,13 @@ export class HubService {
         await this.store.addRunRecord({ step: step.id, runId: b.runId, goal: step.goal, machine: actor.machineId ?? null, startedAt: this.now() });
         return step;
       }
-      await this.store.finishRunRecord(step.id, b.runId, this.now());
+      // RL-49 r1 N1: only the run's machine, the step's holder or an admin ends a recorded run.
+      const rec = await this.store.currentRunRecord(step.id);
+      if (rec?.runId === b.runId) {
+        const own = (rec.machine !== null && rec.machine === actor.machineId) || step.holderUser === actor.userId;
+        if (!own && !admin) throw new HubError(403, `${b.runId} is not your run`);
+        await this.store.finishRunRecord(step.id, b.runId, this.now());
+      }
       let out = step;
       if (b.round !== undefined) {
         const r = step.rounds?.find((x) => x.n === b.round);

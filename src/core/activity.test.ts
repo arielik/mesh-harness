@@ -58,7 +58,9 @@ describe("RL-watch AC-1 activityFromStream", () => {
     expect(got[1]?.text).toBe(`${"L".repeat(599)}…`);
     expect(got[2]?.text.length).toBe(600);
     expect(got[2]?.text.endsWith("…")).toBe(true);
-    for (const part of ["glpat", "abcdefgh", "pat-"]) expect(got[2]?.text, part).not.toContain(part);
+    for (const part of ["glp", "abcdefgh", "pat-"]) expect(got[2]?.text, part).not.toContain(part);
+    // Redacted before the cut: the cut falls inside the marker, never inside the token.
+    expect(got[2]?.text.endsWith("[RED…")).toBe(true);
     expect(got[3]?.text).not.toContain(ghp);
     expect(got[3]?.text).toContain("src");
     expect(got[3]?.text).toContain("*.ts");
@@ -91,6 +93,8 @@ describe("RL-watch AC-1 activityFromStream", () => {
     ["Authorization: Bearer abcdefghijklmnop1234", "abcdefghijklmnop1234"],
     ["Authorization: Basic dXNlcjpwYXNzd29yZA==", "dXNlcjpwYXNzd29yZA=="],
     ['curl -H "PRIVATE-TOKEN: glpat-abc" x', "glpat-abc"],
+    // r1 N4: the JSON form of a header.
+    ['{"Authorization": "Basic dXNlcjpwYXNzd29yZA=="}', "dXNlcjpwYXNzd29yZA=="],
   ];
   it.each(S_POSITIVE)("RL-watch AC-1 redactSecrets positive %s", (text, secret) => {
     const r = redactSecrets(text);
@@ -124,6 +128,9 @@ describe("RL-watch AC-1 activityFromStream", () => {
     "PWD=/home/x",
     "A basic understanding of the hub",
     "api_token=short",
+    // r1 N4: prose after a header name is kept.
+    "Authorization: the reader rule applies",
+    "authorization: required for every admin route",
   ])("RL-watch AC-1 redactSecrets negative %s", (text) => {
     expect(redactSecrets(text)).toStrictEqual({ text, count: 0 });
   });

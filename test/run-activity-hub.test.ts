@@ -73,6 +73,18 @@ afterEach(async () => {
 });
 
 describe("RL-watch AC-2 push", { timeout: 120_000 }, () => {
+  it("RL-watch AC-2 r1 N1 only the run's machine, the holder or an admin ends a run", async () => {
+    k = await Kit.start();
+    const { step } = await k.claimed();
+    await k.started(k.ann.token, step, "r1");
+    const bob = await k.report(k.bob.token, step, "finished", "r1");
+    expect(bob.status, JSON.stringify(bob.json)).toBe(403);
+    expect((await k.readOk(k.ann.token, step)).state).toBe("running");
+    expect((await k.push(k.ann.token, step, "r1", entries(1, 1))).json).toStrictEqual({ stored: 1 });
+    expect((await k.report(k.ann.token, step, "finished", "r1")).status).toBe(200);
+    expect((await k.readOk(k.ann.token, step)).state).toBe("ended");
+  });
+
   it("RL-watch AC-2 run record, push checks, dedupe, grace, redaction, cap", async () => {
     k = await Kit.start();
     const { step } = await k.claimed();
@@ -207,7 +219,9 @@ describe("RL-watch AC-3 read", { timeout: 120_000 }, () => {
     // A service reads only acting for a reader.
     const svc = await k.r.w.hub.svc.serviceToken("svc", ["goals:read"]);
     const H = "x-mesh-on-behalf-of";
-    expect((await k.read(svc, step)).status).toBeGreaterThanOrEqual(400);
+    const bare = await k.read(svc, step);
+    expect(bare.status, JSON.stringify(bare.json)).toBe(400);
+    expect(bare.json.code).toBe("on-behalf-of-required");
     expect((await k.read(svc, step, "", { [H]: k.bob.user.id })).status).toBe(200);
     expect((await k.read(svc, step, "", { [H]: k.root.user.id })).status).toBe(200);
     expect((await k.read(svc, step, "", { [H]: k.carl.user.id })).status).toBe(403);

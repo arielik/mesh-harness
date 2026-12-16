@@ -970,15 +970,18 @@ describe("RL-watch AC-5: the watch view", () => {
     const f = fakeClient({ sessions: [printSession] });
     const states = [...(o.states ?? ["running"])];
     const c = f.client as unknown as Record<string, unknown>;
+    let ended = false;
     c.runs = async (...a: unknown[]) => {
       f.calls.push({ name: "runs", args: a });
-      return o.runs ?? [run];
+      // r1 N3: once the run ended, its file carries the exit.
+      return o.runs ?? [ended ? { ...run, state: "finished", endedAt: NOW, exit: "success" } : run];
     };
     let n = 0;
     c.activity = async (...a: unknown[]) => {
       f.calls.push({ name: "activity", args: a });
       n++;
       const state = states.length > 1 ? (states.shift() as string) : (states[0] as string);
+      if (state === "ended") ended = true;
       const entries = n === 1 ? [entry(1, "status", "started · model claude-opus-5-5"), entry(2, "tool", "ls -la /w", "Bash")] : n === 2 ? [entry(3, "text", "looking at the files")] : [];
       return { step: "G1.audit", goal: "G1", runId: run.runId, machine: "m-1", state, sending: true, entries, next: n === 1 ? 2 : 3, dropped: 0, turns: n };
     };
@@ -1013,6 +1016,7 @@ describe("RL-watch AC-5: the watch view", () => {
     expect(polls).toBe(3);
     await sleep(1_300);
     expect(count(f, "activity")).toBe(polls);
+    expect(t.since()).toContain("ended (success)");
     t.mark();
     await t.press("q");
     const back = t.since();

@@ -17,7 +17,9 @@ const ASSIGNMENT = /\b(password|passwd|secret|token|api[_-]?key)(\s*[=:]\s*)(["'
 const ENV_ASSIGNMENT = /(?<![A-Za-z0-9_])([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?)(?:_[A-Z0-9]+)*=)(["']?)([^\s"']{8,})\2/g;
 const USERINFO = /(\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:@/]+:)([^\s@/]+)@/g;
 const BEARER = /\b(Bearer\s+)([A-Za-z0-9._~+/=-]{8,})/g;
-const AUTH_HEADER = /((?:^[ \t]*|(?:-H|--header)(?:\s+|=)["']?|["'])(?:(?:Proxy-)?Authorization|PRIVATE-TOKEN|X-Api-Key|[A-Za-z0-9-]*-Token)[ \t]*:[ \t]*)([^"'\n]*[^"'\s])/gim;
+// r1 N4: the value is a scheme and its token, or one token that ends the value (a quote or the line's
+// end follows), so prose after a header name is kept; the name may be quoted (JSON).
+const AUTH_HEADER = /((?:^[ \t]*|(?:-H|--header)(?:\s+|=)["']?|["'])(?:(?:Proxy-)?Authorization|PRIVATE-TOKEN|X-Api-Key|[A-Za-z0-9-]*-Token)["']?[ \t]*:[ \t]*["']?)((?:Basic|Bearer|Token|Digest|Negotiate)[ \t]+[A-Za-z0-9._~+/=:-]{8,}|[A-Za-z0-9._~+/=:-]{8,}(?=["']|[ \t]*$))/gim;
 // RL-49 C1 to C3 (redactCommand only): broad command-line nets that would mangle prose.
 const USER_FLAG = /((?:^|\s)(?:-u|--user)(?:\s+|=)["']?[^\s:'"]+:)([^\s'"]+)/g;
 const SECRET_FLAG = /((?:^|\s)--(?:password|passwd|token|secret|api-key)(?:=|\s+))(["']?)([^\s"']+)\2/g;
