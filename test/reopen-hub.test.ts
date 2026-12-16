@@ -146,7 +146,7 @@ describe("RL-41 reopen a resolve", { timeout: 120_000 }, () => {
     expect((await history(fF)).at(-1)).not.toHaveProperty("closed");
     k.tick();
     expect(await reopenOk({ fp: fF })).toMatchObject({ to: "accepted", reopened: [r2], skipped: [] });
-    expect((await k.step(r2)).state).toBe("blocked");
+    expect((await k.step(r2)).state, "restored blocked, then settled (no deps)").toBe("ready");
   });
 
   it("RL-41 AC-3 a resolve records its decider and the steps it closed; run-call refusals write nothing", async () => {

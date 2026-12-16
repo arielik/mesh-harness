@@ -37,7 +37,7 @@ describe("RL-41 AC-4 mesh items reopen", { timeout: 120_000 }, () => {
     const runDir = join(s.ann.dir, "state", "runs", runId);
     mkdirSync(runDir, { recursive: true });
     const at = s.w.clock;
-    writeFileSync(join(runDir, "run.json"), JSON.stringify({ runId, step, goal: G, repo: REPO, state: "running", acceptedAt: at, deadline: at + 3_600_000, sessionId: "00000000-0000-4000-8000-000000000000", checkout: d, dir: runDir, agent: AGENT }));
+    writeFileSync(join(runDir, "run.json"), JSON.stringify({ runId, step, goal: G, repo: REPO, state: "running", acceptedAt: at, deadline: at + 3_600_000, sessionId: "00000000-0000-4000-8000-000000000000", checkout: d, dir: runDir, profile: { name: "default", sha256: "0".repeat(64), base: "read-only" }, budget: { turns: 10, minutes: 10 }, agent: { name: "needs-you-sweep", ...AGENT } }));
     const inRun = await cli(["items", "resolve", rF, "--evidence", "commit abc"], { MESH_STEP: step, MESH_RUN: runId });
     expect(inRun.code, inRun.err).toBe(0);
     expect(((await s.item(fF)).history as Json[]).at(-1)).toMatchObject({ kind: "resolve", decider: { kind: "agent", key: AGENT.key, hash: AGENT.hash } });
@@ -64,8 +64,9 @@ describe("RL-41 AC-4 mesh items reopen", { timeout: 120_000 }, () => {
     const v = await cli(["--version"]);
     expect(v.code).toBe(0);
     const lines = v.out.trim().split("\n");
-    expect(lines[0]).toBe("0.0.0");
-    expect(lines[1]).toMatch(/^features: /);
-    expect(lines[1]?.split(" ").slice(1)).toContain("items-reopen");
+    expect(lines.at(-1), "the version stays the last line (mesh upgrade reads it)").toBe("0.0.0");
+    const features = lines.filter((l) => l.startsWith("features: "));
+    expect(features).toHaveLength(1);
+    expect(features[0]?.split(" ").slice(1)).toContain("items-reopen");
   });
 });
