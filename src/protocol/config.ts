@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { PackTool } from "./aide-pack.ts";
@@ -93,6 +94,24 @@ export function aideConfigReason(raw: unknown): string | undefined {
 
 /** RL-44 REQ-AD-4: the text of a bad `aide` key, as the ticket route, `mesh doctor` and `mesh setup` print it. */
 export const aideKeyText = (reason: string) => `aide key in daemon.json is not valid: ${reason}`;
+
+/**
+ * RL-44 REQ-AD-6, REQ-AD-16: `folder` is the state or config folder or inside one, compared as
+ * given and after `realpath` (for the paths that exist).
+ */
+export function aideFolderInState(folder: string, p: Pick<MeshPaths, "stateDir" | "configDir">): boolean {
+  const forms = (d: string) => {
+    const out = [d.replace(/(.)\/+$/, "$1")];
+    try {
+      out.push(realpathSync(d));
+    } catch {
+      // not there: as given only
+    }
+    return out;
+  };
+  const f = forms(folder);
+  return [p.stateDir, p.configDir].some((d) => forms(d).some((x) => f.some((y) => y === x || y.startsWith(`${x}/`))));
+}
 
 /** ~/.config/mesh/daemon.json, written by `mesh setup` (mode 0600). */
 export const DaemonConfig = z.object({

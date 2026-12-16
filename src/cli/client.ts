@@ -85,6 +85,26 @@ export class DaemonClient {
     return (await this.call("GET", `/local/read/${encodeURIComponent(view)}${q ? `?${q}` : ""}`, undefined, this.readTimeoutMs)) as ReadReply;
   }
 
+  /** RL-44 REQ-AD-6: a ticket for one aide launch. */
+  async aideTicket(body: { cwd?: string; claudeVersion: string; claudeConfigDir: string; aideHome: string }): Promise<{ ticket: string; sessionId: string; argv: string[]; env: Record<string, string>; cwd: string; notices: string[] }> {
+    return (await this.call("POST", "/local/aide/ticket", body)) as { ticket: string; sessionId: string; argv: string[]; env: Record<string, string>; cwd: string; notices: string[] };
+  }
+
+  /** RL-44 REQ-AD-15. */
+  async aideStatus(): Promise<Record<string, unknown>> {
+    return (await this.call("GET", "/local/aide")) as Record<string, unknown>;
+  }
+
+  /** RL-44 REQ-AD-13. */
+  async aideNotes(): Promise<{ instructions: Record<string, unknown>[]; notes: Record<string, unknown>[] }> {
+    return (await this.call("GET", "/local/aide/notes")) as { instructions: Record<string, unknown>[]; notes: Record<string, unknown>[] };
+  }
+
+  /** RL-44 REQ-AD-13. */
+  async aideDecide(id: number, decision: "keep" | "reject"): Promise<{ instruction: Record<string, unknown>; result: string }> {
+    return (await this.call("POST", "/local/aide/instruction-decide", { id, decision })) as { instruction: Record<string, unknown>; result: string };
+  }
+
   async health(): Promise<{ ok: boolean; sessions: number }> {
     return (await this.call("GET", "/local/health")) as { ok: boolean; sessions: number };
   }

@@ -444,3 +444,12 @@ describe("RL-44 AC-11 a bad aide key in doctor and setup", { timeout: 30_000 }, 
     expect(warn).toHaveLength(bad ? 1 : 0);
   });
 });
+
+describe("RL-44 AC-20 mesh skill --aide", () => {
+  it("test_AC20_skill_aide_prints_MESH_AIDE_TEXT", async () => {
+    const { MESH_AIDE_TEXT } = await load("src/core/aide-text.ts");
+    const r = await mesh(undefined, ["skill", "--aide"], { root: tmp() });
+    expect(r.code).toBe(0);
+    expect(r.out).toBe((MESH_AIDE_TEXT as string).trimEnd());
+  });
+});

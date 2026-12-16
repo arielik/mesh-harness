@@ -15,6 +15,7 @@ import { moreCommand, viewDef, type RenderCtx } from "../core/aide-views.ts";
 import {
   AideConfig,
   aideConfigReason,
+  aideFolderInState,
   aideKeyText,
   checkPack,
   decodeUtf8,
@@ -468,7 +469,7 @@ export class AideHost {
     if (!isAbsolute(folder)) throw new HttpError(400, "the aide folder must be an absolute path", "aide-dir");
     for (const k of ["claudeConfigDir", "aideHome"] as const) if (body[k] !== undefined && !isAbsolute(body[k])) throw new HttpError(400, `${k} must be an absolute path`, "aide-dir");
     // 3. Not the state or the config folder.
-    if (insideStateOrConfig(folder, p)) throw new HttpError(400, `the aide folder ${folder} is inside the state or config folder`, "aide-dir-in-state");
+    if (aideFolderInState(folder, p)) throw new HttpError(400, `the aide folder ${folder} is inside the state or config folder`, "aide-dir-in-state");
     // 4. A folder given must exist.
     if (given !== undefined && !existsSync(given)) throw new HttpError(409, `the aide folder ${given} does not exist`, "aide-no-cwd");
     // 5. One aide at a time.
@@ -610,21 +611,6 @@ export class AideHost {
     if (over) throw new HttpError(429, over.replace(/^read-limit: /, ""), "read-limit");
     this.addSources(turn, [`pack:${b.pack}/${b.tool}`], true);
   }
-}
-
-/** `folder` is `dir` or inside it, compared as given and after `realpath` when they exist. */
-function insideStateOrConfig(folder: string, p: MeshPaths): boolean {
-  const forms = (d: string) => {
-    const out = [d.replace(/\/+$/, "")];
-    try {
-      out.push(realpathSync(d));
-    } catch {
-      // not there: as given
-    }
-    return out;
-  };
-  const f = forms(folder);
-  return [p.stateDir, p.configDir].some((d) => forms(d).some((x) => f.some((y) => y === x || y.startsWith(`${x}/`))));
 }
 
 /** One accepted pack, read again at a ticket: the pack for the launch, or the notice that leaves it out. */
