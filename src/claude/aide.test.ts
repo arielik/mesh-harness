@@ -1,0 +1,76 @@
+// RL-44 AC-1 (the aide's command line), AC-21 (the charter), REQ-AD-1 `AIDE_ENV_UNSET` and REQ-AD-2
+// `MIN_AIDE_CLAUDE_VERSION`. Written from docs/specs/RL-44.md only. The module is loaded at run
+// time, so a missing module or export fails these tests (it never skips them). No `src/core` import
+// (review r2 M1).
+
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { describe, expect, it } from "vitest";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- the module under test is loaded by path
+type Mod = any;
+const mod = async (name: string): Promise<Mod> => (await import(/* @vite-ignore */ pathToFileURL(join(import.meta.dirname, name)).href)) as Mod;
+
+const U = "0b6e7f2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b";
+const D = "/home/u/.local/state/mesh/aide";
+const ARGV = [
+  "claude",
+  "-n",
+  "aide",
+  "--session-id",
+  U,
+  "--restricted",
+  "--tools",
+  "Read,Grep,Glob",
+  "--permission-mode",
+  "dontAsk",
+  "--strict-mcp-config",
+  "--mcp-config",
+  `${D}/mcp.json`,
+  "--settings",
+  `${D}/settings.json`,
+  "--append-system-prompt-file",
+  `${D}/charter.md`,
+  "--disable-slash-commands",
+];
+
+describe("RL-44 AC-1 aideArgv", () => {
+  it("test_AC1_aideArgv_without_and_with_model", async () => {
+    const { aideArgv } = await mod("aide.ts");
+    expect(aideArgv({ claudeBin: "claude" }, { sessionId: U, dir: D })).toEqual(ARGV);
+    expect(aideArgv({ claudeBin: "claude", model: "m" }, { sessionId: U, dir: D })).toEqual([...ARGV, "--model", "m"]);
+    expect(aideArgv({ claudeBin: "/opt/claude" }, { sessionId: U, dir: D })[0]).toBe("/opt/claude");
+  });
+
+  it("test_AC1_AIDE_ENV_UNSET", async () => {
+    const { AIDE_ENV_UNSET } = await mod("aide.ts");
+    expect(AIDE_ENV_UNSET).toEqual(["MESH_STEP", "MESH_RUN", "MESH_AUTOPILOT", "MESH_AIDE", "CLAUDE_PID"]);
+  });
+
+  it("test_AC1_MIN_AIDE_CLAUDE_VERSION_and_claudeVersion_bin", async () => {
+    const v = await mod("version.ts");
+    expect(v.MIN_AIDE_CLAUDE_VERSION).toBe("2.1.314");
+    const calls: string[] = [];
+    const runner = async (cmd: string, args: readonly string[]) => {
+      calls.push(`${cmd} ${args.join(" ")}`);
+      return { code: 0, stdout: "2.1.300 (Claude Code)\n", stderr: "" };
+    };
+    expect(await v.claudeVersion(runner, "/opt/fake/claude")).toBe("2.1.300");
+    expect(await v.claudeVersion(runner)).toBe("2.1.300");
+    expect(calls).toEqual(["/opt/fake/claude --version", "claude --version"]);
+  });
+});
+
+describe("RL-44 AC-21 charterText", () => {
+  it("test_AC21_text_then_the_packs_in_order_and_nothing_else", async () => {
+    const { charterText } = await mod("aide.ts");
+    const packs = [
+      { name: "wiki", acceptedAt: "2026-12-01T23:30:00.000Z", aideText: "Wiki line 1\nWiki line 2" },
+      { name: "docs", acceptedAt: "2026-11-02T00:10:00.000Z", aideText: "Docs text" },
+    ];
+    expect(charterText("THE TEXT", packs)).toBe(["THE TEXT", "", "## Pack wiki (accepted 2026-12-01)", "", "Wiki line 1", "Wiki line 2", "", "## Pack docs (accepted 2026-11-02)", "", "Docs text"].join("\n"));
+    expect(charterText("THE TEXT", [])).toBe("THE TEXT");
+    // The UTC date of acceptedAt.
+    expect(charterText("T", [{ name: "x", acceptedAt: "2026-12-01T23:30:00-05:00", aideText: "a" }])).toBe("T\n\n## Pack x (accepted 2026-12-02)\n\na");
+  });
+});
