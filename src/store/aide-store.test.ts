@@ -54,3 +54,42 @@ describe("RL-44 AC-11 the aide store", () => {
     }
   });
 });
+
+describe("RL-44 AC-6 AC-15 the aide store", () => {
+  it("test_AC6_16KB_cut_keeps_the_newest_notes", async () => {
+    const { AideStore } = await mod();
+    const dir = mkdtempSync(join(tmpdir(), "mesh-aide-store-"));
+    dirs.push(dir);
+    const s = await AideStore.open(join(dir, "aide.db"));
+    try {
+      for (let i = 0; i < 60; i++) s.addNote({ text: `${String(i).padStart(3, "0")} ${"x".repeat(296)}`, origin: "person", after: [], at: i }, 16384);
+      const notes = s.notes();
+      expect(notes.reduce((a: number, n: { text: string }) => a + Buffer.byteLength(n.text, "utf8"), 0)).toBeLessThanOrEqual(16384);
+      expect(notes.at(-1).text.startsWith("059 ")).toBe(true);
+      expect(notes[0].text.startsWith("000 ")).toBe(false);
+    } finally {
+      s.close();
+    }
+  });
+
+  it("test_AC15_reads_of_the_turns_of_the_last_hour", async () => {
+    const { AideStore } = await mod();
+    const dir = mkdtempSync(join(tmpdir(), "mesh-aide-store-"));
+    dirs.push(dir);
+    const s = await AideStore.open(join(dir, "aide.db"));
+    try {
+      const a = s.openTurn("L", 1000, "person");
+      s.saveTurn({ ...a, reads: 40 });
+      s.closeTurns("L", 2000);
+      const b = s.openTurn("L", 3000, "person");
+      s.saveTurn({ ...b, reads: 5 });
+      expect(s.readsSince("L", 0)).toBe(45);
+      expect(s.readsSince("L", 1000)).toBe(5);
+      expect(s.lastStop("L")).toBe(2000);
+      expect(s.openTurnOf("L").id).toBe(b.id);
+      expect(s.turnsSince(1000)).toBe(2);
+    } finally {
+      s.close();
+    }
+  });
+});
