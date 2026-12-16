@@ -92,6 +92,9 @@ export const PROFILE_ENV_VALUE_MAX = 1000;
  * may be set; a test keeps every `MESH_*` name in mesh's source in this list.
  */
 export const MESH_ENV_RESERVED = [
+  "MESH_AIDE",
+  "MESH_AIDE_HOME",
+  "MESH_AIDE_TEXT",
   "MESH_ASSETS_DIR",
   "MESH_AUTOPILOT",
   "MESH_BACKFILL",
