@@ -44,6 +44,7 @@ import {
   OpenQuestions,
   RetargetRequest,
   ResolveItemRequest,
+  ReopenItemRequest,
   RevertRequest,
   OverruleRequest,
   StageDecideRequest,
@@ -563,6 +564,15 @@ export const HUB_API: readonly HubApiRoute[] = [
     tag: "goals",
     body: ResolveItemRequest,
     summary: "Resolve one item of a lineage with evidence and close its open finding steps.",
+  },
+  {
+    method: "POST",
+    path: "/v1/items/reopen",
+    rule: "member",
+    scope: "goals:write",
+    tag: "goals",
+    body: ReopenItemRequest,
+    summary: "Undo the newest resolve of one item: restore its state and the finding steps that resolve closed (a person only).",
   },
   { method: "POST", path: "/v1/steps/:id/read", rule: "member", tag: "steps", body: ReadRequest, summary: "Mark the pre-read of a debrief step as read (its assignee only)." },
   {

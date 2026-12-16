@@ -53,6 +53,7 @@ import {
   SinkRequest,
   RetargetRequest,
   ResolveItemRequest,
+  ReopenItemRequest,
   NoteRequest,
   ProposePlan,
   ReleaseRequest,
@@ -627,6 +628,7 @@ export function buildRoutes(svc: HubService): Route[] {
     r("POST", "/v1/items/sink", "member", async (c, a) => c.json(await svc.sinkItems(a, await body(c, SinkRequest))), "goals:write"),
     r("POST", "/v1/items/retarget", "member", async (c, a) => c.json(await svc.retargetItems(a, await body(c, RetargetRequest))), "goals:write"),
     r("POST", "/v1/items/resolve", "member", async (c, a) => c.json(await svc.resolveItem(a, await body(c, ResolveItemRequest))), "goals:write"),
+    r("POST", "/v1/items/reopen", "member", async (c, a) => c.json(await svc.reopenItem(a, await body(c, ReopenItemRequest))), "goals:write"),
     // RL-4: debriefs.
     r("POST", "/v1/steps/:id/read", "member", async (c, a) => {
       await body(c, ReadRequest);

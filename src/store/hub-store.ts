@@ -489,7 +489,7 @@ const machineFrom = (r: MachineDbRow): MachineRow => {
 const IN_CHUNK = 500;
 
 /** The item history kinds this release reads. */
-const HISTORY_KINDS: ReadonlySet<unknown> = new Set(["fold", "disposition", "revert", "resolve"]);
+const HISTORY_KINDS: ReadonlySet<unknown> = new Set(["fold", "disposition", "revert", "resolve", "reopen"]);
 
 /** RL-40: a stored history entry, or undefined for a kind a newer hub wrote (skipped, never thrown on). */
 function historyEntry(value: string): ItemHistoryEntry | undefined {

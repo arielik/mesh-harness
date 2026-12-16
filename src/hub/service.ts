@@ -225,6 +225,7 @@ import type {
   ArtifactKind,
   ArtifactMediaType,
   Decider,
+  ClosedStep,
   ConsumedItem,
   DebriefItem,
   DebriefList,
@@ -265,6 +266,8 @@ import type {
   RetargetResult,
   ResolveItemRequest,
   ResolveItemResult,
+  ReopenItemRequest,
+  ReopenItemResult,
   ReviewUpload,
   StoredRecord,
   StoredReview,
@@ -7536,11 +7539,15 @@ export class HubService {
     return out;
   }
 
-  /** Close a ready or blocked finding step (`done` or `dropped`), settle its goal and emit the events. */
-  private async closeFinding(goal: Goal, step: Step, o: { state: "done" | "dropped"; summary: string; by: string; reason?: string | undefined }, now: number): Promise<void> {
+  /**
+   * Close a ready or blocked finding step (`done` or `dropped`), settle its goal and emit the events.
+   * RL-41: returns the state it closed from, or undefined when it was neither ready nor blocked.
+   */
+  private async closeFinding(goal: Goal, step: Step, o: { state: "done" | "dropped"; summary: string; by: string; reason?: string | undefined }, now: number): Promise<"ready" | "blocked" | undefined> {
     const steps = await this.store.listSteps({ goal: goal.id });
     const cur = steps.find((s) => s.id === step.id) ?? step;
-    if (cur.state !== "ready" && cur.state !== "blocked") return;
+    if (cur.state !== "ready" && cur.state !== "blocked") return undefined;
+    const prior = cur.state;
     const closed: Step = { ...cur, state: o.state, summary: o.summary, ...(o.state === "done" ? { outcome: "done" as const } : {}), updatedAt: now };
     const all = steps.map((s) => (s.id === cur.id ? closed : s));
     const settled = settle(all, now, () => true);
@@ -7550,6 +7557,7 @@ export class HubService {
     if (o.state === "done") await this.emit({ at: now, type: "step.done", user: o.by, goal: goal.id, step: cur.id, payload: { summary: o.summary, by: o.by } });
     else await this.emit({ at: now, type: "step.dropped", user: o.by, goal: goal.id, step: cur.id, payload: { reason: o.reason, by: o.by } });
     for (const s of settled.changed) if (s.state === "ready") await this.emitReady(goal.id, s.id);
+    return prior;
   }
 
   /** A note on a finding step (as `POST /v1/steps/:id/note`), with its `step.noted` event. */
@@ -7771,38 +7779,135 @@ export class HubService {
   }
 
   /**
+   * RL-40 / RL-41: the 404s and the caller rule of `POST /v1/items/resolve` and `/reopen` (an admin, the
+   * owner of the lineage's newest goal or of a clean-audit goal with its steps).
+   */
+  private async itemOfCaller(actor: Actor, lineage: string, fp: string, verb: string): Promise<{ row: ItemRow; ix: FindingIndex }> {
+    if (!(await this.store.listItems(lineage)).length) throw new HubError(404, `no items in ${lineage}`);
+    const row = await this.store.getItem(lineage, fp);
+    if (!row) throw new HubError(404, `unknown item ${fp} in ${lineage}`);
+    const ix = await this.findingIndex(lineage);
+    const allowed =
+      actor.roles.includes("admin") || actor.userId === (await this.newestGoalOf(lineage))?.ownerId || [...ix.values()].some((hits) => hits.some((h) => h.goal.ownerId === actor.userId));
+    if (!allowed) throw new HubError(403, `only an admin, the owner of the lineage's newest goal or of a clean-audit goal with its steps can ${verb} items of ${lineage}`);
+    return { row, ix };
+  }
+
+  /**
+   * RL-41: the decider of a resolve or reopen. With `step`: 404 unknown, 403 unless the caller holds it;
+   * a held `runHeld` step makes a run call, decided by the run's agent (400 without one).
+   */
+  private async itemCaller(actor: Actor, b: { step?: string | undefined; agent?: { key: string; hash?: string | undefined } | undefined }): Promise<{ decider: Decider; run: boolean }> {
+    const person: Decider = { kind: "person", user: actor.userId };
+    if (b.step === undefined) return { decider: person, run: false };
+    const step = await this.store.getStep(b.step);
+    if (!step) throw new HubError(404, `no step ${b.step}`);
+    if ((step.state !== "claimed" && step.state !== "paused") || step.holderUser !== actor.userId) throw new HubError(403, `${step.id} is held by ${step.holderUser ?? "nobody"}`);
+    if (!(await this.runHeld(step))) return { decider: person, run: false };
+    if (!b.agent) throw new HubError(400, "agent required for a run call");
+    return { decider: { kind: "agent", key: b.agent.key, ...(b.agent.hash ? { hash: b.agent.hash } : {}) }, run: true };
+  }
+
+  /**
    * `POST /v1/items/resolve` (RL-40): resolve one item with evidence and close its finding steps as a
    * fold-resolved item's (ready or blocked → done, held or failed → a note). Retarget's callers only.
+   * RL-41: the entry records the decider (a run call's agent; refused while suspended) and `closed`.
    */
   async resolveItem(actor: Actor, b: ResolveItemRequest): Promise<ResolveItemResult> {
     return await this.goalTx(async () => {
       const { lineage, fp, evidence } = b;
-      if (!(await this.store.listItems(lineage)).length) throw new HubError(404, `no items in ${lineage}`);
-      const row = await this.store.getItem(lineage, fp);
-      if (!row) throw new HubError(404, `unknown item ${fp} in ${lineage}`);
-      const ix = await this.findingIndex(lineage);
-      const allowed =
-        actor.roles.includes("admin") || actor.userId === (await this.newestGoalOf(lineage))?.ownerId || [...ix.values()].some((hits) => hits.some((h) => h.goal.ownerId === actor.userId));
-      if (!allowed) throw new HubError(403, `only an admin, the owner of the lineage's newest goal or of a clean-audit goal with its steps can resolve items of ${lineage}`);
+      const { row, ix } = await this.itemOfCaller(actor, lineage, fp, "resolve");
+      const { decider } = await this.itemCaller(actor, b);
+      if (decider.kind === "agent" && coveredBy(await this.store.listDeciderSuspensions(), decider)) throw refuse(409, "decider-suspended", `decider ${decider.key} is suspended`);
       const out: ResolveItemResult = { fp, title: row.title, from: row.state, changed: false, closed: [], noted: [] };
       if (row.state === "resolved") return out;
       if (row.state === "dismissed" || row.state === "deferred") throw new HubError(409, `${fp} is ${row.state}; nothing to resolve`);
       const now = this.now();
       const by = actor.userId;
       await this.store.saveItem({ ...row, state: "resolved" });
-      await this.store.addItemHistory(lineage, fp, { at: now, goal: row.last.goal, step: row.last.step, round: row.last.round, from: row.state, to: "resolved", kind: "resolve", by, evidence });
       const text = `resolved by ${by}: ${evidence}`;
+      const closed: ClosedStep[] = [];
       for (const { goal, step } of ix.get(fp) ?? []) {
         if (step.state === "ready" || step.state === "blocked") {
-          await this.closeFinding(goal, step, { state: "done", summary: text, by }, now);
+          const prior = await this.closeFinding(goal, step, { state: "done", summary: text, by }, now);
+          if (prior) closed.push({ step: step.id, prior });
           out.closed.push(step.id);
         } else if (HELD_OR_FAILED.has(step.state)) {
           await this.noteFinding(step, text, by, now);
           out.noted.push(step.id);
         }
       }
+      await this.store.addItemHistory(lineage, fp, { at: now, goal: row.last.goal, step: row.last.step, round: row.last.round, from: row.state, to: "resolved", kind: "resolve", by, evidence, decider, closed });
       await this.emit({ at: now, type: "item.resolved", user: by, payload: { lineage, fp, from: row.state, evidence, closed: out.closed, by } });
       return { ...out, changed: true };
+    });
+  }
+
+  /**
+   * `POST /v1/items/reopen` (RL-41): a person undoes the item's newest resolve: the item goes back to the
+   * resolve's `from`, each finding step it closed and unchanged since goes back to its prior state (fix
+   * cycle kept), and its goal is settled (a ready dependant goes back to blocked).
+   */
+  async reopenItem(actor: Actor, b: ReopenItemRequest): Promise<ReopenItemResult> {
+    return await this.goalTx(async () => {
+      const { lineage, fp, reason } = b;
+      const { row, ix } = await this.itemOfCaller(actor, lineage, fp, "reopen");
+      const { decider, run } = await this.itemCaller(actor, b);
+      if (run) throw new HubError(403, "reopen is a person's act");
+      const last = (await this.store.itemHistory(lineage, fp)).filter((h) => h.to !== h.from).at(-1);
+      if (row.state !== "resolved" || last?.kind !== "resolve") throw new HubError(409, `${fp} has no resolve to undo`);
+      const to = last.from ?? "open";
+      const now = this.now();
+      const by = actor.userId;
+      // An RL-40 entry has no `closed`: the steps it closed carry its summary and time.
+      const restore: ClosedStep[] =
+        last.closed ??
+        (ix.get(fp) ?? [])
+          .filter(({ step }) => step.state === "done" && step.updatedAt === last.at && (step.summary ?? "").startsWith(`resolved by ${last.by}: `))
+          .map(({ step }) => ({ step: step.id, prior: "blocked" as const }));
+      const out: ReopenItemResult = { fp, title: row.title, to, reopened: [], skipped: [] };
+      const byGoal = new Map<string, Map<string, ClosedStep["prior"]>>();
+      for (const c of restore) {
+        const s = await this.store.getStep(c.step);
+        if (!s || s.state !== "done" || s.updatedAt !== last.at || isMovedAway(s)) {
+          out.skipped.push(c.step);
+          continue;
+        }
+        const priors = byGoal.get(s.goal) ?? new Map<string, ClosedStep["prior"]>();
+        priors.set(s.id, c.prior);
+        byGoal.set(s.goal, priors);
+      }
+      await this.store.saveItem({ ...row, state: to });
+      const text = `reopened by ${by}: ${reason}`;
+      for (const [goalId, priors] of byGoal) {
+        const steps = await this.store.listSteps({ goal: goalId });
+        const restored = steps.map((s) => {
+          const prior = priors.get(s.id);
+          if (!prior) return s;
+          const next: Step = { ...s, state: prior, updatedAt: now };
+          for (const f of HOLDER_FIELDS) delete next[f];
+          if (next.offer?.state === "accepted") delete next.offer;
+          return next;
+        });
+        const settled = settle(restored, now, () => true);
+        const after = new Map(restored.map((s) => [s.id, s]));
+        for (const s of settled.changed) after.set(s.id, s);
+        const changed = [...new Set([...priors.keys(), ...settled.changed.map((s) => s.id)])].map((id) => after.get(id) as Step);
+        const ended = endOffersLeavingReady(steps, changed, now);
+        await this.store.saveSteps(ended.steps);
+        await this.emitOffersEnded({ userId: by }, ended.ended);
+        for (const id of priors.keys()) {
+          await this.noteFinding(after.get(id) as Step, text, by, now);
+          out.reopened.push(id);
+        }
+        for (const s of restored) if ((s.state === "claimed" || s.state === "paused") && s.deps.some((d) => priors.has(d))) await this.noteFinding(s, text, by, now);
+        for (const s of changed) if (s.state === "ready") await this.emitReady(goalId, s.id);
+      }
+      out.reopened.sort();
+      out.skipped.sort();
+      await this.store.addItemHistory(lineage, fp, { at: now, goal: row.last.goal, step: row.last.step, round: row.last.round, from: "resolved", to, kind: "reopen", by, decider, reason });
+      await this.emit({ at: now, type: "item.reopened", user: by, payload: { lineage, fp, to, reason, reopened: out.reopened, skipped: out.skipped, by } });
+      return out;
     });
   }
 
@@ -9043,6 +9148,9 @@ export function describeEvent(type: string, subject: string | undefined, payload
     // RL-40: the fp only (never the evidence).
     case "item.resolved":
       return `resolved item ${String(payload.fp)}`;
+    // RL-41: the fp only (never the reason).
+    case "item.reopened":
+      return `reopened item ${String(payload.fp)}`;
     case "step.read":
       return `read the pre-read of ${s}`;
     // RL-6: calibration (key, hash12 and counts only).

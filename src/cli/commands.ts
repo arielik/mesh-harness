@@ -34,6 +34,9 @@ export function usage(commands: readonly Command[], version: string): string {
   return [`mesh ${version}`, "", "Usage: mesh <command> [options]", "", "Commands:", ...lines, ""].join("\n");
 }
 
+/** RL-41: the CLI's own features, which `mesh --version` lists in a line before its version line (sorted; a release adds names). */
+export const CLI_FEATURES: readonly string[] = ["items-reopen", "items-resolve"];
+
 export async function dispatch(
   argv: readonly string[],
   commands: readonly Command[],
@@ -57,7 +60,8 @@ export async function dispatch(
   }
   if (name === "--skill") return dispatch(["skill", ...rest], commands, version, out);
   if (name === "--version" || name === "-v" || name === "version") {
-    out(version);
+    // The version stays the last line: `mesh upgrade` (RL-33) reads the last line of the new mesh's `--version`.
+    out(`features: ${CLI_FEATURES.join(" ")}\n${version}`);
     return 0;
   }
   const command = commands.find((c) => c.name === name);
