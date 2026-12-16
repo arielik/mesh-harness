@@ -654,6 +654,11 @@ later stages.
 A person's decision outranks an agent's in the same goal: a later agent decision of the item is
 ignored (an agreeing one, such as the filer recording its link on an item you accepted, is applied).
 
+**Decided elsewhere.** When every item of a ready debrief was decided somewhere else (resolved, a
+later audit no longer raised it, a stage or another debrief decided it), the hub closes the debrief
+for you: `done`, summary `auto-closed: no items left to decide (<n> decided elsewhere)`, and a note
+with the cause. A debrief you hold, or one where you already decided an item, waits for you.
+
 ## Clean-audit goals
 
 A relay ends at its filer: each accepted finding has a tracking row and is **filed**. To make the
