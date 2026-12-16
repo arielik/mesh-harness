@@ -952,6 +952,29 @@ audit that no longer raises it leaves it as it is (no second `resolved` entry, n
 fold). `mesh items <finding step id>` lists only that step's item (with `--json`, the same reply with
 `items` holding that one item).
 
+**`mesh items reopen`** (RL-41, feature `items-reopen`). `mesh items reopen <lineage | review step id>
+<fp> --reason "<text>" [--json]`, or `mesh items reopen <finding step id> --reason "<text>"`, undoes the
+newest resolve of an item: the item goes back to the state it had before that resolve, each finding
+step the resolve closed goes back to its state before (`ready` or `blocked`, its fix cycle kept, the
+note `reopened by <you>: <reason>`), and its goal is settled (a ready step that waits on a restored
+step goes back to `blocked`; a held one gets the same note). A step changed since the resolve (dropped,
+moved, taken up again) is left as it is and listed as skipped. The history entry is of kind `reopen`
+(`by`, `decider`, `reason`). It is refused (409 `<fp> has no resolve to undo`) when the item is not
+`resolved` or its newest state-changing entry is not a `resolve` (a fold resolve, a later regression
+or decision); a repeat or a retarget does not end the undo, and there is no time limit. The reason is
+required (1-500 characters). It prints `reopened <fp> "<title>" to <state>; reopened <n> finding steps;
+skipped <m>`. The same people as for `mesh items resolve` may run it (`POST /v1/items/reopen`), and only
+a person: a headless run is refused (403 `reopen is a person's act`).
+
+**Who decided a resolve** (RL-41). A `resolve` entry records `decider` and `closed` (each finding step
+it closed and its state before, which a reopen restores). Inside a headless run (`$MESH_STEP` and
+`$MESH_RUN` both set) `mesh items resolve` and `mesh items reopen` send the run's step and agent (from
+`run.json`); the hub checks the caller holds the step and, for a headless step, records the run's agent
+as decider (`{kind: "agent", key, hash}`), refuses a run with no agent (400) and refuses while that agent
+is suspended (409 `decider <key> is suspended`, `mesh decider suspend`). Any other call is decided by
+the person. `mesh --version` lists the CLI's own features in a `features:` line before the version
+line, `items-reopen` among them.
+
 **Severity order.** Ready lists (`mesh next`, `mesh_next`, the TUI) keep their order, except that
 within each goal its finding steps are sorted by severity (`S1` first, then their previous order) in
 the positions they hold. Steps offered to your machine still come first.

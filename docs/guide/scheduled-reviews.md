@@ -760,6 +760,13 @@ steps start in the right checkout:
   ```
 
   The next audit that still raises it marks it `regression` and opens it again.
+  A resolve made in error is undone by a person, with a reason; its finding steps open again as they
+  were:
+
+  ```console
+  $ mesh items reopen 'ci-relay|demo|auditor' 7xkq2bj5dmr3gq4a --reason "the call is still in the retry path"
+  reopened 7xkq2bj5dmr3gq4a "Unchecked build exit code" to accepted; reopened 1 finding steps; skipped 0
+  ```
 
 The rules are in [concepts](concepts.md#clean-audit-goals).
 
