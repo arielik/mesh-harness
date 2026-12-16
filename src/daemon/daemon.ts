@@ -89,6 +89,7 @@ import {
   type UpdateInfo,
   type UpdateCheckOffReason,
   parseSemver,
+  type RunActivityView,
 } from "../protocol/index.ts";
 import type { DaemonStore } from "../store/index.ts";
 import { MESSAGE_TTL_MS, planDelivery } from "./delivery.ts";
@@ -530,7 +531,7 @@ export class Daemon {
         share: () => this.config.shareSessions,
         accept: () => this.config.accept,
         headless: () => this.runs?.canRun() ?? false,
-        consent: () => ({ remoteStop: this.config.remoteStop === true, teamOffers: this.config.teamOffers === true, runStop: this.runs !== undefined, runPush: this.runs !== undefined }),
+        consent: () => ({ remoteStop: this.config.remoteStop === true, teamOffers: this.config.teamOffers === true, runStop: this.runs !== undefined, runPush: this.runs !== undefined, runActivity: this.runs !== undefined && this.config.runActivity !== false }),
         machineRepos: () => this.machineRepos(),
         machineAgents: () => this.machineAgents(),
         afterSync: () => this.catalogPass(),
@@ -576,6 +577,7 @@ export class Daemon {
             now: () => this.deps.now(),
             log: (l) => this.deps.log(l),
             notify: (body) => this.ownerNotice(body),
+            runActivity: () => this.config.runActivity !== false,
           })
         : undefined;
   }
@@ -1589,6 +1591,37 @@ export class Daemon {
     }
   }
 
+  // ---------- RL-49 GET /local/activity ----------
+
+  /**
+   * RL-49: a run's live activity: mapped here from a run of this machine (by `run`, or the newest run
+   * of `step`), works with the hub offline; else the hub's read with this daemon's credential.
+   */
+  private async activityLocal(q: URLSearchParams): Promise<RunActivityView> {
+    const step = q.get("step") ?? undefined;
+    const runId = q.get("run") ?? undefined;
+    if ((step === undefined) === (runId === undefined)) throw new HttpError(400, "expected step=<id> or run=<runId>");
+    const int = (name: string, dflt: number, min: number, max: number): number => {
+      const raw = q.get(name);
+      if (raw === null) return dflt;
+      const n = /^\d{1,15}$/.test(raw) ? Number(raw) : NaN;
+      if (!(n >= min && n <= max)) throw new HttpError(400, `${name} must be a whole number from ${min} to ${max}`);
+      return n;
+    };
+    const after = int("after", 0, 0, Number.MAX_SAFE_INTEGER);
+    const limit = int("limit", 200, 1, 500);
+    const local = this.runs?.localActivity({ runId, step }, after, limit);
+    if (local) return local;
+    if (runId !== undefined) throw new HttpError(404, `no run ${runId} here`);
+    const link = this.link;
+    if (!link) throw new HttpError(409, "not logged in to a hub; run: mesh login", "hub-login");
+    try {
+      return await link.rpc<RunActivityView>("GET", `/v1/steps/${encodeURIComponent(step as string)}/activity?after=${after}&limit=${limit}`, undefined, undefined, { strictJson: true });
+    } catch (e) {
+      throw readError(e);
+    }
+  }
+
   // ---------- RL-43 status reads: GET /local/read/:view ----------
 
   /** RL-43 REQ-SR-2: one view, read from the hub (through the link) or from this daemon, and rendered. */
@@ -2502,6 +2535,7 @@ export class Daemon {
         return send(res, 200, this.snapshot());
       }
       if (req.method === "GET" && path.startsWith("/local/read/")) return send(res, 200, await this.readView(viewName(path.slice("/local/read/".length)), url.searchParams));
+      if (req.method === "GET" && path === "/local/activity") return send(res, 200, await this.activityLocal(url.searchParams));
       throw new HttpError(404, "not found");
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;
