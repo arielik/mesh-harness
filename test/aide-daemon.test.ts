@@ -6,7 +6,7 @@
 // implementation. The daemon seam (`paths`, `readAideConfig`) is in test/helpers/aide-kit.ts.
 
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -169,8 +169,9 @@ describe("RL-44 AC-2 the role comes only from a recorded launch", { timeout: 30_
     await k.ordinary(511);
     await allNotAide(k, 511, "f".repeat(64));
     // No file of src/ reads MESH_ROLE.
-    const hits = execFileSync("grep", ["-rl", "MESH_ROLE", join(import.meta.dirname, "..", "src")], { encoding: "utf8" }).trim();
-    expect(hits).toBe("");
+    // grep exits 1 when it finds nothing (and 2 on an error): only 1 with no output passes.
+    const g = spawnSync("grep", ["-rl", "MESH_ROLE", join(import.meta.dirname, "..", "src")], { encoding: "utf8" });
+    expect([g.status, g.stdout.trim()]).toEqual([1, ""]);
   });
 
   it("test_AC2_superseded_expired_ended_tickets_refused", async () => {
