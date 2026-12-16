@@ -99,6 +99,22 @@ import { findCheckouts, REPO_SCAN_MS, repoInventory, scanRepos } from "./repos.t
 import { UpdateChecker, type UpdateOptions } from "./update-check.ts";
 import { HeadlessRuns } from "./runs.ts";
 import { accrue, finalPending, withHeld } from "../core/state-time.ts";
+import {
+  auditJoin,
+  firedCard,
+  isReviewPulse,
+  parseSince,
+  pulseInRepo,
+  readyRepoIs,
+  renderView,
+  secondsText,
+  stuckJoin,
+  UNAVAILABLE_VIEWS,
+  unavailableText,
+  viewDef,
+  type RenderCtx,
+  type View,
+} from "../core/aide-views.ts";
 import { catalogPushes, scanAgents, type GitRun } from "./roster.ts";
 import { runTool, stepMessage, type ToolHost } from "./tools.ts";
 import { writePending, writeTrail } from "./trail.ts";
@@ -354,10 +370,40 @@ const CATALOG_RETRY_MAX_MS = 15 * 60_000;
 
 class HttpError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** RL-43: a code for the error body (only the read route sets one). */
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    if (code !== undefined) this.code = code;
   }
+}
+
+/** RL-43: the read deadline of `GET /local/read/:view` (REQ-SR-2). */
+const READ_DEADLINE_MS = 20_000;
+/** RL-43: the hub calls of one read that run at the same time. */
+const READ_PARALLEL = 4;
+/** RL-43: the query arguments a view can take (REQ-SR-1), and `format`. */
+const READ_ARGS = ["id", "repo", "team", "since", "limit"];
+/** RL-43: the views that need an `id`. */
+const READ_ID_REQUIRED: readonly View[] = ["goal", "pulse", "suggest"];
+/** RL-43: the most run cards an audit reads per pulse to find a fired slot. */
+const AUDIT_CARDS_MAX = 100;
+
+/** RL-43: run `f` with at most `n` at the same time. */
+function limiter(n: number): <T>(f: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return async <T>(f: () => Promise<T>): Promise<T> => {
+    while (active >= n) await new Promise<void>((r) => waiting.push(r));
+    active++;
+    try {
+      return await f();
+    } finally {
+      active--;
+      waiting.shift()?.();
+    }
+  };
 }
 
 export class Daemon {
@@ -386,6 +432,8 @@ export class Daemon {
   readonly intervals: Intervals;
   readonly link: HubLink | undefined;
   readonly version: string;
+  /** RL-43: the deadline of one status read. */
+  readonly readDeadlineMs: number;
   /** RL-33: the release check (off unless the wiring gives `update` and nothing turns it off). */
   readonly updates: UpdateChecker;
   /** RL-33: `status.bootId`, new for every Daemon (a re-executed `mesh up` makes a new one). */
@@ -457,7 +505,10 @@ export class Daemon {
     version?: string;
     /** RL-33: where and whether to look for newer releases (src/up.ts). Without it there are no checks. */
     update?: UpdateOptions;
+    /** RL-43: the deadline of one `GET /local/read/:view` (default 20 s). */
+    readDeadlineMs?: number;
   }) {
+    this.readDeadlineMs = opts.readDeadlineMs ?? READ_DEADLINE_MS;
     this.config = opts.config;
     this.store = opts.store;
     this.deps = opts.deps;
@@ -1544,6 +1595,164 @@ export class Daemon {
     }
   }
 
+  // ---------- RL-43 status reads: GET /local/read/:view ----------
+
+  /** RL-43 REQ-SR-2: one view, read from the hub (through the link) or from this daemon, and rendered. */
+  private async readView(name: string, q: URLSearchParams): Promise<Record<string, unknown>> {
+    const def = viewDef(name);
+    if (!def) throw new HttpError(404, `no view ${name}`, "view-unknown");
+    const view = def.name;
+    const now = this.deps.now();
+    const bad = (why: string) => new HttpError(400, `${view}: ${why}`, "view-args");
+    for (const key of new Set(q.keys())) {
+      if (key === "format") continue;
+      if (!READ_ARGS.includes(key) || !(def.args as string[]).includes(key)) throw bad(`takes no ${key}`);
+    }
+    const format = q.get("format") ?? "text";
+    if (format !== "text" && format !== "json") throw bad("format is text or json");
+    const team = q.get("team");
+    if (team !== null && team !== "1") throw bad("team is 1");
+    const rawLimit = q.get("limit");
+    const limit = rawLimit === null ? 20 : /^\d{1,3}$/.test(rawLimit) ? Number(rawLimit) : NaN;
+    if (!(limit >= 1 && limit <= 200)) throw bad("limit is a whole number from 1 to 200");
+    const sinceText = q.get("since") ?? undefined;
+    const since = sinceText === undefined ? undefined : parseSince(sinceText, now);
+    if (sinceText !== undefined && since === undefined) throw bad("since is a duration (30m, 4h, 7d) or an ISO time (2026-12-01T00:00Z)");
+    const id = q.get("id") ?? undefined;
+    const repo = q.get("repo") ?? undefined;
+    if (READ_ID_REQUIRED.includes(view) && !id) throw bad("needs id");
+    if (view === "audit" && id !== undefined && repo !== undefined) throw bad("takes id or repo, not both");
+    const ctx: RenderCtx = { now, limit, id, repo, team: team === "1", since: sinceText };
+    const answer = (offline: boolean, json: unknown) => {
+      const r = renderView(view, json, ctx, offline);
+      return { view, at: now, offline, text: r.text, ...(format === "json" ? { json } : {}), authored: def.authored ? r.authored : [] };
+    };
+    if (UNAVAILABLE_VIEWS.includes(view)) return { view, at: now, offline: false, text: unavailableText(view), ...(format === "json" ? { json: { available: false } } : {}), authored: [] };
+    if (view === "sessions") return answer(this.link?.offline ?? false, this.snapshot());
+    if (view === "status") return answer(this.link?.offline ?? false, { ...this.status(), host: hostname() });
+    const link = this.link;
+    if (!link) throw new HttpError(409, "not logged in to a hub; run: mesh login", "hub-login");
+    const lim = limiter(READ_PARALLEL);
+    const get = <T>(path: string): Promise<T> => lim(() => link.rpc<T>("GET", path, undefined, undefined, { strictJson: true }));
+    const sinceQ = since !== undefined ? `?since=${since}` : "";
+    try {
+      if (view === "runs") {
+        const local = this.runs?.list() ?? [];
+        try {
+          return answer(false, { hub: await this.withReadDeadline(get(`/v1/runs${sinceQ}`)), local });
+        } catch (e) {
+          if (!offlineError(e)) throw e;
+          return answer(true, { hub: null, local });
+        }
+      }
+      return answer(false, await this.withReadDeadline(this.readSource(view, get, { id, repo, team: team === "1", sinceQ })));
+    } catch (e) {
+      if (offlineError(e)) return { view, at: now, offline: true, text: `the hub is offline: ${(e as Error).message}`, authored: [] };
+      throw readError(e);
+    }
+  }
+
+  /** RL-43: the route body (or the join) of a hub view. */
+  private async readSource(view: View, get: <T>(path: string) => Promise<T>, a: { id?: string | undefined; repo?: string | undefined; team: boolean; sinceQ: string }): Promise<unknown> {
+    const enc = encodeURIComponent;
+    const id = a.id ?? "";
+    switch (view) {
+      case "attention":
+        return get(`/v1/attention${a.team ? "?team=1" : ""}`);
+      case "questions":
+        return get("/v1/questions?state=open");
+      case "stuck": {
+        const [stuck, attention, steps] = await Promise.all([get("/v1/stuck"), get("/v1/attention"), a.repo !== undefined ? get(`/v1/steps?repo=${enc(a.repo)}`) : undefined]);
+        return stuckJoin(stuck, attention, a.repo, steps);
+      }
+      case "fleet":
+        return get("/v1/fleet");
+      case "ready": {
+        const body = await get<{ steps?: Step[] }>(`/v1/steps?ready=1${a.id !== undefined ? `&goal=${enc(id)}` : ""}`);
+        const repo = a.repo;
+        return repo === undefined ? body : { ...body, steps: (body.steps ?? []).filter((s) => readyRepoIs(s.repo, repo)) };
+      }
+      case "goal": {
+        const [goal, tl] = await Promise.all([get(`/v1/goals/${enc(id)}`), get<{ timeline?: unknown }>(`/v1/goals/${enc(id)}/timeline`)]);
+        return { goal, timeline: tl.timeline };
+      }
+      case "goals":
+        return get("/v1/goals");
+      case "offers":
+        return get("/v1/offers");
+      case "audit":
+        return { audit: await this.readAudit(get, a.id, a.repo) };
+      case "findings":
+        return a.id !== undefined ? get(`/v1/items?lineage=${enc(id)}`) : get("/v1/findings/rollup");
+      case "pulses":
+        return get("/v1/pulses");
+      case "pulse":
+        return get(`/v1/pulses/${enc(id)}`);
+      case "health":
+        return get("/v1/health");
+      case "debriefs":
+        return get("/v1/debriefs");
+      case "changes":
+        return get(`/v1/changes${a.sinceQ}`);
+      case "agents":
+        return get(`/v1/agents${a.id !== undefined ? `?name=${enc(id)}` : ""}`);
+      case "deciders":
+        return get("/v1/deciders");
+      case "suggest":
+        return get(`/v1/steps/${enc(id)}/suggest`);
+      default:
+        throw new HttpError(404, `no view ${view}`, "view-unknown");
+    }
+  }
+
+  /** RL-43 REQ-SR-5: the newest fired slot of the review pulses in scope, or null. */
+  private async readAudit(get: <T>(path: string) => Promise<T>, id: string | undefined, repo: string | undefined) {
+    const enc = encodeURIComponent;
+    const gone = (e: unknown) => e instanceof HubRpcError && e.status === 404;
+    type Detail = { pulse?: { title?: string } };
+    let scope: { pulse: string; title: string }[];
+    if (id !== undefined) {
+      const d = await get<Detail>(`/v1/pulses/${enc(id)}`);
+      if (!isReviewPulse(d)) throw new HttpError(400, `${id} has no review stage`, "view-args");
+      scope = [{ pulse: id, title: d.pulse?.title ?? "" }];
+    } else {
+      const { pulses } = await get<{ pulses: PulseView[] }>("/v1/pulses");
+      const details = await Promise.all(pulses.map((p) => get<Detail>(`/v1/pulses/${enc(p.id)}`).catch((e: unknown) => (gone(e) ? undefined : Promise.reject(e)))));
+      scope = pulses.filter((_, i) => details[i] !== undefined && isReviewPulse(details[i]) && (repo === undefined || pulseInRepo(details[i], repo))).map((p) => ({ pulse: p.id, title: p.title }));
+    }
+    const found = await Promise.all(
+      scope.map(async (s) => {
+        let cursor: string | undefined;
+        let seen = 0;
+        try {
+          for (;;) {
+            const page = await get<{ cards?: unknown[]; next?: string }>(`/v1/pulses/${enc(s.pulse)}/runs${cursor !== undefined ? `?cursor=${enc(cursor)}` : ""}`);
+            const card = firedCard(page);
+            seen += page.cards?.length ?? 0;
+            if (card || !page.next || seen >= AUDIT_CARDS_MAX) return { ...s, card };
+            cursor = page.next;
+          }
+        } catch (e) {
+          // A pulse deleted during the read is left out; a pulse the reader named is not.
+          if (id === undefined && gone(e)) return { ...s, card: undefined };
+          throw e;
+        }
+      }),
+    );
+    return auditJoin(found);
+  }
+
+  /** RL-43: `p`, or 502 `hub-unreachable` when the read passes its deadline (a real timer). */
+  private withReadDeadline<T>(p: Promise<T>): Promise<T> {
+    const ms = this.readDeadlineMs;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new HttpError(502, `the hub did not answer this read within ${secondsText(ms)} s`, "hub-unreachable")), ms);
+      timer.unref();
+    });
+    return Promise.race([p, deadline]).finally(() => clearTimeout(timer));
+  }
+
   /** RL-4 `POST /local/revert`: revert a debrief decision at the hub. */
   async revertLocal(b: { step?: unknown; fingerprint?: unknown }): Promise<RevertResult> {
     if (!this.link?.credentials()) throw new HttpError(409, "not logged in to a hub; run: mesh login");
@@ -2289,11 +2498,12 @@ export class Daemon {
         await this.reconcile();
         return send(res, 200, this.snapshot());
       }
+      if (req.method === "GET" && path.startsWith("/local/read/")) return send(res, 200, await this.readView(decodeURIComponent(path.slice("/local/read/".length)), url.searchParams));
       throw new HttpError(404, "not found");
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;
       if (status === 500) this.deps.log(`error: ${String(e)}`);
-      send(res, status, { error: e instanceof Error ? e.message : String(e) });
+      send(res, status, { error: e instanceof Error ? e.message : String(e), ...(e instanceof HttpError && e.code !== undefined ? { code: e.code } : {}) });
     }
   }
 
@@ -2346,6 +2556,19 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   } catch {
     throw new HttpError(400, "invalid JSON");
   }
+}
+
+/** RL-43: the hub link is offline, or this call could not reach the hub. */
+function offlineError(e: unknown): boolean {
+  return e instanceof HubRpcError && e.status === 503 && (e.details as { offline?: unknown } | undefined)?.offline === true;
+}
+
+/** RL-43 REQ-SR-2: a hub error as the read route answers it. */
+function readError(e: unknown): unknown {
+  if (!(e instanceof HubRpcError)) return e;
+  if (e.status === 401) return new HttpError(409, e.message, "hub-login");
+  if (e.code === "hub-unreachable" || e.status >= 500) return new HttpError(502, e.status >= 500 && e.code !== "hub-unreachable" ? `the hub answered ${e.status}: ${e.message}` : e.message, "hub-unreachable");
+  return new HttpError(e.status, e.message, e.code ?? "hub-refused");
 }
 
 function send(res: ServerResponse, status: number, body: unknown): void {

@@ -14,10 +14,13 @@ import { selectStateTime, type SentMark } from "../core/state-time.ts";
 export class HubRpcError extends Error {
   status: number;
   details?: unknown;
-  constructor(status: number, message: string, details?: unknown) {
+  /** RL-43: the hub's error `code` when its error body has one (or a code the link sets). */
+  code?: string;
+  constructor(status: number, message: string, details?: unknown, code?: string) {
     super(message);
     this.status = status;
     this.details = details;
+    if (code !== undefined) this.code = code;
   }
 }
 
@@ -261,7 +264,7 @@ export class HubLink {
    * One call to the hub. While offline it fails at once unless `probe` is set and a probe is due
    * (the background flush probes; tool calls never wait on a dead hub).
    */
-  async rpc<T>(method: "GET" | "POST", path: string, body?: unknown, idemKey?: string, opts: { probe?: boolean; force?: boolean } = {}): Promise<T> {
+  async rpc<T>(method: "GET" | "POST", path: string, body?: unknown, idemKey?: string, opts: { probe?: boolean; force?: boolean; strictJson?: boolean } = {}): Promise<T> {
     const c = this.credentials();
     if (!c) throw new HubRpcError(401, "not logged in to a hub; run: mesh login");
     if (this.status === "offline" && !opts.force && !(opts.probe && this.deps.now() >= this.nextProbeAt)) throw this.offlineError(c);
@@ -280,13 +283,19 @@ export class HubLink {
       this.deps.log(`hub ${c.hub} reachable again`);
       this.offlineSince = undefined;
     }
-    const json = (await res.json().catch(() => ({}))) as { error?: string; details?: unknown };
+    // RL-43: with `strictJson`, a 2xx body that is not JSON is an error, not `{}`.
+    let notJson = false;
+    const json = (await res.json().catch(() => {
+      notJson = true;
+      return {};
+    })) as { error?: string; details?: unknown; code?: unknown };
     if (res.status === 401) {
       this.status = "auth-failed";
       throw new HubRpcError(401, "the hub refused our login (expired?); run: mesh login");
     }
     this.status = "ok";
-    if (!res.ok) throw new HubRpcError(res.status, json.error ?? `hub returned ${res.status}`, json.details);
+    if (!res.ok) throw new HubRpcError(res.status, json.error ?? `hub returned ${res.status}`, json.details, typeof json.code === "string" ? json.code : undefined);
+    if (notJson && opts.strictJson) throw new HubRpcError(502, "the hub answered with a body that is not JSON", undefined, "hub-unreachable");
     return json as T;
   }
 
