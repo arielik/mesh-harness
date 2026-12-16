@@ -84,10 +84,53 @@ describe("RL-44 AC-6 AC-15 the aide store", () => {
       const b = s.openTurn("L", 3000, "person");
       s.saveTurn({ ...b, reads: 5 });
       expect(s.readsSince("L", 0)).toBe(45);
-      expect(s.readsSince("L", 1000)).toBe(5);
+      // Review lc2 r1 N2: turn a started before 1000 but ended at 2000, in the window.
+      expect(s.readsSince("L", 1000)).toBe(45);
+      expect(s.readsSince("L", 2000)).toBe(5);
       expect(s.lastStop("L")).toBe(2000);
       expect(s.openTurnOf("L").id).toBe(b.id);
       expect(s.turnsSince(1000)).toBe(2);
+    } finally {
+      s.close();
+    }
+  });
+
+  it("test_AC15_an_open_turn_counts_in_the_hour_however_old", async () => {
+    const { AideStore } = await mod();
+    const dir = mkdtempSync(join(tmpdir(), "mesh-aide-store-"));
+    dirs.push(dir);
+    const s = await AideStore.open(join(dir, "aide.db"));
+    try {
+      const a = s.openTurn("L", 1000, "person");
+      s.saveTurn({ ...a, reads: 30 });
+      expect(s.readsSince("L", 5000)).toBe(30);
+      s.closeTurns("L", 6000);
+      expect(s.readsSince("L", 5000)).toBe(30);
+      expect(s.readsSince("L", 6000)).toBe(0);
+    } finally {
+      s.close();
+    }
+  });
+
+  it("test_AC15_last_stop_is_a_Stop_and_addToTurn_adds_to_the_row", async () => {
+    const { AideStore } = await mod();
+    const dir = mkdtempSync(join(tmpdir(), "mesh-aide-store-"));
+    dirs.push(dir);
+    const s = await AideStore.open(join(dir, "aide.db"));
+    try {
+      const a = s.openTurn("L", 1000, "person");
+      s.closeTurns("L", 2000, "stop");
+      const b = s.openTurn("L", 3000, "person");
+      // A new prompt closes b: that is not a Stop.
+      s.closeTurns("L", 4000, "prompt");
+      expect(s.lastStop("L")).toBe(2000);
+      expect(s.openTurnOf("L")).toBeUndefined();
+      // Two calls from the same old row: both reads and both sources stay.
+      s.addToTurn(b.id, ["read:status"], true);
+      s.addToTurn(b.id, ["read:runs", "read:status"], true);
+      const row = s.db.get("SELECT reads, after, state FROM turn WHERE id = ?", b.id) as { reads: number; after: string; state: string } | undefined;
+      expect([row?.reads, JSON.parse(row?.after ?? "[]"), row?.state]).toEqual([2, ["read:status", "read:runs"], "closed"]);
+      expect(a.id).not.toBe(b.id);
     } finally {
       s.close();
     }

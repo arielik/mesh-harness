@@ -245,7 +245,7 @@ export class AideHost {
     const now = this.deps.now();
     const open = store.openTurnOf(launch.id);
     if (kind === "Stop") {
-      store.closeTurns(launch.id, now);
+      store.closeTurns(launch.id, now, "stop");
       if (open) this.callTurns.delete(open.id);
       return;
     }
@@ -262,7 +262,7 @@ export class AideHost {
         store.saveTurn({ ...open, origin });
         return;
       }
-      store.closeTurns(launch.id, now);
+      store.closeTurns(launch.id, now, "prompt");
       this.callTurns.delete(open.id);
     }
     store.openTurn(launch.id, now, origin);
@@ -287,12 +287,15 @@ export class AideHost {
     return undefined;
   }
 
-  private addSources(turn: AideTurn, sources: readonly string[], read: boolean): AideTurn {
-    const after = [...turn.after];
-    for (const s of sources) if (!after.includes(s)) after.push(s);
-    const t = { ...turn, after, reads: turn.reads + (read ? 1 : 0) };
-    (this.store as AideStore).saveTurn(t);
-    return t;
+  /**
+   * Add the sources (and a read) to the launch's open turn as it is now: a call that waited (a read
+   * of the hub) can find its turn closed by a prompt; then the new open turn gets them, else the
+   * turn of the call (review lc2 r1 N3). The store adds to the row in SQL, so calls do not write
+   * over each other.
+   */
+  private addSources(launch: Launch, turn: AideTurn, sources: readonly string[], read: boolean): void {
+    const store = this.store as AideStore;
+    store.addToTurn(store.openTurnOf(launch.id)?.id ?? turn.id, sources, read);
   }
 
   /** The sources of a turn as a note keeps them: at most 50, then a count of the rest. */
@@ -357,7 +360,7 @@ export class AideHost {
       if (e instanceof HttpError) return refusal(`${e.code ?? "read-failed"}: ${e.message}`);
       return refusal(`hub-unreachable: ${e instanceof Error ? e.message : String(e)}`);
     }
-    this.addSources(turn, [`read:${view}${typeof id === "string" ? `:${id}` : ""}`], true);
+    this.addSources(launch, turn, [`read:${view}${typeof id === "string" ? `:${id}` : ""}`], true);
     const authored = Array.isArray(r.authored) ? (r.authored as string[]) : [];
     const source = authored.length === 0 ? "mesh" : authored.length <= 10 ? authored.join(", ") : `${authored.slice(0, 10).join(", ")} and ${authored.length - 10} more`;
     const def = viewDef(view);
@@ -429,8 +432,8 @@ export class AideHost {
     const kept = ins.filter((i) => i.state === "kept").map((i) => `[i${i.id}] ${i.text}`);
     const pending = ins.filter((i) => i.state === "pending").map((i) => `[i${i.id}] ${i.op === "forget" ? `forget i${String(i.target)}` : "instruct"} ${i.text}`);
     const lines = notes.map((n) => `> [n${n.id} ${age(now - n.at)} ${n.origin}] ${n.text}`);
-    this.addSources(
-      turn,
+    store.addToTurn(
+      turn.id,
       notes.flatMap((n) => n.after),
       false,
     );
@@ -609,7 +612,7 @@ export class AideHost {
     const turn = this.turnFor(c.launch);
     const over = this.readLimit(c.launch, turn);
     if (over) throw new HttpError(429, over.replace(/^read-limit: /, ""), "read-limit");
-    this.addSources(turn, [`pack:${b.pack}/${b.tool}`], true);
+    this.addSources(c.launch, turn, [`pack:${b.pack}/${b.tool}`], true);
   }
 }
 

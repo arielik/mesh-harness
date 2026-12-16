@@ -250,22 +250,45 @@ export class AideStore {
     return r ? toTurn(r) : undefined;
   }
 
-  closeTurns(launch: string, at: number): void {
-    this.db.run("UPDATE turn SET state = 'closed', ended_at = ? WHERE launch = ? AND state = 'open'", at, launch);
+  /**
+   * Close the open turns of a launch. `by`: `stop` (the session's `Stop`; the row state is
+   * `stopped`) or `prompt` (a new prompt closed it; the row state is `closed`). Both read as
+   * `closed`; only a `Stop` counts for `lastStop` (review lc2 r1 N3).
+   */
+  closeTurns(launch: string, at: number, by: "stop" | "prompt" = "stop"): void {
+    this.db.run("UPDATE turn SET state = ?, ended_at = ? WHERE launch = ? AND state = 'open'", by === "stop" ? "stopped" : "closed", at, launch);
   }
 
-  /** The end of the newest closed turn of a launch. */
+  /** The time of the last `Stop` of a launch (a turn that a new prompt closed does not count). */
   lastStop(launch: string): number | undefined {
-    return opt(this.db.get<{ t: number | null }>("SELECT MAX(ended_at) AS t FROM turn WHERE launch = ?", launch)?.t ?? null);
+    return opt(this.db.get<{ t: number | null }>("SELECT MAX(ended_at) AS t FROM turn WHERE launch = ? AND state = 'stopped'", launch)?.t ?? null);
   }
 
   saveTurn(t: AideTurn): void {
     this.db.run("UPDATE turn SET after = ?, reads = ?, origin = ? WHERE id = ?", JSON.stringify(t.after), t.reads, t.origin, t.id);
   }
 
-  /** Reads of the turns of a launch that started after `since`. */
+  /**
+   * Add sources to a turn and, for a read, one read. It reads the row as it is now, so a call
+   * that waited does not write over the work of another call (review lc2 r1 N3).
+   */
+  addToTurn(id: number, sources: readonly string[], read: boolean): void {
+    this.db.transaction(() => {
+      const r = this.db.get<TurnRow>("SELECT * FROM turn WHERE id = ?", id);
+      if (!r) return;
+      const after = list(r.after);
+      for (const x of sources) if (!after.includes(x)) after.push(x);
+      this.db.run("UPDATE turn SET after = ?, reads = reads + ? WHERE id = ?", JSON.stringify(after), read ? 1 : 0, id);
+    });
+  }
+
+  /**
+   * Reads of the turns of a launch that were open at some time after `since`: the turns that
+   * started after it, are still open, or ended after it. A long turn counts all its reads (review
+   * lc2 r1 N2: a turn that started before the window can still read in it).
+   */
   readsSince(launch: string, since: number): number {
-    return this.db.get<{ n: number | null }>("SELECT SUM(reads) AS n FROM turn WHERE launch = ? AND at > ?", launch, since)?.n ?? 0;
+    return this.db.get<{ n: number | null }>("SELECT SUM(reads) AS n FROM turn WHERE launch = ? AND (at > ? OR ended_at IS NULL OR ended_at > ?)", launch, since, since)?.n ?? 0;
   }
 
   turnsSince(since: number): number {
