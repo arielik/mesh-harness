@@ -973,3 +973,49 @@ describe("RL-44 AC-19 instruction-decide errors", { timeout: 30_000 }, () => {
     expect([again.status, again.json?.code]).toEqual([409, "instruction-decided"]);
   });
 });
+
+describe("RL-44 review lc2 r1 N1: the step header and the 30-day prune", { timeout: 60_000 }, () => {
+  it("test_AC2_aide_sessionstart_binds_no_step_from_X_Mesh_Step", async () => {
+    k = await Ak.start();
+    const id = await k.step();
+    const t = await k.ticketInRepo();
+    const before = k.p.requests.length;
+    // REQ-AD-5: the aide's SessionStart carries X-Mesh-Step; the daemon binds no step.
+    await k.bindByHook(t, 1501, { step: id });
+    await k.w.flush();
+    await k.settle();
+    expect((await launchOf(k, t)).state).toBe("bound");
+    expect(k.w.session(k.p, 1501).step).toBeUndefined();
+    expect(k.requestsSince(before).filter((q) => q.path.endsWith("/claim"))).toEqual([]);
+    // Control: an ordinary session with the same header binds the step.
+    await k.w.hook(k.p, "SessionStart", 1502, {}, { step: id });
+    await k.w.flush();
+    await k.settle();
+    expect(k.w.session(k.p, 1502).step).toBe(id);
+  });
+
+  it("test_AC28_prune_keeps_an_old_launch_that_a_live_session_holds", async () => {
+    k = await Ak.start();
+    // An expired launch whose Claude started late: an aide session with no role.
+    const t1 = await k.ticketInRepo();
+    k.w.clock += 10 * MIN + 1;
+    await k.bindByHook(t1, 1511);
+    const entry = { kind: "interactive", pid: 1511, cwd: t1.cwd, sessionId: t1.sessionId, status: "idle" };
+    await k.observe([entry]);
+    const sid = k.w.session(k.p, 1511).sid;
+    expect((await launchOf(k, t1)).state).toBe("expired");
+    // 31 days later the session is still live; the next ticket prunes old launches.
+    k.w.clock += 31 * 24 * HOUR;
+    await k.observe([entry]);
+    await k.ticketInRepo();
+    expect((await launches(k)).map((l) => l.id)).toContain(t1.sessionId);
+    // The session is still an aide session: excluded.
+    const say = await k.local("POST", "/local/say", { target: sid, text: "hi" });
+    expect([say.status, say.json?.code], JSON.stringify(say.json)).toEqual([409, "aide-not-target"]);
+    // Control: an old launch that no live session holds is deleted at the next ticket.
+    await k.observe([]);
+    await k.w.hook(k.p, "SessionEnd", 1511, { session_id: t1.sessionId, reason: "prompt_input_exit" });
+    await k.ticketInRepo();
+    expect((await launches(k)).map((l) => l.id)).not.toContain(t1.sessionId);
+  });
+});
