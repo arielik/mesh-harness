@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import pkg from "../package.json" with { type: "json" };
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { dispatch, exitQuietlyOnClosedPipe, webRootFor, hubInit, meshCommands, parseArgs, paths, stdio, type CliEnv, type Command } from "./cli/index.ts";
 import { HubService, loadHubConfig, startHub } from "./hub/index.ts";
 import { runShim } from "./mcp/index.ts";
+import { DaemonClient } from "./cli/client.ts";
+import { runPackProxy } from "./cli/pack-proxy.ts";
 import { copyHubToPostgres, describeDbTarget, HubStore, isPostgresUrl } from "./store/index.ts";
 import { SERVICE_SCOPES, trustSystemCertificates, type ServiceScope } from "./protocol/index.ts";
 import { upCommand } from "./up.ts";
@@ -128,9 +130,20 @@ const hub: Command = {
 const mcp: Command = {
   name: "mcp",
   summary: "stdio MCP server for Claude Code (started by Claude, not by you)",
-  help: "usage: mesh mcp     the stdio MCP server; Claude Code starts it (mesh setup registers it), not you.",
-  async run() {
-    await runShim({ daemonConfigPath: p.daemonConfig, claudePid: process.ppid, version: pkg.version });
+  help: [
+    "usage: mesh mcp                the stdio MCP server; Claude Code starts it (mesh setup registers it), not you.",
+    "       mesh mcp --pack <name>  the proxy of an accepted aide pack; the aide's Claude Code starts it.",
+  ].join("\n"),
+  async run(args) {
+    const pack = parseArgs(args, ["pack"]).str("pack");
+    if (pack !== undefined) {
+      // RL-44 REQ-PK-5: the pack proxy in place of the shim. With no daemon.json the report fails,
+      // so each call answers pack-unavailable.
+      const c = existsSync(p.daemonConfig) ? (JSON.parse(readFileSync(p.daemonConfig, "utf8")) as { port?: number; key?: string }) : {};
+      await runPackProxy({ name: pack, paths: p, daemon: new DaemonClient({ port: c.port ?? 0, key: c.key ?? "" }) });
+    } else {
+      await runShim({ daemonConfigPath: p.daemonConfig, claudePid: process.ppid, version: pkg.version });
+    }
     await new Promise<void>((done) => process.stdin.once("close", () => done()));
     return 0;
   },
