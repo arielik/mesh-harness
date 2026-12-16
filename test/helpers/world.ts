@@ -100,6 +100,8 @@ export interface PersonOptions {
   noCredentials?: boolean;
   /** RL-1: give the daemon headless deps (runner, runsDir, the fake claude, meshCommand, findCheckout). */
   headless?: HeadlessOptions;
+  /** RL-43: extra options of the `Daemon` constructor (e.g. `readDeadlineMs`), passed loosely. */
+  daemon?: Record<string, unknown>;
 }
 
 export class World {
@@ -373,7 +375,8 @@ export class World {
         ...(headlessDeps as Partial<Parameters<typeof defaultDeps>[0]>),
       }),
       intervals: { reconcileMs: 0, transcriptMs: 0, tickMs: 0, deliveryMs: 0 },
-    });
+      ...((opts.daemon ?? {}) as object),
+    } as ConstructorParameters<typeof Daemon>[0]);
   }
 
   async stop(): Promise<void> {
