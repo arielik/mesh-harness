@@ -63,7 +63,10 @@ RL-43 status-reads, RL-44 aide (LC-2 + LC-3), RL-45 aide-session. Spike `s11`. R
 
 ## Open questions and hand-offs
 
-(none yet)
+- mesh-ai session ("Mesh-ai deputy assignment sessions") asked 2026-12-16: tell it (a) when the C-6
+  pack contract is in an approved committed spec (RL-44): path, commit, any section 4 change to pack
+  format, serving, environment or `run` BEFORE the release; (b) each tag: version, commit, spec path.
+  It deploys the lab hub; this programme does not (D6).
 
 ## RESUME
 
