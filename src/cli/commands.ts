@@ -35,7 +35,7 @@ export function usage(commands: readonly Command[], version: string): string {
 }
 
 /** RL-41: the CLI's own features, which `mesh --version` lists in a line before its version line (sorted; a release adds names). */
-export const CLI_FEATURES: readonly string[] = ["items-reopen", "items-resolve"];
+export const CLI_FEATURES: readonly string[] = ["items-reopen", "items-resolve", "run-watch"];
 
 export async function dispatch(
   argv: readonly string[],

@@ -51,6 +51,7 @@ import { jump, runTui } from "./tui/tui.ts";
 import { install, installInfo, installKindLabel, installText, processUpgradeDeps, restartOnly, upgradeCommand } from "./upgrade.ts";
 import { reexec, selfArgv } from "./reexec.ts";
 import { killCommand } from "./kill-command.ts";
+import { watchCommand } from "./watch-command.ts";
 
 
 function client(c: CliEnv): DaemonClient {
@@ -903,6 +904,7 @@ export function meshCommands(c: CliEnv): Command[] {
     labelCommand(c),
     jumpCommand(c),
     killCommand(c),
+    watchCommand(c),
     runCommand(c),
     tuiCommand(c),
     upgradeCommand(c),

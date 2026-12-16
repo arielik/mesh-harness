@@ -1,5 +1,5 @@
 import { secondsText } from "../core/aide-views.ts";
-import { KEY_HEADER, SayResponse, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult } from "../protocol/index.ts";
+import { KEY_HEADER, SayResponse, type RunActivityView, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult } from "../protocol/index.ts";
 
 export class DaemonUnreachable extends Error {
   constructor(port: number) {
@@ -195,6 +195,16 @@ export class DaemonClient {
   /** RL-1: the daemon's headless runs (RL-33 counts the live ones). */
   async runs(): Promise<RunFile[]> {
     return ((await this.call("GET", "/local/runs")) as { runs?: RunFile[] }).runs ?? [];
+  }
+
+  /** RL-49: a headless run's live activity, by `run` (a run of this machine) or `step`. */
+  async activity(q: { run?: string; step?: string; after: number; limit?: number }): Promise<RunActivityView> {
+    const p = new URLSearchParams();
+    if (q.run !== undefined) p.set("run", q.run);
+    if (q.step !== undefined) p.set("step", q.step);
+    p.set("after", String(q.after));
+    if (q.limit !== undefined) p.set("limit", String(q.limit));
+    return (await this.call("GET", `/local/activity?${p.toString()}`)) as RunActivityView;
   }
 }
 
