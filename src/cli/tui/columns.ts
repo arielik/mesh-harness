@@ -33,7 +33,7 @@ export const COLUMN_KEYS = [
 export type ColumnKey = (typeof COLUMN_KEYS)[number];
 
 /** The columns of a plain `mesh`. */
-export const DEFAULT_COLUMNS: readonly ColumnKey[] = ["name", "repo", "step", "status", "ctx", "age"];
+export const DEFAULT_COLUMNS: readonly ColumnKey[] = ["name", "repo", "status", "ctx", "age"];
 
 /** Columns that stay when the terminal is too narrow for all of them. */
 const KEEP: ReadonlySet<ColumnKey> = new Set(["name", "status", "age"]);

@@ -50,13 +50,13 @@ mesh                                 # the list (also: mesh tui)
 ```
 mesh 0.1 · alice
 
-    NAME        REPO              STEP          STATUS                            CTX   AGE
+    NAME        REPO              STATUS                                          CTX   AGE
 NEEDS YOU (1)
-  ● —           payments-web      —             asks: Keep the v1 endpoint for…  118k    2m
+  ● —           payments-web      asks: Keep the v1 endpoint for /orders?        118k    2m
 WORKING (1)
-  ◐ api-fix     payments-api      G3.api        working · turn 4 · 1m             64k    1m
+  ◐ api-fix     payments-api      working · turn 4 · 1m                           64k    1m
 IDLE (1)
-  ○ —           docs              —             done: Updated the README          12k    9m
+  ○ —           docs              done: Updated the README                        12k    9m
 
 ⏎ jump · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · …
 ```
@@ -64,7 +64,8 @@ IDLE (1)
 Each column has a fixed width; STATUS takes the rest of the line. NAME is the name you gave
 the session (`mesh run --session`), REPO its repo or folder, CTX the context the session used on
 its last call (input and cache tokens, read from the end of its transcript; `—` until it made
-one). When the terminal is narrow, columns drop from the right; NAME, STATUS and AGE stay.
+one). STEP (not shown by default) is the mesh step the session holds, `—` for a session that holds
+none. When the terminal is narrow, columns drop from the right; NAME, STATUS and AGE stay.
 
 - **⏎** jumps to the session's tmux pane. Inside tmux, `prefix + m` brings you back to the list.
   A Claude stopped with Ctrl+Z shows as `suspended (Ctrl+Z) in %N`: its pane shows whatever runs in
