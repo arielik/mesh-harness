@@ -109,7 +109,7 @@ npm install --global --prefix "$PREFIX" --no-fund --no-audit --loglevel=error "$
   || fail "npm install failed"
 MESH="$PREFIX/bin/mesh"
 [ -x "$MESH" ] || fail "npm did not create $MESH"
-say "Installed mesh $("$MESH" --version)"
+say "Installed mesh $("$MESH" --version | tail -n 1)"
 
 # ---- refresh an existing setup ----
 CONFIG_DIR="${MESH_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mesh}"

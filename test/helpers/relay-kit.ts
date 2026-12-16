@@ -452,7 +452,7 @@ export class Relay {
   // ---- CLI ------------------------------------------------------------------------------------
 
   /** Run a mesh command as on this machine (its config folder), recording the HTTP requests made. */
-  async cli(p: Person, args: string[], o: { runner?: Runner; cwd?: string } = {}): Promise<CliRun> {
+  async cli(p: Person, args: string[], o: { runner?: Runner; cwd?: string; env?: Record<string, string> } = {}): Promise<CliRun> {
     const out: string[] = [];
     const err: string[] = [];
     const raw: Buffer[] = [];
@@ -472,7 +472,7 @@ export class Relay {
         err: (t) => err.push(t),
       },
       paths,
-      env: {},
+      env: o.env ?? {},
       cwd: o.cwd ?? p.dir,
       self: ["mesh"],
       version: "0.0.0",

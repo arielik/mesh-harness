@@ -446,12 +446,19 @@ export interface RetargetResult {
   notes: string[];
 }
 
-/** RL-40: body of `POST /v1/items/resolve` (resolve one item of a lineage with evidence). */
+/** RL-41: the run a resolve or reopen is made from: its step id and the run's agent (`run.json`). */
+const RunCaller = {
+  step: z.string().min(1).max(200).optional(),
+  agent: z.object({ key: z.string().min(1).max(200), hash: z.string().min(1).max(128).optional() }).strict().optional(),
+};
+
+/** RL-40: body of `POST /v1/items/resolve` (resolve one item of a lineage with evidence). RL-41: `step`, `agent`. */
 export const ResolveItemRequest = z
   .object({
     lineage: z.string().min(1).max(600),
     fp: Fingerprint,
     evidence: z.string().trim().min(1).max(500),
+    ...RunCaller,
   })
   .strict();
 export type ResolveItemRequest = z.infer<typeof ResolveItemRequest>;
@@ -468,6 +475,26 @@ export interface ResolveItemResult {
   changed: boolean;
   closed: string[];
   noted: string[];
+}
+
+/** RL-41: body of `POST /v1/items/reopen` (undo the newest resolve of one item; a person only). */
+export const ReopenItemRequest = z
+  .object({
+    lineage: z.string().min(1).max(600),
+    fp: Fingerprint,
+    reason: z.string().trim().min(1).max(500),
+    ...RunCaller,
+  })
+  .strict();
+export type ReopenItemRequest = z.infer<typeof ReopenItemRequest>;
+
+/** RL-41: reply of `POST /v1/items/reopen`. `to` the restored item state; `reopened` the finding steps restored, `skipped` those changed since. */
+export interface ReopenItemResult {
+  fp: string;
+  title: string;
+  to: string;
+  reopened: string[];
+  skipped: string[];
 }
 
 /** RL-4: reply of `POST /v1/steps/:id/dispositions`. */
@@ -1012,7 +1039,7 @@ export interface FleetView {
 }
 
 /** RL-11: the feature names `GET /healthz` reports (sorted; a release adds names, never removes one). */
-export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "alert-notify", "changes", "commits", "debrief-sla", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "pulse-runs", "questions-list", "review-decisions", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
+export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "alert-notify", "changes", "commits", "debrief-sla", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "pulse-runs", "questions-list", "review-decisions", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
 
 /** RL-30: how a subagent run ended, from its workflow state (REQ-AGRUN-6). */
 export const AgentOutcome = z.enum(["ok", "failed", "cancelled", "unknown"]);

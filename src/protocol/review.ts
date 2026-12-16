@@ -186,9 +186,17 @@ const RevertEntry = z.object({
   via: z.literal("ui"),
   reason: z.string().optional(),
 });
-/** RL-40: an item resolved by a person with evidence (`mesh items resolve`); `goal`, `step`, `round` are the item's `last`. */
-const ResolveEntry = z.object({ kind: z.literal("resolve"), by: z.string(), evidence: z.string() });
-export const ItemHistoryEntry = HistoryBase.and(z.discriminatedUnion("kind", [FoldEntry, DispositionEntry, RevertEntry, ResolveEntry]));
+/** RL-41: a finding step a resolve closed and its state just before (what a reopen restores). */
+export const ClosedStep = z.object({ step: z.string(), prior: z.enum(["ready", "blocked"]) });
+export type ClosedStep = z.infer<typeof ClosedStep>;
+/**
+ * RL-40: an item resolved with evidence (`mesh items resolve`); `goal`, `step`, `round` are the item's `last`.
+ * RL-41: `decider` (a person, or the agent of a headless run) and `closed`; both absent in RL-40's entries.
+ */
+const ResolveEntry = z.object({ kind: z.literal("resolve"), by: z.string(), evidence: z.string(), decider: Decider.optional(), closed: z.array(ClosedStep).optional() });
+/** RL-41: a person undid the item's newest resolve (`mesh items reopen`); `goal`, `step`, `round` are the item's `last`. */
+const ReopenEntry = z.object({ kind: z.literal("reopen"), by: z.string(), decider: Decider, reason: z.string() });
+export const ItemHistoryEntry = HistoryBase.and(z.discriminatedUnion("kind", [FoldEntry, DispositionEntry, RevertEntry, ResolveEntry, ReopenEntry]));
 export type ItemHistoryEntry = z.infer<typeof ItemHistoryEntry>;
 
 export const DispositionRow = z.object({

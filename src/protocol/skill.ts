@@ -193,6 +193,7 @@ your person.
 | \`mesh items sink <lineage> --topic <t>\` | add a lineage's filed items to its clean-audit goal (\`--min-severity S2\`, \`--dry-run\`) |
 | \`mesh items retarget <lineage> <fp>… --repo <r>\` | set the repo items are about and move their open finding steps (\`--all\`, \`--from-key-path\`, \`--dry-run\`) |
 | \`mesh items resolve <lineage> <fp> --evidence "<text>"\` | resolve one finding fixed outside an audit and close its open finding steps; a finding step id alone names its item (\`mesh items resolve <finding step> --evidence "…"\`); \`--json\`; dismissed or deferred items are refused; the next audit that still sees it reopens it |
+| \`mesh items reopen <lineage> <fp> --reason "<text>"\` | undo the newest resolve of one item and restore the finding steps it closed (a finding step id alone names its item; \`--json\`); a person only, a headless run is refused |
 | \`mesh agents\` | the roster: agents of repos and catalog sources by name and hash (\`--name\`, \`--json\`) |
 | \`mesh agent add <source>/<name>\` | install a catalog agent into \`.claude/agents/\`, pinned in \`.mesh/agents.lock\`; \`mesh agent outdated\`, \`diff <name>\`, \`update <name>\` |
 | \`mesh doctor\` | check the installation |

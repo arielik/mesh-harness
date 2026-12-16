@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { skillStatus } from "../claude/index.ts";
 import { lineageRepo, repoName, runOf } from "../core/index.ts";
-import { MESH_DEBRIEF_SKILL, RunFile, Severity, type ConsumedItem, type DebriefView, type StageDecideResult, type ItemView, type ResolveItemResult, type RetargetResult, type SinkResult, type Step, type StepView, type StoredReview } from "../protocol/index.ts";
+import { MESH_DEBRIEF_SKILL, RunFile, Severity, type ConsumedItem, type DebriefView, type StageDecideResult, type ItemView, type ResolveItemResult, type ReopenItemResult, type RetargetResult, type SinkResult, type Step, type StepView, type StoredReview } from "../protocol/index.ts";
 import type { Command } from "./commands.ts";
 import { parseArgs, type CliEnv } from "./context.ts";
 import { HubCallError, HubClient } from "./hub-client.ts";
@@ -173,18 +173,33 @@ async function itemsRetarget(c: CliEnv, args: readonly string[], usage: string):
   }
 }
 
-/** RL-40: `mesh items resolve <lineage | step id> <fp> --evidence "<text>" [--json]`. */
-async function itemsResolve(c: CliEnv, args: readonly string[], usage: string): Promise<number> {
-  const a = parseArgs(args, ["evidence"]);
+/**
+ * RL-41: the run a resolve or reopen is made from: `step` ($MESH_STEP) and the run's agent (`run.json` of
+ * $MESH_RUN), only inside a headless run (both set); a person's call sends neither.
+ */
+function runCaller(c: CliEnv): { step?: string; agent?: { key: string; hash: string } } {
+  const step = c.env.MESH_STEP;
+  if (!step || !c.env.MESH_RUN) return {};
+  const agent = runAgent(c.paths.stateDir, c.env.MESH_RUN);
+  return { step, ...(agent ? { agent } : {}) };
+}
+
+/**
+ * RL-40 / RL-41: the arguments of `mesh items resolve` and `mesh items reopen`: `<lineage | step id> <fp>`
+ * or a finding step id alone, with the required `--<field>` text (1-500 characters after trimming).
+ * Returns the hub's reply, or the exit code.
+ */
+async function itemsCall<T>(c: CliEnv, args: readonly string[], usage: string, verb: "resolve" | "reopen", field: "evidence" | "reason"): Promise<{ r: T; json: boolean } | number> {
+  const a = parseArgs(args, [field]);
   const [target, given] = a.positional;
-  const evidence = a.str("evidence")?.trim();
+  const text = a.str(field)?.trim();
   // The fp may be left out only after a step id (a finding step names its own).
-  if (!target || (!given && target.includes("|")) || !evidence) {
+  if (!target || (!given && target.includes("|")) || !text) {
     c.io.err(usage);
     return 2;
   }
-  if (evidence.length > 500) {
-    c.io.err(`--evidence is at most 500 characters, got ${evidence.length}`);
+  if (text.length > 500) {
+    c.io.err(`--${field} is at most 500 characters, got ${text.length}`);
     return 2;
   }
   try {
@@ -196,7 +211,7 @@ async function itemsResolve(c: CliEnv, args: readonly string[], usage: string): 
     }
     const { lineage, finding } = named;
     if (finding?.movedTo !== undefined) {
-      c.io.err(`${target} was moved to ${finding.movedTo}; resolve that step`);
+      c.io.err(`${target} was moved to ${finding.movedTo}; ${verb} that step`);
       return 1;
     }
     if (finding && given && given !== finding.fp) {
@@ -208,16 +223,33 @@ async function itemsResolve(c: CliEnv, args: readonly string[], usage: string): 
       c.io.err(usage);
       return 2;
     }
-    const r = await hub.post<ResolveItemResult>("/v1/items/resolve", { lineage, fp, evidence });
-    if (a.has("json")) c.io.out(JSON.stringify(r, null, 2));
-    else if (!r.changed) c.io.out("already resolved");
-    else c.io.out(`resolved ${r.fp} "${r.title}"; closed ${r.closed.length} finding steps; noted ${r.noted.length} held steps`);
-    return 0;
+    return { r: await hub.post<T>(`/v1/items/${verb}`, { lineage, fp, [field]: text, ...runCaller(c) }), json: a.has("json") };
   } catch (e) {
     if (!(e instanceof HubCallError)) throw e;
     c.io.err(e.message);
     return 1;
   }
+}
+
+/** RL-40: `mesh items resolve <lineage | step id> <fp> --evidence "<text>" [--json]`. */
+async function itemsResolve(c: CliEnv, args: readonly string[], usage: string): Promise<number> {
+  const res = await itemsCall<ResolveItemResult>(c, args, usage, "resolve", "evidence");
+  if (typeof res === "number") return res;
+  const { r } = res;
+  if (res.json) c.io.out(JSON.stringify(r, null, 2));
+  else if (!r.changed) c.io.out("already resolved");
+  else c.io.out(`resolved ${r.fp} "${r.title}"; closed ${r.closed.length} finding steps; noted ${r.noted.length} held steps`);
+  return 0;
+}
+
+/** RL-41: `mesh items reopen <lineage | step id> <fp> --reason "<text>" [--json]`: undo the item's newest resolve. */
+async function itemsReopen(c: CliEnv, args: readonly string[], usage: string): Promise<number> {
+  const res = await itemsCall<ReopenItemResult>(c, args, usage, "reopen", "reason");
+  if (typeof res === "number") return res;
+  const { r } = res;
+  if (res.json) c.io.out(JSON.stringify(r, null, 2));
+  else c.io.out(`reopened ${r.fp} "${r.title}" to ${r.to}; reopened ${r.reopened.length} finding steps; skipped ${r.skipped.length}`);
+  return 0;
 }
 
 export function itemsCommand(c: CliEnv): Command {
@@ -226,16 +258,18 @@ export function itemsCommand(c: CliEnv): Command {
     "       mesh items sink <lineage> --topic <t> [--min-severity S2] [--dry-run]",
     "       mesh items retarget <lineage> (<fp>… | --all) (--repo <r> | --from-key-path) [--dry-run]",
     '       mesh items resolve (<lineage | review step id> <fp> | <finding step id>) --evidence "<text>" [--json]',
+    '       mesh items reopen (<lineage | review step id> <fp> | <finding step id>) --reason "<text>" [--json]',
   ].join("\n");
   return {
     name: "items",
     help: usage,
     summary:
-      "items of a review lineage: <lineage key | step id> [--all] [--json]; sink <lineage> --topic <t> adds its filed items to a clean-audit goal; retarget <lineage> sets the repo its findings are about; resolve <lineage> <fp> --evidence closes one finding fixed outside an audit",
+      "items of a review lineage: <lineage key | step id> [--all] [--json]; sink <lineage> --topic <t> adds its filed items to a clean-audit goal; retarget <lineage> sets the repo its findings are about; resolve <lineage> <fp> --evidence closes one finding fixed outside an audit; reopen <lineage> <fp> --reason undoes its resolve",
     async run(args) {
       if (args[0] === "sink") return await itemsSink(c, args.slice(1), usage);
       if (args[0] === "retarget") return await itemsRetarget(c, args.slice(1), usage);
       if (args[0] === "resolve") return await itemsResolve(c, args.slice(1), usage);
+      if (args[0] === "reopen") return await itemsReopen(c, args.slice(1), usage);
       const a = parseArgs(args);
       const target = a.positional[0];
       if (!target) {
