@@ -2,6 +2,7 @@
 // state change and its event; once it commits, the bus hints SSE subscribers. Store calls are async
 // (M4.6): within a transaction they are awaited in order, so events keep their order.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { AuthError, loginIdentity, pkceChallenge, randomId, Tokens, type AuthProvider, type Identity } from "../auth/index.ts";
 import {
@@ -540,6 +541,9 @@ function deciderText(d: Decider): string {
   return d.kind === "person" ? d.user : d.key;
 }
 
+/** RL-42: the kind of write that left a debrief with nothing to decide (`backfill`: the check at a hub start). */
+type AutoCloseCause = "fold" | "disposition" | "revert" | "resolve" | "reopen" | "backfill";
+
 const HOLDER_FIELDS = ["outcome", "summary", "holderUser", "holderSid", "holderMachine", "claimedAt", "pausedAt", "roundStartedAt", "parkedReason", "parkedAt"] as const;
 
 /** RL-9: a done or dropped finding step reopened (rule 3): blocked until settled, a new fix cycle, rounds kept. */
@@ -689,8 +693,20 @@ export class HubService {
   private goalTx<T>(fn: () => Promise<T>): Promise<T> {
     return this.store.tx(async () => {
       await this.store.serialize();
-      return await fn();
+      if (this.itemWrites.getStore()) return await fn();
+      // RL-42: the lineages whose item states this transaction wrote, checked for empty debriefs at its end.
+      const written = new Map<string, AutoCloseCause>();
+      return await this.itemWrites.run(written, async () => {
+        const out = await fn();
+        if (written.size) await this.autoCloseDebriefs(written, this.now());
+        return out;
+      });
     });
+  }
+
+  /** RL-42: note that this transaction wrote the state of an item of `lineage`. */
+  private itemStateWritten(lineage: string, cause: AutoCloseCause): void {
+    this.itemWrites.getStore()?.set(lineage, cause);
   }
 
   /** RL-22: `coded` adds the `step-unknown` code (the routes of RL-22 §Codes only). */
@@ -1808,6 +1824,7 @@ export class HubService {
           if (it.eh) next.eh = it.eh;
           else delete next.eh;
           await this.store.saveItem(next);
+          this.itemStateWritten(lineage, "fold");
           states.set(fp, state);
           await this.store.addItemHistory(lineage, fp, { ...seenAt, from: row?.state ?? null, to: state, kind: "fold", mark: f.marks.get(fp) ?? "new", ...(carried.has(fp) ? { carried: true as const } : {}) });
         }
@@ -1815,6 +1832,7 @@ export class HubService {
           const row = rows.get(fp);
           if (!row) continue;
           await this.store.saveItem({ ...row, state: "resolved" });
+          this.itemStateWritten(lineage, "fold");
           await this.store.addItemHistory(lineage, fp, { ...seenAt, from: row.state, to: "resolved", kind: "fold", mark: "resolved" });
         }
         // RL-10: an item whose target repo changed moves its open finding steps (before the resolved sync).
@@ -1949,6 +1967,7 @@ export class HubService {
     if (d.disposition === "deferred" && d.until) next.until = d.until;
     if (d.disposition === "accepted" && d.link) next.link = d.link;
     await this.store.saveItem(next);
+    this.itemStateWritten(lineage, "disposition");
     await this.store.addItemHistory(lineage, d.fingerprint, {
       ...seenAt,
       from: row.state,
@@ -2599,6 +2618,7 @@ export class HubService {
       else delete next.dismissedEh;
       if (to !== "deferred") delete next.until;
       await this.store.saveItem(next);
+      this.itemStateWritten(d.lineage, "revert");
       await this.store.addItemHistory(d.lineage, fp, {
         at: now,
         goal: step.goal,
@@ -7825,6 +7845,7 @@ export class HubService {
       const now = this.now();
       const by = actor.userId;
       await this.store.saveItem({ ...row, state: "resolved" });
+      this.itemStateWritten(lineage, "resolve");
       const text = `resolved by ${by}: ${evidence}`;
       const closed: ClosedStep[] = [];
       for (const { goal, step } of ix.get(fp) ?? []) {
@@ -7878,6 +7899,7 @@ export class HubService {
         byGoal.set(s.goal, priors);
       }
       await this.store.saveItem({ ...row, state: to });
+      this.itemStateWritten(lineage, "reopen");
       const text = `reopened by ${by}: ${reason}`;
       for (const [goalId, priors] of byGoal) {
         const steps = await this.store.listSteps({ goal: goalId });
@@ -8278,6 +8300,85 @@ export class HubService {
     }
     await this.supersedeReviews(nowReady.filter((id) => before.find((x) => x.id === id)?.state === "blocked"), now);
     return skipped;
+  }
+
+  /**
+   * RL-42 (inside `goalTx`): each ready debrief step whose lineage is in `written` (every ready debrief
+   * when undefined) is closed when nothing is left to decide in it (`autoCloseDebrief`).
+   */
+  private async autoCloseDebriefs(written: ReadonlyMap<string, AutoCloseCause>, now: number): Promise<void> {
+    for (const seen of await this.store.listSteps({ state: "ready" })) {
+      if (!isDebrief(seen.policy)) continue;
+      const goal = await this.store.getGoal(seen.goal);
+      if (!goal) continue;
+      const steps = await this.store.listSteps({ goal: goal.id });
+      const step = steps.find((x) => x.id === seen.id);
+      if (!step) continue;
+      const lineage = (await this.debriefSet(step, goal, steps)).lineage;
+      const cause = lineage !== undefined ? written.get(lineage) : undefined;
+      if (cause !== undefined) await this.autoCloseDebrief(goal, step, steps, cause, now);
+    }
+  }
+
+  /** RL-42 REQ-DAC-5: once per process, in its first tick as leader: every ready debrief, one transaction each. */
+  private async debriefBackfill(now: number): Promise<void> {
+    if (this.debriefBackfilled) return;
+    this.debriefBackfilled = true;
+    for (const seen of await this.store.listSteps({ state: "ready" })) {
+      if (!isDebrief(seen.policy)) continue;
+      try {
+        await this.goalTx(async () => {
+          const step = await this.store.getStep(seen.id);
+          const goal = step ? await this.store.getGoal(step.goal) : undefined;
+          if (!step || !goal) return;
+          await this.autoCloseDebrief(goal, step, await this.store.listSteps({ goal: goal.id }), "backfill", now);
+        });
+      } catch (e) {
+        process.stderr.write(`hub tick failed: ${errorText(e)}\n`);
+      }
+    }
+  }
+
+  /**
+   * RL-42 REQ-DAC-1 to -3, -7, -8: a ready debrief of an open goal with at least one debrief item, no
+   * item left to decide (its debrief data's `items`, as `GET /v1/debriefs` counts them) and no item
+   * decided in it is done, and its goal goes on as after a done step. Returns whether it closed it.
+   */
+  private async autoCloseDebrief(goal: Goal, cur: Step, before: readonly Step[], cause: AutoCloseCause, now: number): Promise<boolean> {
+    if (cur.state !== "ready" || !isDebrief(cur.policy) || goal.state === "done" || goal.state === "dropped") return false;
+    const set = await this.debriefSet(cur, goal, before);
+    if (!set.lineage) return false;
+    const rows = await this.rowsOf(set.lineage, set.fps);
+    if (!rows.length) return false;
+    if ((await this.debriefData(cur, goal, before)).items.length) return false;
+    for (const row of rows) {
+      const changed = (await this.store.itemHistory(set.lineage, row.fp)).filter((e) => e.to !== e.from).at(-1);
+      if (changed?.step === cur.id) return false;
+    }
+    const n = rows.length;
+    const summary = `auto-closed: no items left to decide (${n} decided elsewhere)`;
+    const done: Step = { ...cur, state: "done", outcome: "done", summary, updatedAt: now };
+    if (!(await this.store.saveStepIf(done, cur))) return false;
+    await this.emit({ at: now, type: "step.done", goal: goal.id, step: cur.id, payload: { summary, by: "hub", reason: "auto-closed", decided: n, cause } });
+    await this.store.addNote({ step: cur.id, user: goal.ownerId, text: `auto-closed by the hub: no items left to decide (${n} decided elsewhere; cause ${cause})`, at: now });
+    await this.emit({ at: now, type: "step.noted", user: goal.ownerId, goal: goal.id, step: cur.id });
+    let all = before.map((s) => (s.id === cur.id ? done : s));
+    const settled = await this.settleSteps(all, now);
+    all = all.map((s) => settled.changed.find((x) => x.id === s.id) ?? s);
+    const others = endOffersLeavingReady(before, settled.changed, now);
+    await this.store.saveSteps(others.steps);
+    await this.emitOffersEnded(undefined, others.ended);
+    const nowReady = settled.changed.filter((s) => s.state === "ready").map((s) => s.id);
+    for (const id of nowReady) await this.emitReady(goal.id, id);
+    await this.emitSkipped(goal.id, settled.skipped, now);
+    await this.sinkAfter(goal, all, [cur.id, ...settled.skipped], now);
+    if (HubService.goalComplete(goal, all)) {
+      const doneGoal: Goal = { ...goal, state: "done", updatedAt: now };
+      await this.store.saveGoal(doneGoal);
+      await this.markGoalDone(doneGoal, now);
+    }
+    await this.supersedeReviews(nowReady.filter((id) => before.find((x) => x.id === id)?.state === "blocked"), now);
+    return true;
   }
 
   /** RL-31 REQ-SKIP-4 tick: a skip_on_fail stage with start_within that waited ready, or stayed paused, that long is skipped. */
@@ -8764,6 +8865,10 @@ export class HubService {
   }
 
   private lastPrune = 0;
+  /** RL-42: the item writes of the current `goalTx`, by lineage. */
+  private readonly itemWrites = new AsyncLocalStorage<Map<string, AutoCloseCause>>();
+  /** RL-42: whether this process ran the debrief auto-close backfill (its first tick as leader). */
+  private debriefBackfilled = false;
   /** RL-1: when artifact content was last pruned (undefined: not since start). */
   private lastArtifactPrune: number | undefined;
 
@@ -8815,6 +8920,8 @@ export class HubService {
         await this.reportBack(s, o, "offer_expired", `MESH: the offer of ${s.id} "${s.title}" to ${name} expired (not accepted within ${Math.round(expiry / 60_000)} min). It is ready again.`);
       }
     });
+    // RL-42: empty debriefs left by an older hub, once per process.
+    await this.debriefBackfill(now);
     // RL-15: debrief SLAs.
     await this.debriefSlaTick(now);
     // RL-31: skip_on_fail stages that did not start or stayed paused too long.
