@@ -23,6 +23,19 @@ export const PACK_ARG_CHARS = 500;
 /** The pack log is cut to its last 1 MB when the proxy starts (REQ-PK-7). */
 export const PACK_LOG_BYTES = 1024 * 1024;
 
+/**
+ * The environment of a pack's server (REQ-PK-7): the SDK default names (`getDefaultEnvironment`),
+ * the pack's `env`, and each `inherit` name that `from` has. Nothing else, so no `MESH_` name.
+ */
+export function packServerEnv(env: Record<string, string>, inherit: readonly string[], from: Record<string, string | undefined>): Record<string, string> {
+  const out: Record<string, string> = { ...getDefaultEnvironment(), ...env };
+  for (const n of inherit) {
+    const v = from[n];
+    if (typeof v === "string") out[n] = v;
+  }
+  return out;
+}
+
 /** One entry of `<aideDir>/packs.json` (REQ-AD-14). */
 const PacksFileEntry = z.object({
   name: z.string(),
@@ -122,12 +135,7 @@ export async function runPackProxy(o: PackProxyOptions): Promise<void> {
   };
 
   const start = async (e: PacksFileEntry, folder: string): Promise<Client> => {
-    const childEnv: Record<string, string> = { ...getDefaultEnvironment(), ...e.env };
-    for (const n of e.inherit) {
-      const v = env[n];
-      if (typeof v === "string") childEnv[n] = v;
-    }
-    const transport = new StdioClientTransport({ command: e.command, args: e.args, env: childEnv, cwd: folder, stderr: "pipe" });
+    const transport = new StdioClientTransport({ command: e.command, args: e.args, env: packServerEnv(e.env, e.inherit, env), cwd: folder, stderr: "pipe" });
     transport.stderr?.on("data", (d: Buffer) => {
       try {
         appendFileSync(logFile, d);
