@@ -711,20 +711,33 @@ export function confirmTooLongText(id: number): string {
   return `the text does not fit; widen the terminal or run: mesh aide notes --confirm i${id} · n reject · any other key cancels`;
 }
 
-/** RL-45-diff-tui r1 M1: the wrapped confirm line shows all its text at `width`. Only then `y` keeps. */
-export function confirmFits(text: string, width: number): boolean {
-  return wrapText(text, width).length <= CONFIRM_MAX_LINES;
+/**
+ * The most confirm lines the panel shows in full. The confirm line is the end of the footer, and on a
+ * short terminal the panel keeps the last `height` lines (`aideLayout`), so at most `height` of them.
+ */
+function confirmRoom(height: number | undefined): number {
+  return height === undefined ? CONFIRM_MAX_LINES : Math.max(0, Math.min(CONFIRM_MAX_LINES, height));
 }
 
 /**
- * REQ-TU-3: the lines of a confirm line at `width`. An instruction confirm (`id` given) that does not
- * fit shows its first lines and then `confirmTooLongText(id)`, so `y` is never offered on a cut text.
+ * RL-45-diff-tui r1 M1 and r2 N2: the wrapped confirm line shows all its text at `width` on a panel
+ * of `height` rows. Only then `y` keeps.
  */
-export function confirmLines(text: string, width: number, id?: number): string[] {
+export function confirmFits(text: string, width: number, height?: number): boolean {
+  return wrapText(text, width).length <= confirmRoom(height);
+}
+
+/**
+ * REQ-TU-3: the lines of a confirm line at `width` on a panel of `height` rows. An instruction
+ * confirm (`id` given) that does not fit shows its first lines and then `confirmTooLongText(id)`, so
+ * `y` is never offered on a cut text.
+ */
+export function confirmLines(text: string, width: number, id?: number, height?: number): string[] {
+  const room = confirmRoom(height);
   const wrapped = wrapText(text, width);
-  if (wrapped.length <= CONFIRM_MAX_LINES || id === undefined) return wrapped.slice(0, CONFIRM_MAX_LINES);
+  if (wrapped.length <= room || id === undefined) return wrapped.slice(0, room);
   const tail = wrapText(confirmTooLongText(id), width);
-  return [...wrapped.slice(0, Math.max(0, CONFIRM_MAX_LINES - tail.length)), ...tail].slice(0, CONFIRM_MAX_LINES);
+  return [...wrapped.slice(0, Math.max(0, room - tail.length)), ...tail].slice(0, room);
 }
 
 /** REQ-TU-3: the confirm line of a pending entry (the full text; the panel wraps it). */
@@ -794,7 +807,7 @@ export function aideLayout(v: AideFrame): { lines: string[]; maxScroll: number }
     pending.forEach((e, i) => head.push(cut(`${sel(i + 1)}i${e.id} ${e.op === "forget" ? `forget i${e.target ?? "?"}` : "instruct"} ${cleanLine(e.text)}`)));
   }
   head.push("TURNS");
-  const confirm = v.confirm ? confirmLines(v.confirm, v.width, v.confirmId) : undefined;
+  const confirm = v.confirm ? confirmLines(v.confirm, v.width, v.confirmId, v.height) : undefined;
   const footer = [...noticeLines(v), ...(v.status ? [cut(v.status)] : []), ...(confirm ? confirm.map((l) => paint(C.bold, l)) : [paint(C.dim, cut(AIDE_FOOTER))])];
   const room = Math.max(0, v.height - footer.length - head.length);
   const body = turnLines(v.turns, v.width, v.now);

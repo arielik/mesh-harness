@@ -858,8 +858,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
             status = `not decided: i${c.id}`;
             return draw();
           }
-          // RL-45-diff-tui r1 M1: `y` keeps only a text that the confirm line showed in full.
-          if (k === "y" && !confirmFits(c.text, out.columns ?? 100)) {
+          // RL-45-diff-tui r1 M1, r2 N2: `y` keeps only a text that the confirm line showed in full.
+          if (k === "y" && !confirmFits(c.text, out.columns ?? 100, out.rows ?? 30)) {
             status = `not decided: i${c.id}; ${confirmTooLongText(c.id).split(" · ")[0]}`;
             return draw();
           }
