@@ -21,7 +21,7 @@ describe("dispatch", () => {
   });
 
   it("prints the version", async () => {
-    expect(await run(["--version"])).toEqual({ code: 0, output: "features: items-reopen items-resolve\n1.2.3" });
+    expect(await run(["--version"])).toEqual({ code: 0, output: "features: items-reopen items-resolve run-watch\n1.2.3" });
   });
 
   it("runs a known command and returns its exit code", async () => {
