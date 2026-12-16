@@ -742,6 +742,10 @@ export class HeadlessRuns {
       let ended = false;
       for (const run of [...this.runs.values()]) {
         if (run.state !== "running") continue;
+        // A run still being started is left to its start: it registers its session and sends its own
+        // `started` report (RL-7). A reconcile meanwhile would send that report a second time, or end
+        // the run before the hub heard it started. The next reconcile takes it over.
+        if (this.starting.has(run.runId)) continue;
         const cur = this.runs.get(run.runId) as RunFile;
         if (cur.endedAt === undefined) {
           if (!this.end(cur).startedDone) await this.reportStarted(cur);

@@ -32,7 +32,7 @@ afterEach(() => {
 
 describe("columns", () => {
   it("defaults to name, repo, step, status, ctx, age", () => {
-    expect(DEFAULT_COLUMNS).toStrictEqual(["name", "repo", "step", "status", "ctx", "age"]);
+    expect(DEFAULT_COLUMNS).toStrictEqual(["name", "repo", "status", "ctx", "age"]);
   });
 
   it("parses a list, adds STATUS when missing and refuses an unknown key", () => {
@@ -69,8 +69,8 @@ describe("columns", () => {
 
   it("renders a row of fixed-width cells with a header", () => {
     const lines = render({ sessions: [s({ name: "planner", ctxTokens: 92_400, model: "claude-opus-5-5" })], messages: [], now: NOW, width: 100, height: 10, header: "H", color: false });
-    expect(lines[2]).toBe("    NAME        REPO              STEP          STATUS                                     CTX   AGE");
-    expect(lines[4]).toBe("  ○ planner     sdn-architectur…  —             done: Docs updated.                        92k    1m");
+    expect(lines[2]).toBe("    NAME        REPO              STATUS                                                   CTX   AGE");
+    expect(lines[4]).toBe("  ○ planner     sdn-architectur…  done: Docs updated.                                      92k    1m");
   });
 
   it("shows the session label in NAME when REPO is hidden, and keeps hidden marks in STATUS", () => {
