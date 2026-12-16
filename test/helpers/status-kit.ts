@@ -162,9 +162,11 @@ export interface StatusWorld extends AttWorld {
 export async function statusWorld(): Promise<StatusWorld> {
   const a = await attentionWorld();
   const w = a.k.w;
-  const ann = await w.person("ann", "svc");
-  const root = await w.person("root", "svc");
-  const bob = await w.person("bob", "svc");
+  // Each daemon is a machine of its own: the World's default install id of ann (`inst-ann-1`) is the
+  // one attention-kit gave ann's synced machine, and the daemon's first sync would unlist s-ny and s-ny2.
+  const ann = await w.person("ann", "svc", { install: "inst-ann-daemon" });
+  const root = await w.person("root", "svc", { install: "inst-root-daemon" });
+  const bob = await w.person("bob", "svc", { install: "inst-bob-daemon" });
   await w.flush();
   return { ...a, ann, root, bob };
 }

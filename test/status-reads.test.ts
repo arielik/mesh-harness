@@ -308,6 +308,9 @@ describe("RL-43 AC-5 offline and timeouts", { timeout: 120_000 }, () => {
   it("RL-43 AC-5 hub offline: daemon views as before, runs local, other hub views offline", async () => {
     const { k, ann, G2, P1 } = await world();
     await k.w.goOffline(ann);
+    // The daemon's link learns that the hub is gone at its next hub call (here its flush, as the
+    // background loop does); sessions and status report the link's state and never call the hub.
+    await k.w.flush();
     for (const view of ["sessions", "status"]) {
       const r = await ok(ann, view);
       expect(r.offline, view).toBe(true);
