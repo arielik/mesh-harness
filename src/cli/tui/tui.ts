@@ -14,10 +14,14 @@ import {
   AIDE_NOTICE,
   aideHeaderPart,
   aideLayout,
+  cleanLine,
+  confirmFits,
+  confirmTooLongText,
   hubHost,
   hubOrigin,
   instructionConfirmText,
   isAide,
+  panelHeader,
   labelsLine,
   loginCase,
   loginNotice,
@@ -175,7 +179,12 @@ export function aideAskError(e: unknown): string {
     if (e.body.code === "aide-off") return AIDE_OFF_TEXT;
     if (e.status === 404 && e.body.code === undefined) return OLD_AIDE_DAEMON;
   }
-  return e instanceof Error ? e.message : String(e);
+  return daemonErrorText(e);
+}
+
+/** REQ-TU-7 (RL-45-diff-tui r1 N2): an error text from the daemon, cleaned, as one line. */
+export function daemonErrorText(e: unknown): string {
+  return cleanLine(e instanceof Error ? e.message : String(e));
 }
 
 /* eslint-disable no-control-regex -- the ask prompt drops terminal controls on purpose */
@@ -259,6 +268,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   /** RL-45: the last `GET /local/aide` reply (undefined: none, or the read failed); `aideMissing`: the daemon has no such route. */
   let aide: AideView | undefined;
   let aideMissing = false;
+  /** RL-45-diff-tui r1 N3: the daemon has `GET /local/aide` but not its turns route (RL-44). */
+  let aideTurnsMissing = false;
   /** RL-45 REQ-TU-4: `lastTurn` of the last reply (`id:state`); null until the first reply (the baseline). */
   let aideBase: string | null = null;
   let aideNoticeUntil = 0;
@@ -307,7 +318,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const aidePart = aideShown() && aide ? aideHeaderPart(aide, now) : undefined;
     const aideNotice = !aideOpen && now < aideNoticeUntil ? (color ? `\x1b[32m\x1b[1m${AIDE_NOTICE}\x1b[0m` : AIDE_NOTICE) : undefined;
     const extra = { notice, login, aideNotice, confirm: confirm?.text };
-    const header = opts.header + hubTag + (aidePart ? ` · ${aidePart.text}` : "");
+    // REQ-TU-4: the aide part is dim when 0 on every panel (RL-45-diff-tui r1 N5).
+    const header = panelHeader(opts.header + hubTag, aidePart, color);
     // RL-45 REQ-TU-2: a prompt opened on a panel takes the panel's last line.
     const write = (lines: string[]) => {
       if (prompt && lines.length) lines[lines.length - 1] = promptLine(prompt.label, prompt.value, width);
@@ -320,7 +332,22 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     }
     if (aideOpen) {
       aideCursor = Math.min(aideCursor, pendingInstructions(aideNotes).length);
-      const r = aideLayout({ width, height: out.rows ?? 30, header, now, color, aide, turns: aideTurnList, notes: aideNotes, cursor: aideCursor, scroll: aideScroll, status, ...extra });
+      const r = aideLayout({
+        width,
+        height: out.rows ?? 30,
+        header: opts.header + hubTag,
+        headerAide: aidePart,
+        now,
+        color,
+        aide,
+        turns: aideTurnList,
+        notes: aideNotes,
+        cursor: aideCursor,
+        scroll: aideScroll,
+        status,
+        ...extra,
+        confirmId: confirm?.kind === "instruction" ? confirm.id : undefined,
+      });
       aideMaxScroll = r.maxScroll;
       aideScroll = Math.min(aideScroll, r.maxScroll);
       return write(r.lines);
@@ -494,8 +521,14 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   const loadAideLists = async () => {
     try {
       aideTurnList = (await client.aideTurns({ limit: 10 })).turns;
+      aideTurnsMissing = false;
     } catch (e) {
-      status = e instanceof Error ? e.message : String(e);
+      aideTurnList = [];
+      // RL-45-diff-tui r1 N3: a daemon without the turns route (404 with no code) is said once.
+      if (e instanceof DaemonHttpError && e.status === 404 && e.body.code === undefined) {
+        if (!aideTurnsMissing) status = OLD_AIDE_DAEMON;
+        aideTurnsMissing = true;
+      } else status = daemonErrorText(e);
     }
     try {
       aideNotes = await client.aideNotes();
@@ -517,6 +550,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     aideOpen = false;
     aideTurnList = [];
     aideNotes = undefined;
+    aideTurnsMissing = false;
     stopAideTimers();
   };
 
@@ -824,11 +858,16 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
             status = `not decided: i${c.id}`;
             return draw();
           }
+          // RL-45-diff-tui r1 M1: `y` keeps only a text that the confirm line showed in full.
+          if (k === "y" && !confirmFits(c.text, out.columns ?? 100)) {
+            status = `not decided: i${c.id}; ${confirmTooLongText(c.id).split(" · ")[0]}`;
+            return draw();
+          }
           try {
             const r = await client.instructionDecide(c.id, k === "y" ? "keep" : "reject");
             status = `i${c.id} ${r.result ?? (k === "y" ? "kept" : "rejected")}`;
           } catch (e) {
-            status = e instanceof Error ? e.message : String(e);
+            status = daemonErrorText(e);
           }
           await loadAideLists();
           return draw();
@@ -936,7 +975,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         if (aide === undefined && !aideMissing) {
           const err = await loadAide();
           if (err !== undefined && !aideMissing && key === "T") {
-            status = err instanceof Error ? err.message : String(err);
+            status = daemonErrorText(err);
             return draw();
           }
         }

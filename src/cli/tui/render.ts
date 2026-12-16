@@ -571,6 +571,19 @@ function headLine(text: string, aide: { text: string; dim: boolean } | undefined
   return `${C.bold}${text}${C.reset}${C.dim}${part}${C.reset}${line.slice(text.length + part.length)}`;
 }
 
+/**
+ * REQ-TU-4: the header of a panel with the aide part (dim when `aide.dim` and `color`). With no aide
+ * part the header is as before RL-45. `width` cuts the line (the aide panel); the dim form is used
+ * only when the line fits.
+ */
+export function panelHeader(text: string, aide: { text: string; dim: boolean } | undefined, color: boolean, width?: number): string {
+  const part = aide ? ` · ${aide.text}` : "";
+  const fits = width === undefined || textWidth(text + part) <= width;
+  if (!fits) return cell(text + part, width ?? 0).trimEnd();
+  if (!aide || !aide.dim || !color) return text + part;
+  return `${text}${C.dim}${part}${C.reset}`;
+}
+
 /** A prompt line with its cursor: the end of a long value, so the line stays in the width. */
 export function promptLine(label: string, value: string, width: number): string {
   const line = `${label}${value}▌`;
@@ -588,14 +601,16 @@ const DROP_CHARS = /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\u
 /**
  * REQ-TU-7: a daemon text as lines that are safe to write: split on line breaks, then on each line
  * the steps of RL-44 `stripUnsafe` (sequences first, then a tab, U+2028 and U+2029 become a space,
- * then the other control characters and the hide set go). No cut.
+ * then the other control characters and the hide set go). No cut. This is a copy of RL-44
+ * `stripUnsafe`, because the base of this branch does not have it; at the merge into
+ * `feat/aide-session` it becomes `stripUnsafe` per line (RL-45-diff-tui r1 N1).
  */
 export function cleanLines(text: string): string[] {
   return text.split(/\r\n|\n|\r/).map((l) => l.replace(OSC_SEQ, "").replace(CSI_SEQ, "").replace(SPACE_CHARS, " ").replace(DROP_CHARS, ""));
 }
 
 /** One cleaned line (line breaks become spaces). */
-function cleanLine(text: string): string {
+export function cleanLine(text: string): string {
   return cleanLines(text).join(" ");
 }
 
@@ -688,6 +703,30 @@ export function pendingInstructions(notes: AideNotes | undefined): AideInstructi
   return (notes?.instructions ?? []).filter((i) => i.state === "pending");
 }
 
+/** REQ-TU-3: the most lines the confirm line of a pending entry takes. */
+export const CONFIRM_MAX_LINES = 6;
+
+/** RL-45-diff-tui r1 M1: the end of a confirm line whose text does not fit; `y` is not offered. */
+export function confirmTooLongText(id: number): string {
+  return `the text does not fit; widen the terminal or run: mesh aide notes --confirm i${id} · n reject · any other key cancels`;
+}
+
+/** RL-45-diff-tui r1 M1: the wrapped confirm line shows all its text at `width`. Only then `y` keeps. */
+export function confirmFits(text: string, width: number): boolean {
+  return wrapText(text, width).length <= CONFIRM_MAX_LINES;
+}
+
+/**
+ * REQ-TU-3: the lines of a confirm line at `width`. An instruction confirm (`id` given) that does not
+ * fit shows its first lines and then `confirmTooLongText(id)`, so `y` is never offered on a cut text.
+ */
+export function confirmLines(text: string, width: number, id?: number): string[] {
+  const wrapped = wrapText(text, width);
+  if (wrapped.length <= CONFIRM_MAX_LINES || id === undefined) return wrapped.slice(0, CONFIRM_MAX_LINES);
+  const tail = wrapText(confirmTooLongText(id), width);
+  return [...wrapped.slice(0, Math.max(0, CONFIRM_MAX_LINES - tail.length)), ...tail].slice(0, CONFIRM_MAX_LINES);
+}
+
 /** REQ-TU-3: the confirm line of a pending entry (the full text; the panel wraps it). */
 export function instructionConfirmText(e: AideInstruction, notes: AideNotes | undefined): string {
   const end = `? (pending since ${hhmm(e.at)}, from a${e.from === "agent" ? "n" : ""} ${e.from} turn) y keep · n reject · any other key cancels`;
@@ -737,6 +776,10 @@ export interface AideFrame {
   login?: string | undefined;
   aideNotice?: string | undefined;
   confirm?: string | undefined;
+  /** The id of the pending entry that the confirm line decides (an instruction confirm). */
+  confirmId?: number | undefined;
+  /** REQ-TU-4: the aide part of the header line. */
+  headerAide?: { text: string; dim: boolean } | undefined;
 }
 
 /** REQ-TU-3: the panel's lines and the largest scroll the turn text allows. */
@@ -744,14 +787,14 @@ export function aideLayout(v: AideFrame): { lines: string[]; maxScroll: number }
   const paint = (code: string, t: string) => (v.color ? `${code}${t}${C.reset}` : t);
   const cut = (t: string) => (textWidth(t) <= v.width ? t : cell(t, v.width).trimEnd());
   const sel = (i: number) => (i === v.cursor ? "› " : "  ");
-  const head = [cut(v.header), "", paint(C.bold, cut(`${sel(0)}${v.aide ? aideStateLine(v.aide, v.notes) : "AIDE loading…"}`))];
+  const head = [panelHeader(v.header, v.headerAide, v.color, v.width), "", paint(C.bold, cut(`${sel(0)}${v.aide ? aideStateLine(v.aide, v.notes) : "AIDE loading…"}`))];
   const pending = pendingInstructions(v.notes);
   if (pending.length) {
     head.push(`PENDING INSTRUCTIONS (${pending.length})`);
     pending.forEach((e, i) => head.push(cut(`${sel(i + 1)}i${e.id} ${e.op === "forget" ? `forget i${e.target ?? "?"}` : "instruct"} ${cleanLine(e.text)}`)));
   }
   head.push("TURNS");
-  const confirm = v.confirm ? wrapText(v.confirm, v.width).slice(0, 6) : undefined;
+  const confirm = v.confirm ? confirmLines(v.confirm, v.width, v.confirmId) : undefined;
   const footer = [...noticeLines(v), ...(v.status ? [cut(v.status)] : []), ...(confirm ? confirm.map((l) => paint(C.bold, l)) : [paint(C.dim, cut(AIDE_FOOTER))])];
   const room = Math.max(0, v.height - footer.length - head.length);
   const body = turnLines(v.turns, v.width, v.now);
