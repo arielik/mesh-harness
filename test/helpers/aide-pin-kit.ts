@@ -59,6 +59,8 @@ export interface Box {
   aide: unknown;
   windows: Window[];
   killed: { pane: string; socket: string | undefined }[];
+  /** Background shells per pid, as the daemon's `shells` dep sees them (empty: none). */
+  shells: Map<number, number>;
 }
 
 export interface BoxOptions {
@@ -110,7 +112,7 @@ export class Pk {
       aideHome: join(base, "daemon-data", "mesh", "aide-home"),
     };
     for (const d of [paths.stateDir, paths.configDir, paths.claudeConfigDir]) mkdirSync(d, { recursive: true });
-    const box = { nick, paths, aide: o.aide ?? { enabled: true }, windows: [], killed: [] } as unknown as Box;
+    const box = { nick, paths, aide: o.aide ?? { enabled: true }, windows: [], killed: [], shells: new Map() } as unknown as Box;
     const hostname = `ann-${nick}`;
     let solo: Credentials | undefined;
     if (o.solo) {
@@ -132,6 +134,7 @@ export class Pk {
         return true;
       },
       aideEndGraceMs: 0,
+      shells: (pids: readonly number[]) => new Map(pids.flatMap((p) => (box.shells.has(p) ? [[p, box.shells.get(p) as number] as const] : []))),
       ...(o.pinWaitMs !== undefined ? { aidePinWaitMs: o.pinWaitMs } : {}),
     };
     box.p = await this.w.person("ann", "svc", {

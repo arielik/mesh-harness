@@ -192,6 +192,32 @@ describe("RL-48 AC-2 daemon: mesh aide move --here", { timeout: 30_000 }, () => 
     expect(end.reason).toBe(movedAway(B));
   });
 
+  it("test_AC2_ask_queued_while_a_move_waits_is_not_pasted_when_the_session_turns_idle_without_a_Stop", async () => {
+    // Review RL-48-diff-r1 N3 (a): the turn's Stop leaves a background shell, so the session stays
+    // `working` and the move waits. A reconcile then sees the session idle: no paste of the queued ask.
+    k = await Pk.start();
+    const A = await k.box("desk");
+    const B = await k.box("lap");
+    expect((await k.ask(A, "long one?")).status).toBe(202);
+    await k.bind(A, 4106);
+    await k.until(() => A.p.pastes.some((x) => x.text.includes("long one?")), "the ask pasted");
+    expect((await k.local(B, "POST", "/local/aide/move", {})).status).toBe(200);
+    await k.sync(A);
+    const second = await k.ask(A, "second?");
+    expect(second.status, JSON.stringify(second.json)).toBe(202);
+    A.shells.set(4106, 1);
+    await k.stopHook(A, 4106);
+    expect(sigterms(A, 4106), "the shell runs: no end at the Stop").toHaveLength(0);
+    A.shells.set(4106, 0);
+    const pastes = A.p.pastes.length;
+    await k.observeIdle(A, 4106);
+    await k.settle(300);
+    expect(A.p.pastes.slice(pastes).map((x) => x.text)).toStrictEqual([]);
+    // The move ends the idle aide instead, and the queued ask is dropped.
+    await k.until(() => sigterms(A, 4106).length === 1, "SIGTERM at the idle moment");
+    expect((await k.turns(A)).find((x) => x.id === second.json.turn)).toMatchObject({ state: "dropped", reason: "the aide moved to lap" });
+  });
+
   it("test_AC2_running_turn_ends_at_the_latest_2_minutes_after_the_sync", async () => {
     k = await Pk.start({ fakeTimers: true });
     const A = await k.box("desk");
@@ -565,6 +591,29 @@ describe("RL-48 AC-10 the claim runs for every start", { timeout: 60_000 }, () =
     await k.advance(MIN + 1_000);
     await k.until(() => A.windows.length === 2, "the crash restart");
     expect(k.pinCalls(A, n0)).toStrictEqual([k.claimPath(A)]);
+  });
+
+  it("test_AC10_refused_start_during_a_back_off_clears_restartAt_and_claims_no_more", async () => {
+    // Review RL-48-diff-r1 N3 (b): `mesh aide start` refused during a crash back-off clears the
+    // back-off; its timer then claims no more.
+    k = await Pk.start({ fakeTimers: true });
+    const A = await k.box("desk");
+    const B = await k.box("lap");
+    await k.idleAide(A, 4503);
+    await k.sessionEnd(A, 4503);
+    await k.until(async () => (await k?.state(A))?.restartAt !== undefined, "the back-off");
+    // The pin moves to the second (on the hub only; the first has not synced since).
+    expect((await k.hubClaim(B, true)).status).toBe(200);
+    const n0 = A.p.requests.length;
+    const r = await k.local(A, "POST", "/local/aide/start", {});
+    expect(r.status, JSON.stringify(r.json)).toBe(409);
+    expect(r.json.code).toBe("aide-elsewhere");
+    expect(k.pinCalls(A, n0)).toStrictEqual([k.claimPath(A)]);
+    expect((await k.state(A)).restartAt).toBeUndefined();
+    await k.advance(MIN + 1_000);
+    await k.settle(300);
+    expect(k.pinCalls(A, n0), "no second claim after the back-off").toStrictEqual([k.claimPath(A)]);
+    expect(A.windows).toHaveLength(1);
   });
 
   it("test_AC10_refused_start_in_down_leaves_down_and_the_crash_list", async () => {
