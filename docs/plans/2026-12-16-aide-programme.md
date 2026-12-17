@@ -119,6 +119,8 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
   and :865, assign.test.ts:774). Cause of :865 was a code fault (an expired digest ask could be pasted).
 - Fix b257f85 (code), 80c834f, 65ecda1 (tests), then v0.1.69 (RL-48) landed 1c7e210: CI and release green.
 - Handed off 0.1.68 and 0.1.69 to mesh-ai (deploy 0.1.69, hub first, `aide-pin`).
+- Lab: hub v0.1.67 (DEPLOY-267) and v0.1.69 (DEPLOY-268, v0.1.68 skipped) live; arthas daemon at 0.1.69.
+  MA-1 lab checks wait for the owner's `meshctl login`.
 - **Releases 1-6 done.** Open after release:
   - RL-45 AC-19 manual tmux run with a logged-in Claude: ask the owner before using their login.
   - Later fixes recorded: RL-48 N2 (stale sync reply); RL-46 red-team harness F1-F3; the update gate's
