@@ -223,7 +223,8 @@ session or its claim of the step. A `take` leaves no mark at the hub, and a goal
 clears only a stick leaves no mark either.
 
 **The hub mark.** The hub writes `proposedBy` (`aide/<sid>`) into the events of a confirmed hub
-write, and adds `(proposed by your aide)` to the message of an offer.
+write, and adds `(proposed by your aide)` to the message of an offer and of a stop of a headless
+run.
 The mark is a label, not proof: any process of yours can send the same header.
 
 **The in-session refusal is best effort.** `mesh proposal confirm` refuses to run inside a tracked
