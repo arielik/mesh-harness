@@ -477,11 +477,11 @@ describe("RL-31 stage policy keys", () => {
     const row = (severity: string) => ({ severity }) as never;
     const d = (disposition: string, until?: string) => ({ fingerprint: "aaaaaaaaaaaaaaaa", disposition, reason: "r", ...(until ? { until } : {}) }) as never;
     const p = { may_decide: ["S3", "S4"], max_defer_days: 14 } as StepPolicy;
-    expect(stageCapProblem(p, row("S2"), d("accepted"), "2026-12-05", "G1.deputy")).toBe("G1.deputy may not decide S2 items (may_decide: S3, S4)");
-    expect(stageCapProblem(p, row("S3"), d("deferred", "2026-12-20"), "2026-12-05", "G1.deputy")).toBe("until 2026-12-20 is outside 1 to 14 days from 2026-12-05");
-    expect(stageCapProblem(p, row("S3"), d("deferred", "2026-12-05"), "2026-12-05", "G1.deputy")).toBe("until 2026-12-05 is outside 1 to 14 days from 2026-12-05");
-    expect(stageCapProblem(p, row("S3"), d("deferred", "2026-12-19"), "2026-12-05", "G1.deputy")).toBeUndefined();
-    expect(stageCapProblem({} as StepPolicy, row("S1"), d("deferred", "2030-01-01"), "2026-12-05", "G1.deputy")).toBeUndefined();
+    expect(stageCapProblem(p, row("S2"), d("accepted"), { kind: "agent" }, "2026-12-05", "G1.deputy")).toBe("G1.deputy may not decide S2 items (may_decide: S3, S4)");
+    expect(stageCapProblem(p, row("S3"), d("deferred", "2026-12-20"), { kind: "agent" }, "2026-12-05", "G1.deputy")).toBe("until 2026-12-20 is outside 1 to 14 days from 2026-12-05");
+    expect(stageCapProblem(p, row("S3"), d("deferred", "2026-12-05"), { kind: "agent" }, "2026-12-05", "G1.deputy")).toBe("until 2026-12-05 is outside 1 to 14 days from 2026-12-05");
+    expect(stageCapProblem(p, row("S3"), d("deferred", "2026-12-19"), { kind: "agent" }, "2026-12-05", "G1.deputy")).toBeUndefined();
+    expect(stageCapProblem({} as StepPolicy, row("S1"), d("deferred", "2030-01-01"), { kind: "agent" }, "2026-12-05", "G1.deputy")).toBeUndefined();
   });
 });
 
