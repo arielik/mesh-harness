@@ -31,7 +31,8 @@ import {
   type ToolCall,
   type ToolResult,
 } from "../protocol/index.ts";
-import { AideStore, type AideLaunch, type AideTurn } from "../store/index.ts";
+import { AideSessionStore, AideStore, loadSqlite, type AideLaunch, type AideTurn, type LaunchState, type SqliteCtor } from "../store/index.ts";
+import { storedAnswer, storedQuestion } from "./aide-asks.ts";
 import { HttpError } from "./http-error.ts";
 
 /** A `pending` launch not bound within this long is `expired` (the person may sit at the trust dialog, S-f). */
@@ -77,10 +78,32 @@ export interface AideHostDeps {
   /** RL-43's read of one view (the function `GET /local/read/:view` calls). */
   readView(view: string, q: URLSearchParams): Promise<Record<string, unknown>>;
   log(line: string): void;
+  /** RL-45 REQ-AS-10: set (or remove) the role on a session record. Only the daemon sets it. */
+  setRole?(sid: string, role: "aide" | undefined): void;
+}
+
+/** RL-45: what the supervisor hears of the launches (in the synchronous step of a commit). */
+export interface AideHostEvents {
+  /** A bound launch's session ended (any mode). */
+  ended(launch: AideLaunch, session: Session | undefined): void;
+  /** After every commit, once the launches are bound, moved or ended. */
+  committed(): void;
+  /** RL-45 REQ-AS-2: the refusal of a ticket while a supervised start runs or is pending, else undefined. */
+  ticketBlock(): string | undefined;
 }
 
 /** A launch in memory, with the `realpath` of its folder (the second key compares both). */
-type Launch = AideLaunch & { real?: string | undefined };
+export type Launch = AideLaunch & { real?: string | undefined };
+
+/** RL-45: the launch steps after the checks (REQ-AD-6; REQ-AS-2 step 1). */
+export interface LaunchInput {
+  folder: string;
+  claudeVersion?: string | undefined;
+  /** The Claude config folder of the launch (the CLI's, or the daemon's for a supervised launch). */
+  claudeConfigDir: string;
+  model?: string | undefined;
+  packs: readonly AidePackEntry[];
+}
 
 /** The reply of `POST /local/aide/ticket`. */
 export interface AideTicket {
@@ -101,9 +124,79 @@ export class AideHost {
   /** Turns a tool call opened that no prompt joined yet: turn id → time of the first call. */
   private readonly callTurns = new Map<number, number>();
   private readonly deps: AideHostDeps;
+  /** RL-45: the supervisor (set by the Daemon). */
+  events: AideHostEvents | undefined;
+  /** RL-45: `node:sqlite`, loaded at `load`, so aide-session.db can be made in a hook. */
+  private sqlite: SqliteCtor | undefined;
+  private sess: AideSessionStore | undefined;
+  /** RL-45 REQ-AS-7: when the texts of old turns were last dropped. */
+  private textsPrunedAt = 0;
 
   constructor(deps: AideHostDeps) {
     this.deps = deps;
+  }
+
+  private get sessPath(): string {
+    return join(this.deps.paths.aideDir, "aide-session.db");
+  }
+
+  /**
+   * RL-45 REQ-AS-14: aide-session.db. With `make`, it is made when it does not exist (a write);
+   * without, it is opened only when it exists (a read never makes it).
+   */
+  sessionStore(make: boolean): AideSessionStore | undefined {
+    if (this.sess) return this.sess;
+    if (!this.sqlite) return undefined;
+    if (!make && !existsSync(this.sessPath)) return undefined;
+    const dir = this.deps.paths.aideDir;
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+    this.sess = AideSessionStore.open(this.sqlite, this.sessPath);
+    return this.sess;
+  }
+
+  /** aide.db when it is open. */
+  get aideStore(): AideStore | undefined {
+    return this.store;
+  }
+
+  /** Every launch in memory. */
+  allLaunches(): Launch[] {
+    return [...this.launches.values()];
+  }
+
+  launch(id: string): Launch | undefined {
+    return this.launches.get(id);
+  }
+
+  /** The newest launch (any state). */
+  newestLaunch(): Launch | undefined {
+    return [...this.launches.values()].sort((a, b) => b.createdAt - a.createdAt)[0];
+  }
+
+  /** RL-45: write a launch's state (and its end time when it ends). */
+  setLaunchState(id: string, state: LaunchState): void {
+    const l = this.launches.get(id);
+    if (!l) return;
+    if (l.state === "bound" && state !== "bound" && l.sid !== undefined && state !== "ended") this.deps.setRole?.(l.sid, undefined);
+    this.save({ ...l, state, ...(state === "ended" ? { endedAt: this.deps.now() } : {}) });
+  }
+
+  /** RL-45 REQ-AS-7: the texts of a turn (makes aide-session.db). */
+  setText(turn: number, t: { question?: string | null; answer?: string | null; source?: string; reason?: string }): void {
+    this.sessionStore(true)?.setText(turn, t);
+    const now = this.deps.now();
+    if (now - this.textsPrunedAt >= HOUR_MS) this.pruneTexts();
+  }
+
+  /** RL-45 REQ-AS-7 and REQ-AS-14: drop the texts of turns past the newest 50, and rows of turns aide.db no longer has. */
+  pruneTexts(): void {
+    const store = this.store;
+    const sess = this.sessionStore(false);
+    if (!store || !sess) return;
+    this.textsPrunedAt = this.deps.now();
+    sess.deleteOrphans(store.turnIds());
+    sess.dropTexts(store.newestTurnIds(TURN_KEEP));
   }
 
   private get dbPath(): string {
@@ -115,23 +208,32 @@ export class AideHost {
    * loaded live session has its sid, its uuid and its pid; else it is `lost`. Makes no file.
    */
   async load(sessions: readonly Session[]): Promise<void> {
+    this.sqlite = await loadSqlite();
     if (!existsSync(this.dbPath)) return;
     const store = await this.openStore();
     for (const l of store.launches()) this.remember(l);
     for (const l of this.launches.values()) {
       if (l.state !== "bound") continue;
       const ok = sessions.some((s) => s.state !== "ended" && s.sid === l.sid && s.claudeSessionIds.includes(l.id) && s.pid === l.pid);
-      if (!ok) this.save({ ...l, state: "lost" });
+      if (!ok) {
+        this.save({ ...l, state: "lost" });
+        // RL-45 REQ-AS-10: the role goes with a lost binding.
+        if (l.sid !== undefined) this.deps.setRole?.(l.sid, undefined);
+      }
     }
+    this.sessionStore(false);
+    this.pruneTexts();
   }
 
   close(): void {
     this.store?.close();
     this.store = undefined;
+    this.sess?.close();
+    this.sess = undefined;
   }
 
   /** Open aide.db once: two first tickets at the same time share one open (review lc2 r1 N6). */
-  private async openStore(): Promise<AideStore> {
+  async openStore(): Promise<AideStore> {
     if (this.store) return this.store;
     this.opening ??= (async () => {
       const dir = this.deps.paths.aideDir;
@@ -178,7 +280,7 @@ export class AideHost {
     for (const l of this.launches.values()) if (l.state === "pending" && now - l.createdAt > AIDE_BIND_MS) this.save({ ...l, state: "expired" });
   }
 
-  private pending(): Launch[] {
+  pending(): Launch[] {
     this.expire();
     return [...this.launches.values()].filter((l) => l.state === "pending");
   }
@@ -203,7 +305,7 @@ export class AideHost {
   }
 
   /** The bound launch whose session is live (at most one). */
-  private role(): { launch: Launch; session: Session } | undefined {
+  role(): { launch: Launch; session: Session } | undefined {
     for (const l of this.launches.values()) {
       if (l.state !== "bound") continue;
       const s = this.live(l.sid);
@@ -229,50 +331,81 @@ export class AideHost {
     const now = this.deps.now();
     for (const l of this.pending()) {
       const s = sessions.find((x) => x.state !== "ended" && x.pid !== undefined && x.claudeSessionIds.includes(l.id));
-      if (s) this.save({ ...l, state: "bound", sid: s.sid, pid: s.pid, boundAt: now });
+      if (s) {
+        this.save({ ...l, state: "bound", sid: s.sid, pid: s.pid, boundAt: now });
+        // RL-45 REQ-AS-10: the role, in the same synchronous step as the binding.
+        this.deps.setRole?.(s.sid, "aide");
+      }
     }
     for (const l of [...this.launches.values()]) {
       if (l.state !== "bound") continue;
       const s = sessions.find((x) => x.sid === l.sid);
-      if (s && s.state !== "ended") continue;
+      if (s && s.state !== "ended") {
+        if (s.role !== "aide") this.deps.setRole?.(s.sid, "aide");
+        continue;
+      }
       const kept = s?.endedReason === DUPLICATE_REASON ? sessions.find((x) => x.state !== "ended" && x.claudeSessionIds.includes(l.id) && x.pid === l.pid) : undefined;
-      if (kept) this.save({ ...l, sid: kept.sid });
-      else this.save({ ...l, state: "ended", endedAt: now });
+      if (kept) {
+        this.save({ ...l, sid: kept.sid });
+        this.deps.setRole?.(kept.sid, "aide");
+      } else {
+        this.save({ ...l, state: "ended", endedAt: now });
+        this.events?.ended(l, s);
+      }
     }
+    this.events?.committed();
   }
 
   // ---------- turns (REQ-AD-11) ----------
 
-  /** The role session's `UserPromptSubmit` opens a turn and its `Stop` closes it. */
-  onHook(kind: HookKind, sid: string, ev: HookEvent): void {
+  /** The bound launch of a session. */
+  boundLaunchOf(sid: string): Launch | undefined {
+    return [...this.launches.values()].find((l) => l.state === "bound" && l.sid === sid);
+  }
+
+  /**
+   * The role session's `UserPromptSubmit` opens a turn and its `Stop` closes it (RL-45 REQ-AS-6,
+   * REQ-AS-7: the `Stop` stores the answer; a prompt that no delivery explains opens a turn of
+   * origin `person` with its text). `delivered`: a delivery of an ask explains this prompt; it
+   * joins the ask's turn and opens none. Returns the turn a `Stop` closed.
+   */
+  onHook(kind: HookKind, sid: string, ev: HookEvent, prompt?: string, delivered = false): AideTurn | undefined {
     const store = this.store;
-    if (!store || (kind !== "UserPromptSubmit" && kind !== "Stop")) return;
-    const launch = [...this.launches.values()].find((l) => l.state === "bound" && l.sid === sid);
-    if (!launch) return;
+    if (!store || (kind !== "UserPromptSubmit" && kind !== "Stop")) return undefined;
+    const launch = this.boundLaunchOf(sid);
+    if (!launch) return undefined;
     const now = this.deps.now();
     const open = store.openTurnOf(launch.id);
     if (kind === "Stop") {
       store.closeTurns(launch.id, now, "stop");
-      if (open) this.callTurns.delete(open.id);
-      return;
+      if (open) {
+        this.callTurns.delete(open.id);
+        this.setText(open.id, { answer: storedAnswer(ev.lastAssistantMessage) });
+      }
+      return open;
     }
+    if (delivered) return undefined;
     const sent = ev.sentWindow?.[0] ?? ev.at;
-    const origin = ev.delivered ? "agent" : "person";
+    const origin = "person";
     // An async prompt hook that ran before the last Stop joins no turn and opens none.
     const lastStop = store.lastStop(launch.id);
-    if (lastStop !== undefined && sent < lastStop) return;
+    if (lastStop !== undefined && sent < lastStop) return undefined;
+    const question = prompt !== undefined ? { question: storedQuestion(prompt) } : {};
     if (open) {
       const first = this.callTurns.get(open.id);
       if (first !== undefined && sent < first) {
         // A turn a tool call opened takes the late prompt that started it.
         this.callTurns.delete(open.id);
         store.saveTurn({ ...open, origin });
-        return;
+        this.setText(open.id, question);
+        return undefined;
       }
       store.closeTurns(launch.id, now, "prompt");
       this.callTurns.delete(open.id);
     }
-    store.openTurn(launch.id, now, origin);
+    const t = store.openTurn(launch.id, now, origin);
+    this.setText(t.id, question);
+    return undefined;
   }
 
   /** The open turn of a launch; a call with no open turn opens one. */
@@ -483,54 +616,79 @@ export class AideHost {
     // 4. A folder given must exist.
     if (given !== undefined && !existsSync(given)) throw new HttpError(409, `the aide folder ${given} does not exist`, "aide-no-cwd");
     // 5. One aide at a time.
+    this.liveCheck();
+    // RL-45 REQ-AS-2: nor while a supervised start runs or a supervised launch is pending.
+    const block = this.events?.ticketBlock();
+    if (block !== undefined) throw new HttpError(409, block, "aide-live");
+    if (given === undefined && !existsSync(folder)) {
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      chmodSync(folder, 0o700);
+    }
+    const r = await this.createLaunch({ folder, claudeVersion: body.claudeVersion, claudeConfigDir: body.claudeConfigDir ?? p.claudeConfigDir, model: config.model, packs: config.packs });
+    return { ticket: r.ticket, sessionId: r.launch.id, argv: r.argv, env: {}, cwd: folder, notices: r.notices };
+  }
+
+  /** REQ-AD-6 check 5: a live role session (any mode) refuses a new launch. */
+  liveCheck(): void {
     this.expire();
     const live = this.role();
     if (live) {
       const s = live.session;
       throw new HttpError(409, `an aide runs already: ${s.name ?? "aide"} (pid ${String(s.pid ?? live.launch.pid)}, since ${hhmm(live.launch.boundAt ?? s.startedAt)})`, "aide-live");
     }
-    if (given === undefined && !existsSync(folder)) {
-      mkdirSync(folder, { recursive: true, mode: 0o700 });
-      chmodSync(folder, 0o700);
-    }
+  }
+
+  /**
+   * The launch steps of REQ-AD-6 after its checks: the files, the charter, the packs and the launch
+   * record `pending` with a new session uuid and a new ticket. A new launch supersedes an older
+   * pending one (RL-45: only a terminal one can be there; the checks refuse the others).
+   */
+  async createLaunch(input: LaunchInput): Promise<{ launch: Launch; ticket: string; argv: string[]; notices: string[]; packs: { name: string; hash: string }[] }> {
+    const p = this.deps.paths;
     const store = await this.openStore();
     const now = this.deps.now();
     this.prune(store, now);
     // The packs (REQ-AD-14).
     const notices: string[] = [];
-    const kept: { pack: AideLaunchPack; acceptedAt: string; aideText: string }[] = [];
-    for (const entry of config.packs) {
-      const r = readPack(entry, config.packs);
+    const kept: { pack: AideLaunchPack; acceptedAt: string; aideText: string; hash: string }[] = [];
+    for (const entry of input.packs) {
+      const r = readPack(entry, input.packs);
       if (typeof r === "string") notices.push(r);
-      else kept.push(r);
+      else kept.push({ ...r, hash: entry.hash });
     }
     const ticket = randomBytes(32).toString("hex");
     const sessionId = randomUUID();
     const daemonClaude = p.claudeConfigDir;
-    const claudeDir = body.claudeConfigDir ?? daemonClaude;
+    const claudeDir = input.claudeConfigDir;
     writeAideFiles({
       dir: p.aideDir,
       charter: charterText(MESH_AIDE_TEXT, kept.map((k) => ({ name: k.pack.name, acceptedAt: k.acceptedAt, aideText: k.aideText }))),
       hook: this.deps.hook(),
-      claudeVersion: body.claudeVersion,
+      claudeVersion: input.claudeVersion,
       denyDirs: [p.stateDir, p.configDir, claudeDir, ...(daemonClaude !== claudeDir ? [daemonClaude] : [])],
       meshCommand: this.deps.meshCommand,
       ticket,
-      cwd: folder,
+      cwd: input.folder,
       packs: kept.map((k) => k.pack),
     });
     // A new ticket supersedes an older pending launch.
     for (const l of this.pending()) this.save({ ...l, state: "superseded" });
-    const launch: AideLaunch = { id: sessionId, ticketHash: sha256(ticket), cwd: folder, packs: kept.map((k) => k.pack.name), state: "pending", createdAt: now };
+    const launch: AideLaunch = { id: sessionId, ticketHash: sha256(ticket), cwd: input.folder, packs: kept.map((k) => k.pack.name), state: "pending", createdAt: now };
     store.addLaunch(launch);
     let real: string | undefined;
     try {
-      real = realpathSync(folder);
+      real = realpathSync(input.folder);
     } catch {
       real = undefined;
     }
     this.remember(launch, real);
-    return { ticket, sessionId, argv: aideArgv({ claudeBin: "claude", model: config.model }, { sessionId, dir: p.aideDir }), env: {}, cwd: folder, notices };
+    return {
+      launch: this.launches.get(sessionId) as Launch,
+      ticket,
+      argv: aideArgv({ claudeBin: "claude", model: input.model }, { sessionId, dir: p.aideDir }),
+      notices,
+      packs: kept.map((k) => ({ name: k.pack.name, hash: k.hash })),
+    };
   }
 
   /** Retention at each ticket (REQ-AD-17). */
@@ -621,6 +779,16 @@ export class AideHost {
     if (over) throw new HttpError(429, over.replace(/^read-limit: /, ""), "read-limit");
     this.addSources(c.launch, turn, [`pack:${b.pack}/${b.tool}`], true);
   }
+}
+
+/** RL-45 REQ-AS-3 trigger 4: the accepted packs with their hashes, as a launch now would take them. */
+export function packList(packs: readonly AidePackEntry[]): { name: string; hash: string }[] {
+  const out: { name: string; hash: string }[] = [];
+  for (const entry of packs) {
+    const r = readPack(entry, packs);
+    if (typeof r !== "string") out.push({ name: r.pack.name, hash: entry.hash });
+  }
+  return out;
 }
 
 /** One accepted pack, read again at a ticket: the pack for the launch, or the notice that leaves it out. */
