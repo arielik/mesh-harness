@@ -866,6 +866,9 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
 
   it("test_AC25_HUB_FEATURES_unchanged", async () => {
     const { HUB_FEATURES } = await import("../src/protocol/index.ts");
-    expect([...HUB_FEATURES]).toEqual(FEATURES_0165);
+    // RL-46 REQ-PR-12 adds `proposed-by` (sorted: after `profile-fit`); RL-45 adds none.
+    const after = [...FEATURES_0165];
+    after.splice(after.indexOf("profile-fit") + 1, 0, "proposed-by");
+    expect([...HUB_FEATURES]).toEqual(after);
   });
 });
