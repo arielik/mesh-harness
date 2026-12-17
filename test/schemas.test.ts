@@ -860,6 +860,10 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
       expect((s.required as string[] | undefined) ?? []).not.toContain("role");
       delete (s.properties as Record<string, unknown>).role;
     }
+    // RL-48 REQ-PIN-6 adds the two aide pin paths (and their bodies, inline) and nothing else.
+    const paths = (doc as { paths: Record<string, unknown> }).paths;
+    delete paths["/v1/machines/{id}/aide"];
+    delete paths["/v1/machines/{id}/aide/release"];
     const { createHash } = await import("node:crypto");
     expect(createHash("sha256").update(JSON.stringify(doc)).digest("hex")).toBe(BEFORE);
   });
@@ -869,6 +873,8 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
     // RL-46 REQ-PR-12 adds `proposed-by` (sorted: after `profile-fit`); RL-45 adds none.
     const after = [...FEATURES_0165];
     after.splice(after.indexOf("profile-fit") + 1, 0, "proposed-by");
+    // RL-48 REQ-PIN-6 adds `aide-pin` (sorted: after `agent-runs`).
+    after.splice(after.indexOf("agent-runs") + 1, 0, "aide-pin");
     expect([...HUB_FEATURES]).toEqual(after);
   });
 });
