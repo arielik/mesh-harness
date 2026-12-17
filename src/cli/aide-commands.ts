@@ -8,19 +8,21 @@ import { existsSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { isAbsolute, resolve } from "node:path";
 import { AIDE_ENV_UNSET, claudeVersion, compareVersions, MIN_AIDE_CLAUDE_VERSION, run as runProgram } from "../claude/index.ts";
-import { age, confirmLine, jsonSafe, proposalMarks } from "../core/index.ts";
+import { age, ASK_LIMITS, confirmLine, jsonSafe, proposalMarks } from "../core/index.ts";
 import { jumpToPane, serverFromEnv } from "../mux/index.ts";
-import { stripUnsafe } from "../protocol/index.ts";
+import { stripUnsafe, type Session } from "../protocol/index.ts";
 import { packCommand } from "./aide-pack-commands.ts";
-import { DaemonClient, DaemonHttpError, DaemonTimeout, DaemonUnreachable, type AideProposal, type AideTurn } from "./client.ts";
+import { AIDE_STATE_TIMEOUT_MS, DaemonClient, DaemonHttpError, DaemonTimeout, DaemonUnreachable, type AideProposal, type AideTurn } from "./client.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, NotSetUp, type CliEnv } from "./context.ts";
 import { NOT_RUNNING } from "./status-commands.ts";
+import { jumpFailText } from "./tui/tui.ts";
 
 export const AIDE_USAGE = [
   "usage: mesh aide [--dir DIR]     run the aide (Claude Code with mesh's read tools) in this terminal",
   "       mesh aide status [--json]     the aide's state",
   "       mesh aide ask [--wait [--timeout S]] <text...>     ask the supervised aide (in tmux)",
+  `       (asks: at most ${ASK_LIMITS.queued} waiting, ${ASK_LIMITS.hour} an hour, ${ASK_LIMITS.agentHour} an hour from sessions)`,
   "       mesh aide start | stop | restart     start, stop or restart the supervised aide",
   "       mesh aide move --here | release     move the aide pin to this machine, or release it",
   "       mesh aide log [--limit N] [--json]     the aide's last turns",
@@ -331,13 +333,20 @@ async function stateSub(sub: "start" | "stop" | "restart", args: readonly string
     const r = sub === "start" ? await client.aideStart() : sub === "stop" ? await client.aideStop() : await client.aideRestart();
     const st = await client.aideStatus().catch(() => undefined);
     const reason = st && st.state === r.state && typeof st.reason === "string" ? `: ${clean(st.reason)}` : "";
-    c.io.out(`aide ${r.state}${reason}`);
+    // RL-49 REQ-TS-7: a start with no reason yet says where the window is and how to answer the trust question.
+    if (r.state === "starting" && reason === "" && sub !== "stop") c.io.out(`aide starting: in tmux session mesh-aide; ${TRUST_HINT}`);
+    else c.io.out(`aide ${r.state}${reason}`);
     return 0;
   } catch (e) {
-    c.io.err(failure(e));
+    // RL-49 REQ-TS-5: the daemon may still complete the work after the CLI wait ends.
+    if (e instanceof DaemonTimeout) c.io.err(`the mesh daemon did not answer within ${AIDE_STATE_TIMEOUT_MS / 1000} s; the ${sub} may still complete; see: mesh aide status`);
+    else c.io.err(failure(e));
     return 1;
   }
 }
+
+/** RL-49 REQ-TS-7: how to answer Claude's folder trust question of the supervised aide. */
+const TRUST_HINT = "if Claude asks to trust the folder, answer it: mesh aide";
 
 /** One turn of `mesh aide log`. */
 function turnLines(t: AideTurn): string[] {
@@ -388,8 +397,10 @@ async function logSub(args: readonly string[], c: CliEnv): Promise<number> {
 }
 
 /**
- * `mesh aide` with a supervised aide that runs: show its pane (REQ-AS-12). Undefined: no supervised
- * aide runs (or no daemon answers), so RL-44's behaviour follows.
+ * `mesh aide` with a supervised aide that runs: show its pane (REQ-AS-12). Inside tmux on the same
+ * server it switches to the pane; outside tmux it attaches to the pane's session (RL-49 REQ-TS-3:
+ * `mesh-aide`, or `mesh` for an aide of 0.1.66 to 0.1.69). Undefined: no supervised aide runs (or
+ * no daemon answers), so RL-44's behaviour follows.
  */
 async function showSupervised(c: AideDeps): Promise<number | undefined> {
   let s: Record<string, unknown>;
@@ -404,11 +415,17 @@ async function showSupervised(c: AideDeps): Promise<number | undefined> {
   const runner = c.runner ?? runProgram;
   const inside = serverFromEnv(c.env.TMUX || undefined);
   if (inside && socket !== undefined && inside.socketPath === socket) {
-    return (await jumpToPane(pane, { runner, socketPath: socket })) ? 0 : 1;
+    const j = await jumpToPane(pane, { runner, socketPath: socket });
+    if (j.ok) return 0;
+    // RL-49 REQ-TS-6: why the jump failed. No role `aide` here (RL-49-diff r1 N2): the hint is then
+    // `tmux attach -t <pane>`, not `mesh aide`, the command that just failed.
+    c.io.err(jumpFailText({ pane, tmuxSocket: socket } as Session, j.error));
+    return 1;
   }
   const sock = socket !== undefined ? ["-S", socket] : [];
   await runner("tmux", [...sock, "select-window", "-t", pane], { timeoutMs: 5_000 });
-  const attach = [...sock, "attach-session", "-t", "=mesh"];
+  // RL-49 REQ-TS-3: tmux resolves the pane to its session (`mesh-aide`, or `mesh` for an older aide).
+  const attach = [...sock, "attach-session", "-t", pane];
   if (c.runner) return (await c.runner("tmux", attach, {})).code;
   return await new Promise<number>((done) => {
     const child = spawn("tmux", attach, { stdio: "inherit" });

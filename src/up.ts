@@ -10,20 +10,21 @@ import { releaseBase } from "./core/index.ts";
 import { Daemon, defaultDeps, type DaemonDeps, type UpdateOptions } from "./daemon/index.ts";
 import { buildHubConfig, startHub, type RunningHub } from "./hub/index.ts";
 import {
-  bindReturnKey,
   desktopNotify,
   hasSession,
   killPane,
+  moveClientsBack,
   newSession,
   newWindow,
   paneSocket,
   paneText,
+  paneWhere,
   pasteToPane,
   sendKeyToPane,
+  setSessionOption,
   spawnDetached,
   terminalNotify,
   tmuxVersion,
-  windowName,
 } from "./mux/index.ts";
 import { notifyChannels, parseSemver, writeFileAtomic, type Credentials, type DaemonConfig, type MeshPaths } from "./protocol/index.ts";
 import { DaemonStore } from "./store/index.ts";
@@ -254,36 +255,71 @@ async function startSolo(deps: UpDeps): Promise<{ hub: RunningHub; creds: Creden
   return { hub, creds };
 }
 
-/** The tmux session that holds the windows of mesh. */
-const TMUX_SESSION_NAME = "mesh";
+/** RL-49 REQ-TS-1: the tmux session of the supervised aide. The daemon never touches the session `mesh`. */
+export const AIDE_TMUX_SESSION = "mesh-aide";
+
+/** RL-49 REQ-TS-1: the `warning` of `openAideWindow` when the session option could not be set. */
+const DOD_WARNING = `could not set detach-on-destroy off on ${AIDE_TMUX_SESSION}`;
 
 /**
- * RL-45 REQ-AS-11: the tmux deps of the supervised aide, on the daemon's default tmux server (no -L,
- * no -S). `openAideWindow` makes the session `mesh` as `mesh run` does (first window `mesh` with the
- * TUI, the return key `m`) when it does not exist, then adds the window `aide`. Every later call for
- * the launch passes the socket that tmux reports for its pane.
+ * RL-45 REQ-AS-11, RL-49 REQ-TS-1 and REQ-TS-2: the tmux deps of the supervised aide, on the daemon's
+ * default tmux server (no -L, no -S). `openAideWindow` puts the window `aide` in the aide's own
+ * session `mesh-aide`: it makes the session (detached, with the option `detach-on-destroy off` as a
+ * fallback) when it does not exist, else it adds the window. It makes no session `mesh`, adds no
+ * window to another session and binds no key. Every later call for the launch passes the socket that
+ * tmux reports for its pane. `killAideWindow` kills only a pane that is in the window `aide` of
+ * `mesh-aide` (or, for a launch of 0.1.66 to 0.1.69, of `mesh`); before a kill that ends the session
+ * `mesh-aide`, it moves the clients of that session back to their last session.
  */
 export function aideTmuxDeps(runner: Runner = run): {
   tmuxVersion(): Promise<string | undefined>;
-  openAideWindow(a: { cwd: string; argv: string[]; tuiArgv: string[] }): Promise<{ pane: string; tmuxSocket?: string | undefined }>;
-  killAideWindow(pane: string, socket: string | undefined): Promise<boolean>;
+  openAideWindow(a: { cwd: string; argv: string[] }): Promise<{ pane: string; tmuxSocket?: string | undefined; warning?: string | undefined }>;
+  killAideWindow(pane: string, socket: string | undefined, legacy?: boolean): Promise<boolean>;
+  releaseAideClients(pane: string, socket: string | undefined): Promise<number>;
 } {
   const o = { runner };
+  const on = (socket: string | undefined) => ({ runner, ...(socket ? { socketPath: socket } : {}) });
+  /** RL-49 REQ-TS-2, the client move rule: only when the end of the pane ends the session `mesh-aide`. */
+  const moveRule = async (where: { session: string; window: string; windows: number } | undefined, so: { runner: Runner; socketPath?: string }): Promise<number> => {
+    if (where?.session !== AIDE_TMUX_SESSION || where.window !== "aide" || where.windows !== 1) return 0;
+    return await moveClientsBack(AIDE_TMUX_SESSION, so);
+  };
   return {
     tmuxVersion: () => tmuxVersion(o),
     async openAideWindow(a) {
-      if (!(await hasSession(TMUX_SESSION_NAME, o))) {
-        await newSession(TMUX_SESSION_NAME, { name: "mesh", cwd: a.cwd, argv: a.tuiArgv }, o);
-        await bindReturnKey(TMUX_SESSION_NAME, "m", o);
+      const spec = { name: "aide", cwd: a.cwd, argv: a.argv };
+      let pane: string;
+      let warning: string | undefined;
+      if (await hasSession(AIDE_TMUX_SESSION, o)) {
+        pane = await newWindow(AIDE_TMUX_SESSION, spec, o);
+      } else {
+        let made: string | undefined;
+        try {
+          made = await newSession(AIDE_TMUX_SESSION, spec, o);
+        } catch (e) {
+          // REQ-TS-1 step 3: the session was made between has-session and new-session; add the window once.
+          if (!(e instanceof Error && e.message.includes("duplicate session"))) throw e;
+        }
+        if (made === undefined) {
+          pane = await newWindow(AIDE_TMUX_SESSION, spec, o);
+        } else {
+          pane = made;
+          if (!(await setSessionOption(AIDE_TMUX_SESSION, "detach-on-destroy", "off", o))) warning = DOD_WARNING;
+        }
       }
-      const pane = await newWindow(TMUX_SESSION_NAME, { name: "aide", cwd: a.cwd, argv: a.argv }, o);
       const tmuxSocket = await paneSocket(pane, o);
-      return { pane, ...(tmuxSocket ? { tmuxSocket } : {}) };
+      return { pane, ...(tmuxSocket ? { tmuxSocket } : {}), ...(warning ? { warning } : {}) };
     },
-    async killAideWindow(pane, socket) {
-      const so = { runner, ...(socket ? { socketPath: socket } : {}) };
-      if ((await windowName(pane, so)) !== "aide") return false;
+    async killAideWindow(pane, socket, legacy = false) {
+      const so = on(socket);
+      const w = await paneWhere(pane, so);
+      if (!w || w.window !== "aide" || !(w.session === AIDE_TMUX_SESSION || (legacy && w.session === "mesh"))) return false;
+      await moveRule(w, so);
       return await killPane(pane, so);
+    },
+    async releaseAideClients(pane, socket) {
+      const so = on(socket);
+      return await moveRule(await paneWhere(pane, so), so);
     },
   };
 }

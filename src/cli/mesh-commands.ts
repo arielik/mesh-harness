@@ -150,7 +150,7 @@ async function aideLines(e: AideEdit, c: CliEnv, runner: NonNullable<CliEnv["run
   if (e.on !== true) return [];
   const folder = typeof e.aide.cwd === "string" ? e.aide.cwd : c.paths.aideHome;
   const lines = [
-    `The aide is on: on first use (t in mesh, mesh aide ask) mesh starts one confined Claude Code session in tmux (window aide of session mesh) in ${folder}. It reads your mesh state through mesh and answers; it has no shell, no write and no web tool, and it never decides. Each question uses model tokens of your Claude login.`,
+    `The aide is on: on first use (t in mesh, mesh aide ask) mesh starts one confined Claude Code session in tmux (window aide of session mesh-aide) in ${folder}. It reads your mesh state through mesh and answers; it has no shell, no write and no web tool, and it never decides. Each question uses model tokens of your Claude login. The first start shows Claude's folder trust question in that window; answer it with: mesh aide (or Enter on the aide row under NEEDS YOU in mesh).`,
   ];
   if ((await runner("tmux", ["-V"], { timeoutMs: 5_000 })).code !== 0) lines.push("! tmux not found; the supervised aide needs it (mesh aide in a terminal does not).");
   return lines;

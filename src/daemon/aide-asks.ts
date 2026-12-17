@@ -2,7 +2,7 @@
 // only place that builds the text the daemon gives the aide; every envelope starts with a fixed
 // `MESH:` line that holds no text of the ask (spike S-e: a bare `!` or `/` text would run a command).
 
-import { clean } from "../core/aide-views.ts";
+import { ASK_LIMITS, clean } from "../core/aide-views.ts";
 import type { TurnOrigin } from "../protocol/index.ts";
 
 export type AskOrigin = TurnOrigin;
@@ -77,9 +77,6 @@ export function checkAskText(raw: unknown): { text: string } | { error: string }
   if (n < 1 || n > ASK_TEXT_MAX) return { error: `a question has 1 to ${ASK_TEXT_MAX} characters` };
   return { text };
 }
-
-/** The rate limits of `POST /local/aide/ask` (REQ-AS-5). */
-export const ASK_LIMITS = { queued: 5, hour: 30, agentHour: 10 } as const;
 
 /** The refusal of one more ask by the rate rule, or undefined when it is taken. */
 export function askRateError(n: { queued: number; lastHour: number; agentLastHour: number }, origin: AskOrigin): string | undefined {
