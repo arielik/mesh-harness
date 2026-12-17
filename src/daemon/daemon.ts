@@ -99,7 +99,7 @@ import type { DaemonStore } from "../store/index.ts";
 import { MESSAGE_TTL_MS, planDelivery } from "./delivery.ts";
 import { commonDir, findGitDir, findRepoRoot, headCommit, remoteNameForCwd, repoForCwd } from "./git.ts";
 import { checkoutKey, initialLabels } from "./labels.ts";
-import { HubLink, HubRpcError, type LinkMode, type LinkStatus } from "./hub-link.ts";
+import { HubLink, HubRpcError, type LinkMode, type LinkStatus, readError } from "./hub-link.ts";
 import { findCheckouts, REPO_SCAN_MS, repoInventory, scanRepos } from "./repos.ts";
 import { UpdateChecker, type UpdateOptions } from "./update-check.ts";
 import { HeadlessRuns } from "./runs.ts";
@@ -2901,14 +2901,6 @@ function rawAideKey(file: string): unknown {
 /** RL-43: the hub link is offline, or this call could not reach the hub. */
 function offlineError(e: unknown): boolean {
   return e instanceof HubRpcError && e.status === 503 && (e.details as { offline?: unknown } | undefined)?.offline === true;
-}
-
-/** RL-43 REQ-SR-2: a hub error as the read route answers it. */
-function readError(e: unknown): unknown {
-  if (!(e instanceof HubRpcError)) return e;
-  if (e.status === 401) return new HttpError(409, e.message, "hub-login");
-  if (e.code === "hub-unreachable" || e.status >= 500) return new HttpError(502, e.status >= 500 && e.code !== "hub-unreachable" ? `the hub answered ${e.status}: ${e.message}` : e.message, "hub-unreachable");
-  return new HttpError(e.status, e.message, e.code ?? "hub-refused");
 }
 
 function send(res: ServerResponse, status: number, body: unknown): void {

@@ -4,7 +4,7 @@
 
 import type { AidePin } from "../protocol/index.ts";
 import { HttpError } from "./http-error.ts";
-import { HubRpcError, type HubLink } from "./hub-link.ts";
+import { HubRpcError, type HubLink, readError } from "./hub-link.ts";
 
 /** The `pin` of `GET /local/aide` (REQ-PIN-9). */
 export interface AidePinState {
@@ -170,7 +170,8 @@ export class AidePinClient {
   private hubError(e: unknown): HttpError {
     if (e instanceof HubRpcError) {
       if (e.status === 404 && e.code === undefined) return new HttpError(409, PIN_UNSUPPORTED, "aide-pin-unsupported");
-      return new HttpError(e.status, e.message, e.code);
+      // Review RL-48-diff-r1 N5: the other hub errors as the read routes answer them.
+      return readError(e) as HttpError;
     }
     return new HttpError(500, e instanceof Error ? e.message : String(e));
   }

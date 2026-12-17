@@ -10,6 +10,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { type AgentReport, type AidePin, Credentials, type FleetPause, IDEMPOTENCY_HEADER, type InboxMessage, type Repo, type Session, type ShareLevel, type SyncEvent, type SyncResponse } from "../protocol/index.ts";
 import type { DaemonStore, PendingCall } from "../store/index.ts";
 import { selectStateTime, type SentMark } from "../core/state-time.ts";
+import { HttpError } from "./http-error.ts";
 
 export class HubRpcError extends Error {
   status: number;
@@ -22,6 +23,18 @@ export class HubRpcError extends Error {
     this.details = details;
     if (code !== undefined) this.code = code;
   }
+}
+
+/**
+ * RL-43 REQ-SR-2: a hub error as a local route answers it: 401 to 409 `hub-login`, 5xx (or no hub)
+ * to 502 `hub-unreachable`, else the hub's status with its code or `hub-refused`. Any other error
+ * is returned as it is. RL-48 uses it for the local move and release routes too.
+ */
+export function readError(e: unknown): unknown {
+  if (!(e instanceof HubRpcError)) return e;
+  if (e.status === 401) return new HttpError(409, e.message, "hub-login");
+  if (e.code === "hub-unreachable" || e.status >= 500) return new HttpError(502, e.status >= 500 && e.code !== "hub-unreachable" ? `the hub answered ${e.status}: ${e.message}` : e.message, "hub-unreachable");
+  return new HttpError(e.status, e.message, e.code ?? "hub-refused");
 }
 
 export interface HubLinkDeps {

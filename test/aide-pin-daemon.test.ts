@@ -497,6 +497,27 @@ describe("RL-48 AC-9 commands", { timeout: 30_000 }, () => {
     expect(l.json).toStrictEqual({ code: "aide-pin-unsupported", error: text });
   });
 
+  it("test_AC9_other_hub_errors_of_move_and_release_are_mapped_as_the_read_routes", async () => {
+    // Review RL-48-diff-r1 N5: after the 404 case, the hub's other errors map as `readError` does:
+    // 401 to 409 `hub-login`, 5xx to 502 `hub-unreachable`, else the hub's status and code or `hub-refused`.
+    k = await Pk.start();
+    const A = await k.box("desk");
+    const cases: { sub: "move" | "release"; status: number; body: Json; want: { status: number; code: string } }[] = [
+      { sub: "move", status: 401, body: { error: "token revoked" }, want: { status: 409, code: "hub-login" } },
+      { sub: "release", status: 500, body: { error: "boom" }, want: { status: 502, code: "hub-unreachable" } },
+      { sub: "move", status: 400, body: { error: "bad body" }, want: { status: 400, code: "hub-refused" } },
+      { sub: "release", status: 403, body: { error: "not your machine", code: "machine-not-yours" }, want: { status: 403, code: "machine-not-yours" } },
+    ];
+    for (const c of cases) {
+      const path = c.sub === "move" ? /^\/v1\/machines\/[^/]+\/aide$/ : /^\/v1\/machines\/[^/]+\/aide\/release$/;
+      A.p.rawReplyOnce(path, c.status, JSON.stringify(c.body));
+      const l = await k.local(A, "POST", `/local/aide/${c.sub}`, {});
+      expect(l.status, `${c.sub} ${c.status}: ${JSON.stringify(l.json)}`).toBe(c.want.status);
+      expect(l.json.code, `${c.sub} ${c.status}`).toBe(c.want.code);
+      expect(typeof l.json.error, `${c.sub} ${c.status}`).toBe("string");
+    }
+  });
+
   it("test_AC9_hub_offline_move_is_hub_unreachable", async () => {
     k = await Pk.start();
     const A = await k.box("desk");
