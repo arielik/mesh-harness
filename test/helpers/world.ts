@@ -48,6 +48,8 @@ export interface Person {
    * JSON body and the `x-mesh-proposed-by` header (null when absent), in the order of `requests`.
    */
   sent: { method: string; path: string; search: string; key: string | null; proposedBy: string | null; body?: Json }[];
+  /** RL-46: these request headers are removed before a request reaches the hub (a hub without a feature). */
+  dropHeaders?: string[];
   /** MM-3: every `launchStep` call of this daemon (a fake: nothing is started). */
   launches: { repo: string; step: string }[];
   /** MM-3: what the `launchStep` fake answers (default `{ok: true}`). */
@@ -368,6 +370,11 @@ export class World {
         p.acks.push({ id: Number(ack[1]), state: b.state, ...(b.method !== undefined ? { method: b.method } : {}) });
       }
       if (p.hold && p.hold.path.test(path)) await holdUntil(p.hold.until, init?.signal ?? undefined);
+      if (p.dropHeaders?.length && init) {
+        const h = new Headers(init.headers);
+        for (const n of p.dropHeaders) h.delete(n);
+        init = { ...init, headers: h };
+      }
       const f = fails.findIndex((x) => x.path.test(path));
       if (f >= 0) {
         const fail = fails.splice(f, 1)[0];
