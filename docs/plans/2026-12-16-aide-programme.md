@@ -97,6 +97,10 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
   pack contract is in an approved committed spec (RL-44): path, commit, any section 4 change to pack
   format, serving, environment or `run` BEFORE the release; (b) each tag: version, commit, spec path.
   It deploys the lab hub; this programme does not (D6).
+- Lab hub: v0.1.64 (DEPLOY-264), v0.1.65 (DEPLOY-265), v0.1.66 (DEPLOY-266) live; arthas daemon 0.1.66.
+- Finding (mesh-ai, 2026-12-17, outside the aide scope): `mesh upgrade` refused "0.1.66 waits for your
+  hub (0.1.65)" after the hub ran 0.1.66 alone; `mesh upgrade --check` refreshed it and the next
+  upgrade worked. The update gate reads a cached hub version. Fix after the programme (own spec).
 
 ## RESUME
 
