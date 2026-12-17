@@ -29,10 +29,10 @@ lines. A closed release collapses to one queue line with its tag and landing SHA
 | H-0 | - | - | done (plan section 2) |
 | status-reads | LC-1 | RL-43 | done v0.1.64 `bc9030e`; lab hub live (DEPLOY-264) 2026-12-16 |
 | aide | LC-2, LC-3, spike s11 | RL-44 | done v0.1.65 `ca903d9`; release CI green; handed off 2026-12-17 |
-| aide-session | LC-4 | RL-45 | build in-flight on `feat/aide-session` (wave 3 `wf_b222e894-b12`) |
-| aide-proposals | LC-5 | RL-46 | spec approved r4 (`c08931b`); red tests in-flight on `spec/rl46` |
-| aide-digest | LC-6 | RL-47 | spec r4 CHANGES_REQUESTED (1 major: proposal close time); rounds 5-6 in-flight |
-| aide-pin | LC-8 | RL-48 | spec approved r1; red tests in-flight on `spec/rl48` |
+| aide-session | LC-4 | RL-45 | built; diff r4 open only AC-19 (tmux run with a logged-in Claude); wave 4 |
+| aide-proposals | LC-5 | RL-46 | build in-flight on `feat/aide-proposals` (stacked on `feat/aide-session`) |
+| aide-digest | LC-6 | RL-47 | spec approved r6 (`264b5e0`); red tests in-flight |
+| aide-pin | LC-8 | RL-48 | spec approved; red tests done on `spec/rl48` (`8cf93e3`) |
 
 ## Workspace recipe
 
@@ -68,12 +68,20 @@ lines. A closed release collapses to one queue line with its tag and landing SHA
   CI failed on macOS only (two pack-proxy tests: `/private` folder, `__CF_USER_TEXT_ENCODING`), fixed
   in `742d340` (tests only).
 
+- RL-45: TUI merged (`6a68892`); red `579ef92..df01d65`; diff r1-r4 left only AC-19 open (the
+  first tmux run had no Claude login, so no answer). Wave 4 re-runs it with a scratch config holding a
+  copy of the login (deleted after), then review r5.
+
 ## Ids reserved
 
 RL-43 status-reads (landed), RL-44 aide (LC-2 + LC-3), RL-45 aide-session, RL-46 aide-proposals,
 RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
 
 ## Decisions and why
+
+- 2026-12-17: RL-46 builds on `feat/aide-proposals` stacked on `feat/aide-session` before RL-45 is
+  tagged: RL-45's only open item is a manual-run record, so the daemon line does not fork in code.
+  RL-46's diff review reads `origin/feat/aide-session...HEAD`. Land RL-45 first, then merge main in.
 
 - 2026-12-16: RL-47 spec review cap extended to round 6 (same reason: one narrow major); RL-44 diff
   r1 minors N2, N3, N5 fixed by the orchestrator at landing (`9c5fadf`).
@@ -90,9 +98,7 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
 
 ## RESUME
 
-- `feat/aide-session` = main `ca903d9` (`../mesh-harness-wt-aide-session`); H5 merges
-  `tui/aide-session` first (closes RL-45-diff-tui r3 M1), then RL-45 red, H3 build, diff review.
-- wave 3 run `wf_b222e894-b12`: that lane; RL-47 spec rounds 5-6 (`../mesh-harness-wt-spec-rl47`);
-  RL-46 and RL-48 red tests on `spec/rl46`, `spec/rl48` (each merges main first).
-- Next: land aide-session (0.1.66, hub first: `role` field and suggest); cut `feat/aide-proposals`
-  from main, merge `spec/rl46`, build RL-46.
+- wave 4 run `wf_c0af5839-a35`: RL-45 AC-19 run + review r5-6 (`../mesh-harness-wt-aide-session`);
+  RL-46 H3 + H5 build and diff review with red team (`../mesh-harness-wt-aide-proposals`); RL-47 red.
+- Next: land aide-session 0.1.66 (hub first: `role`, suggest); merge main into `feat/aide-proposals`;
+  land aide-proposals 0.1.67 (hub first: `proposed-by`); cut digest and pin branches.
