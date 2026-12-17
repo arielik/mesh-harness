@@ -10,12 +10,13 @@ import { ancestors, aideWindowArgv, compareVersions, MIN_AIDE_CLAUDE_VERSION } f
 import { sessionLabel, type Rules } from "../core/index.ts";
 import { AideConfig, aideConfigReason, aideFolderInState, aideKeyText, durationMs, stopReply, type HookEvent, type HookKind, type MeshPaths, type Session } from "../protocol/index.ts";
 import type { AideAsk, AideSessionStore, AideStore, AideTurn, LaunchExt } from "../store/index.ts";
-import { askEnvelope, askRateError, checkAskText, lowerOrigin, type AskOrigin } from "./aide-asks.ts";
+import { askEnvelope, askRateError, checkAskText, lowerOrigin, type AskOrigin, type DigestWake } from "./aide-asks.ts";
 import { AIDE_BIND_MS, packList, type AideHost, type Launch } from "./aide.ts";
 import { planDelivery } from "./delivery.ts";
 import { HttpError } from "./http-error.ts";
 
-export type StartCause = "ask" | "up" | "command" | "restart" | "crash";
+/** RL-47: `digest` acts as `ask` (REQ-DG-5 "Start"). */
+export type StartCause = "ask" | "up" | "command" | "restart" | "crash" | "digest";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -35,6 +36,19 @@ const EXPIRED_REASON = "Claude did not start within 10 minutes (an unanswered fo
 const EXITED_REASON = 'Claude exited before it started (the folder trust question answered "No"?)';
 const KILLED_REASON = "killed by you (mesh kill)";
 const STOPPED_ASK = "the aide was stopped";
+/** RL-47 A8: the stop reasons of the person's own stops with no supervised launch live. */
+export const STOPPED_BY_PERSON = "stopped by mesh aide stop";
+export const TURNED_OFF = "the aide was turned off";
+/** RL-47 REQ-DG-5: a person ask drops a queued digest ask. */
+export const DIGEST_DROPPED_BY_PERSON = "a question from your person came first";
+/** RL-47 REQ-DG-5 send gate 3: a person turn ended this recently. */
+const PERSON_FIRST_MS = 2 * MIN;
+
+/** RL-47 REQ-DG-5 "Start": the idle stop of RL-45 REQ-AS-3, matched by its form, not by the current `idleStop`. */
+export const isIdleStop = (reason: string): boolean => reason.startsWith("stopped after ") && reason.endsWith(" unused");
+
+/** RL-47 REQ-DG-5 send gate 4: what the supervisor's state allows for a digest. */
+export type DigestGate = { kind: "deliver" } | { kind: "start" } | { kind: "wait"; reason: string };
 
 const hhmm = (t: number) => new Date(t).toISOString().slice(11, 16);
 
@@ -135,6 +149,10 @@ export class AideSupervisor {
   private preflightCache: { at: number; v: Preflight } | undefined;
   private probing: Promise<Preflight> | undefined;
   private notices: string[] = [];
+  /** RL-47: the error of a refused start from a digest (shown by `GET /local/aide` only, never written). */
+  private refused: string | undefined;
+  /** RL-47: the daemon's digests hear when a digest ask's turn runs (the paste). */
+  onDigestRunning: ((turn: number, at: number) => void) | undefined;
 
   constructor(host: AideHost, deps: SupervisorDeps) {
     this.host = host;
@@ -255,7 +273,11 @@ export class AideSupervisor {
     const p = this.startOnce(cause)
       .catch((e: unknown) => {
         // A refused start is the reason of `stopped` (REQ-AS-9), in memory only: it writes nothing.
-        if (e instanceof HttpError && e.code !== undefined && !["aide-live", "aide-down", "aide-off"].includes(e.code)) this.stoppedReason = e.message;
+        // RL-47 REQ-DG-5 "Start" step 3: a refused start from a digest keeps `stoppedReason` as it is.
+        if (e instanceof HttpError && e.code !== undefined && !["aide-live", "aide-down", "aide-off"].includes(e.code)) {
+          if (cause === "digest") this.refused = e.message;
+          else this.stoppedReason = e.message;
+        }
         throw e;
       })
       .finally(() => {
@@ -289,7 +311,7 @@ export class AideSupervisor {
     const config = AideConfig.parse(raw ?? {});
     // 2. On, and not down (only `command` and `restart` start from down).
     if (!config.enabled) throw new HttpError(409, OFF_TEXT, "aide-off");
-    if (this.downReason !== undefined && (cause === "ask" || cause === "up" || cause === "crash")) throw this.downError();
+    if (this.downReason !== undefined && (cause === "ask" || cause === "up" || cause === "crash" || cause === "digest")) throw this.downError();
     // 3. One aide per daemon.
     this.liveCheck();
     // 4, 5. tmux and Claude on the daemon's PATH.
@@ -324,6 +346,7 @@ export class AideSupervisor {
     for (const n of r.notices) this.deps.log(`aide: ${n}`);
     sess.addLaunchExt({ id, mode: "supervised", meshVersion: this.deps.version, packs: r.packs, endRequested: false });
     this.stoppedReason = undefined;
+    this.refused = undefined;
     this.persist();
     this.ensureTick();
     this.later(AIDE_BIND_MS + 1, () => this.sweep());
@@ -694,9 +717,11 @@ export class AideSupervisor {
     // 3. Rate.
     const now = this.deps.now();
     const sess0 = this.sess();
-    const hour = sess0?.asksSince(now - HOUR) ?? [];
-    const rate = askRateError({ queued: sess0?.queuedAsks().length ?? 0, lastHour: hour.length, agentLastHour: hour.filter((a) => a.origin === "agent").length }, origin);
+    const hour = (sess0?.asksSince(now - HOUR) ?? []).filter((a) => a.source !== "digest");
+    const rate = askRateError({ queued: sess0?.queuedAsks().filter((a) => a.source !== "digest").length ?? 0, lastHour: hour.length, agentLastHour: hour.filter((a) => a.origin === "agent").length }, origin);
     if (rate !== undefined) throw new HttpError(429, rate, "ask-rate");
+    // RL-47 REQ-DG-5 "Deliver" step 5: a person's ask drops a queued digest ask.
+    if (origin === "person") for (const a of sess0?.queuedAsks() ?? []) if (a.source === "digest") this.endDigest(a.turn, "dropped", DIGEST_DROPPED_BY_PERSON);
     // 4. Start on first use.
     if ((!role || !this.supervised(role.launch.id)) && this.running().length === 0) await this.startSupervised("ask");
     // 5. The turn and the ask.
@@ -717,22 +742,26 @@ export class AideSupervisor {
     if (!sess || !store) return;
     const now = this.deps.now();
     for (const a of sess.queuedAsks()) {
-      if (a.source === "restart" || now - a.createdAt <= HOUR) continue;
+      if (a.source === "restart" || a.source === "digest" || now - a.createdAt <= HOUR) continue;
       sess.setAskState(a.turn, "expired");
       store.endTurn(a.turn, "expired", now);
       this.host.setText(a.turn, { reason: "not delivered within an hour" });
     }
   }
 
-  /** The ask to deliver next: the notes ask during a restart, else the oldest queued one. */
-  private nextAsk(sess: AideSessionStore): AideAsk | undefined {
+  /**
+   * The ask to deliver next: the notes ask during a restart, else the oldest queued one. RL-47: a
+   * digest ask is delivered by paste only, so for a `Stop` reply (`stop`) it is passed over and does
+   * not block the asks behind it.
+   */
+  private nextAsk(sess: AideSessionStore, stop = false): AideAsk | undefined {
     const q = sess.queuedAsks();
     if (this.restart) return q.find((a) => a.turn === this.restart?.turn);
-    return q.find((a) => a.source !== "restart");
+    return q.find((a) => a.source !== "restart" && !(stop && a.source === "digest"));
   }
 
   private envelope(a: AideAsk, now: number): string {
-    return askEnvelope({ text: a.text, origin: a.origin, source: a.source, askedFrom: a.askedFrom, ...(a.source === "restart" ? { reason: a.text } : {}) }, now);
+    return askEnvelope({ text: a.text, origin: a.origin, source: a.source, askedFrom: a.askedFrom, ...(a.source === "restart" ? { reason: a.text } : {}), ...(a.source === "digest" ? { wake: this.digestWakes.get(a.turn) } : {}) }, now);
   }
 
   /** Mark a queued ask delivered: its turn runs, as a turn of the delivering launch. */
@@ -742,6 +771,10 @@ export class AideSupervisor {
     const now = this.deps.now();
     store.startTurn(a.turn, launch, origin, after);
     sess.setAskState(a.turn, "delivered", now, method);
+    if (a.source === "digest") {
+      this.digestWakes.delete(a.turn);
+      this.onDigestRunning?.(a.turn, now);
+    }
   }
 
   /** Try to deliver the next ask by a paste (REQ-AS-6). */
@@ -812,7 +845,7 @@ export class AideSupervisor {
     if (ev.stopHookActive === true) return undefined;
     const sess = this.sess();
     this.expireAsks();
-    const next = sess ? this.nextAsk(sess) : undefined;
+    const next = sess ? this.nextAsk(sess, true) : undefined;
     if (!next) return undefined;
     const now = this.deps.now();
     const origin = closed ? lowerOrigin(next.origin, closed.origin) : next.origin;
@@ -822,6 +855,102 @@ export class AideSupervisor {
     this.deps.markWorking(sid);
     this.deps.log(`aide: delivered ask ${next.turn} by the Stop hook`);
     return stopReply(this.envelope(next, now));
+  }
+
+  // ---------- digests (RL-47 REQ-DG-5) ----------
+
+  /** The wake budget of each queued digest ask, for its envelope's first line. */
+  private readonly digestWakes = new Map<number, DigestWake>();
+
+  /**
+   * RL-47 send gate 3: a turn of origin `person` runs or ended less than 2 minutes ago, or an ask
+   * other than a digest ask is queued.
+   */
+  personFirst(): boolean {
+    const store = this.host.aideStore;
+    const now = this.deps.now();
+    if (store?.turnsIn("running").some((t) => t.origin === "person")) return true;
+    const ended = store?.lastEndOf("person");
+    if (ended !== undefined && now - ended < PERSON_FIRST_MS) return true;
+    return this.sess()?.queuedAsks().some((a) => a.source !== "digest") ?? false;
+  }
+
+  /**
+   * RL-47: before send gate 4, a fresh observation of the role session when its last one is old (as
+   * the minute check does), so the gate and the paste read the session as it is now.
+   */
+  async freshen(): Promise<void> {
+    const role = this.host.role();
+    if (!role || !this.supervised(role.launch.id)) return;
+    const o = role.session.observed;
+    if (o && this.deps.now() - o.at <= this.deps.rules.observationFreshMs) return;
+    await this.deps.reconcile();
+  }
+
+  /** RL-47 send gate 4: the supervisor's state, read in the daemon (no route, no preflight). */
+  digestGate(): DigestGate {
+    const role = this.host.role();
+    const busy: DigestGate = { kind: "wait", reason: "waiting: the aide is busy" };
+    if (role) {
+      if (!this.supervised(role.launch.id)) return { kind: "wait", reason: "the aide runs in a terminal; digests reach only the supervised aide" };
+      const s = role.session;
+      if (this.restart || this.wantRestart || s.suspended || !this.idleMoment(role.launch, s)) return busy;
+      const config = this.config();
+      if (config && this.trigger(config, role.launch, s) !== undefined) return busy;
+      return { kind: "deliver" };
+    }
+    const pend = this.host.pending();
+    if (pend.some((l) => !this.supervised(l.id))) return { kind: "wait", reason: "the aide runs in a terminal; digests reach only the supervised aide" };
+    if (this.downReason !== undefined) return { kind: "wait", reason: `the aide is down: ${this.downReason}` };
+    if (pend.length > 0 || this.starting) return { kind: "wait", reason: "waiting: the aide is starting" };
+    if (this.restartAt !== undefined) return { kind: "wait", reason: `waiting: the aide starts again at ${hhmm(this.restartAt)}` };
+    // REQ-DG-5 "Start": the stored stop reason (A8), which retention does not delete.
+    const stopped = this.sess()?.supervisor().stoppedReason;
+    if (stopped === undefined || isIdleStop(stopped)) return { kind: "start" };
+    return { kind: "wait", reason: "the aide is stopped; the next question or mesh aide start starts it" };
+  }
+
+  /** RL-47 A8: the daemon saw `enabled` go from true to false with no supervised launch live. */
+  turnedOff(): void {
+    if (this.running().length > 0) return;
+    const sess = this.sess();
+    if (!sess) return;
+    this.stoppedReason = TURNED_OFF;
+    this.refused = undefined;
+    this.persist();
+  }
+
+  /**
+   * RL-47 REQ-DG-5 "Deliver" step 1: the digest's turn (state `queued`, origin `digest`, sources
+   * starting with `digest`) and its ask (source `digest`), not through the ask route. Then the first
+   * delivery try. Returns the turn id.
+   */
+  async openDigest(text: string, wake: DigestWake): Promise<number> {
+    const store = await this.host.openStore();
+    const sess = this.sess(true) as AideSessionStore;
+    const at = this.deps.now();
+    const t = store.queueTurn(this.host.newestLaunch()?.id ?? "", at, "digest", ["digest"]);
+    this.digestWakes.set(t.id, wake);
+    sess.addAsk({ turn: t.id, text, source: "digest", origin: "digest", state: "queued", createdAt: at });
+    this.host.setText(t.id, { question: text, source: "digest" });
+    await this.deliver();
+    return t.id;
+  }
+
+  /** RL-47: the state of a digest ask, and its queue time. */
+  digestAsk(turn: number): AideAsk | undefined {
+    return this.sess()?.ask(turn);
+  }
+
+  /** RL-47: a queued digest ask ends `expired` or `dropped` with a reason; no wake is counted. */
+  endDigest(turn: number, state: "expired" | "dropped", reason: string): void {
+    const sess = this.sess();
+    const store = this.host.aideStore;
+    if (!sess || !store || sess.ask(turn)?.state !== "queued") return;
+    this.digestWakes.delete(turn);
+    sess.setAskState(turn, state);
+    store.endTurn(turn, state, this.deps.now());
+    this.host.setText(turn, { reason });
   }
 
   // ---------- routes (REQ-AS-9) ----------
@@ -858,11 +987,12 @@ export class AideSupervisor {
       this.downReason = LOST_STOPPED;
       this.restartAt = undefined;
       this.dropQueued(STOPPED_ASK);
-      this.persist();
-    } else {
-      this.restartAt = undefined;
-      this.persist();
-    }
+    } else this.restartAt = undefined;
+    // RL-47 A8: every `mesh aide stop` writes the stop reason, also with no supervised launch live.
+    this.stoppedReason = STOPPED_BY_PERSON;
+    this.refused = undefined;
+    this.sess(true);
+    this.persist();
     return { state: (await this.status()).state as AideStateName };
   }
 
@@ -911,7 +1041,7 @@ export class AideSupervisor {
         reason = this.downReason;
       } else if (config?.enabled) {
         out.state = "stopped";
-        reason ??= this.stoppedReason;
+        reason ??= this.refused ?? this.stoppedReason;
       } else out.state = "off";
     }
     if (reason !== undefined) out.reason = reason;
@@ -920,7 +1050,7 @@ export class AideSupervisor {
     const running = store?.turnsIn("running").at(-1);
     if (running) out.turn = { id: running.id, startedAt: sess?.ask(running.id)?.deliveredAt ?? running.at };
     const last = store?.lastTurn();
-    if (last) out.lastTurn = { id: last.id, state: last.state, ...(last.endedAt !== undefined ? { endedAt: last.endedAt } : {}) };
+    if (last) out.lastTurn = { id: last.id, state: last.state, ...(last.endedAt !== undefined ? { endedAt: last.endedAt } : {}), origin: last.origin };
     if (this.restartAt !== undefined) out.restartAt = this.restartAt;
     if (this.notices.length) out.notices = this.notices;
     if (config?.enabled) {
@@ -940,7 +1070,7 @@ export class AideSupervisor {
       id: t.id,
       at: t.at,
       origin: t.origin,
-      ...(source === "tui" || source === "cli" || source === "restart" ? { source } : {}),
+      ...(source === "tui" || source === "cli" || source === "restart" || source === "digest" ? { source } : {}),
       ...(text ? { question: text.question ?? null, answer: text.answer ?? null } : {}),
       state: t.state,
       views: t.after,
