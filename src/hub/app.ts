@@ -42,6 +42,8 @@ import {
   DeciderRequest,
   LoginDirect,
   MachineLabels,
+  AidePinRequest,
+  AideReleaseRequest,
   MachineName,
   MessageRequest,
   NewGoal,
@@ -264,6 +266,12 @@ export function buildRoutes(svc: HubService): Route[] {
     ),
     r("POST", "/v1/machines/:id/name", "member", async (c, a) => c.json(await svc.renameMachine(a, param(c, "id"), (await body(c, MachineName)).nickname))),
     r("POST", "/v1/machines/:id/labels", "member", async (c, a) => c.json(await svc.labelMachine(a, param(c, "id"), await body(c, MachineLabels)))),
+    // RL-48 REQ-PIN-3/4: the aide pin of one of the caller's machines.
+    r("POST", "/v1/machines/:id/aide", "member", async (c, a) => c.json(await svc.aidePin(a, param(c, "id"), (await body(c, AidePinRequest)).take))),
+    r("POST", "/v1/machines/:id/aide/release", "member", async (c, a) => {
+      await body(c, AideReleaseRequest);
+      return c.json(await svc.aideRelease(a, param(c, "id")));
+    }),
     // RL-22: team=1 is every open item of the team (a service with goals:read, or an admin).
     r(
       "GET",

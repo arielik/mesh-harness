@@ -29,7 +29,7 @@ function sessionLine(s: FleetSession, now: number): string {
 function machineBlock(m: FleetMachine, now: number): string {
   const presence = m.online ? "online" : `last seen ${age(now - m.lastSeen)} ago`;
   const n = m.repos.length;
-  const head = `${machineTitle(m)} · ${presence} · share ${m.share ?? "?"} · ${n} ${n === 1 ? "repo" : "repos"}${tag(m.labels)}${m.current ? " · this machine" : ""}`;
+  const head = `${machineTitle(m)} · ${presence} · share ${m.share ?? "?"} · ${n} ${n === 1 ? "repo" : "repos"}${tag(m.labels)}${m.aide ? " · aide" : ""}${m.current ? " · this machine" : ""}`;
   const body = m.sessions.length === 0 ? ["  no sessions"] : m.sessions.map((s) => sessionLine(s, now));
   return [head, ...body].join("\n");
 }

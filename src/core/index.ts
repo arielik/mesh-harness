@@ -36,3 +36,4 @@ export * from "./aide-text.ts";
 export * from "./hub-ops.ts";
 export * from "./aide-proposals.ts";
 export * from "./aide-digest.ts";
+export * from "./aide-pin.ts";

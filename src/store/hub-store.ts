@@ -343,6 +343,8 @@ export interface MachineRow {
   runStop?: boolean;
   /** RL-32: its daemon guards a run's pushes (`run-push`). */
   runPush?: boolean;
+  /** RL-48 REQ-PIN-1: the aide pin of its person is on this row (the hub's clock at the claim or the move). */
+  aide?: { since: number };
 }
 
 /** Facts a sync reports about its machine (MM-1; `accept`: MM-3; `headless`: RL-1). */
@@ -456,7 +458,7 @@ type MachineDbRow = {
   extra?: string | null;
 };
 /** The JSON column `machine.extra`: per-machine facts beyond the indexed columns. */
-type MachineExtra = { repos?: Repo[]; reposAt?: number; labels?: string[]; accept?: string[]; headless?: boolean; remoteStop?: boolean; teamOffers?: boolean; runStop?: boolean; runPush?: boolean };
+type MachineExtra = { repos?: Repo[]; reposAt?: number; labels?: string[]; accept?: string[]; headless?: boolean; remoteStop?: boolean; teamOffers?: boolean; runStop?: boolean; runPush?: boolean; aide?: { since: number } };
 const machineExtra = (raw: string | null | undefined): MachineExtra => (raw ? (JSON.parse(raw) as MachineExtra) : {});
 const machineFrom = (r: MachineDbRow): MachineRow => {
   const x = machineExtra(r.extra);
@@ -478,6 +480,7 @@ const machineFrom = (r: MachineDbRow): MachineRow => {
     ...(typeof x.teamOffers === "boolean" ? { teamOffers: x.teamOffers } : {}),
     ...(typeof x.runStop === "boolean" ? { runStop: x.runStop } : {}),
     ...(typeof x.runPush === "boolean" ? { runPush: x.runPush } : {}),
+    ...(typeof x.aide?.since === "number" ? { aide: { since: x.aide.since } } : {}),
   };
 };
 
@@ -756,6 +759,31 @@ export class HubStore {
       const rest = machineExtra(r.extra);
       delete rest.labels;
       await this.db.run("UPDATE machine SET extra = ? WHERE id = ?", json(labels.length ? { ...rest, labels: [...labels] } : rest), id);
+    });
+  }
+
+  /**
+   * RL-48 REQ-PIN-1: every machine row of the user, locked (Postgres `FOR UPDATE`; SQLite's write
+   * lock). Call it inside a transaction.
+   */
+  async lockUserMachines(userId: string): Promise<MachineRow[]> {
+    const rows = await this.db.all<MachineDbRow>(`SELECT * FROM machine WHERE user_id = ? ORDER BY id${this.db.dialect.forUpdate}`, userId);
+    return rows.map(machineFrom);
+  }
+
+  /** RL-48 (review RL-48-diff-r1 N1): set `last_seen` of a machine only; a pin claim is a sign of life, as a sync is. */
+  async seeMachine(id: string, now: number): Promise<void> {
+    await this.db.run("UPDATE machine SET last_seen = ? WHERE id = ?", now, id);
+  }
+
+  /** RL-48 REQ-PIN-1: set or (undefined) remove the aide pin of a machine; every other key of `extra` stays. An unknown id changes nothing. */
+  async setMachineAide(id: string, aide: { since: number } | undefined): Promise<void> {
+    await this.tx(async () => {
+      const r = await this.db.get<{ extra: string | null }>(`SELECT extra FROM machine WHERE id = ?${this.db.dialect.forUpdate}`, id);
+      if (!r) return;
+      const rest = machineExtra(r.extra);
+      delete rest.aide;
+      await this.db.run("UPDATE machine SET extra = ? WHERE id = ?", json(aide ? { ...rest, aide: { since: aide.since } } : rest), id);
     });
   }
 

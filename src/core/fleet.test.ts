@@ -253,3 +253,41 @@ describe("AC-12 filterFleet", () => {
     expect(v).toStrictEqual(copy);
   });
 });
+
+// RL-48 AC-9 (the mark part, REQ-PIN-5): the head line of the holder gains ` · aide` after the
+// labels and before ` · this machine`; no other line changes. The hub sets `aide` on the holder
+// only (a stale pin is not shown), so a stale pin reaches `renderFleet` as a machine with no field.
+// Written from docs/specs/RL-48.md only.
+describe("RL-48 AC-9 renderFleet aide mark", () => {
+  // `aide` is the field RL-48 adds to `FleetMachine`; it is set loosely until the type has it.
+  const pinned = (m: FleetMachine, since: number): FleetMachine => ({ ...m, aide: { since } }) as FleetMachine;
+
+  it("test_AC9_mark_on_holder_after_labels_before_this_machine", () => {
+    const holder = pinned({ ...desk, labels: ["gpu", "perf"] }, NOW - 2 * H);
+    const text = renderFleet(view([holder]));
+    expect(text.split("\n")[0]).toBe("desk (bob-desk) · online · share me · 1 repo · [gpu, perf] · aide · this machine");
+    expect(text.split("\n")[1]).toBe("  alpha · fix-login · working · G3.api · 45s");
+  });
+
+  it("test_AC9_mark_on_holder_not_current_without_labels", () => {
+    const text = renderFleet(view([pinned(old, NOW - H)]));
+    expect(text).toBe("bob-old · last seen 2h ago · share ? · 3 repos · aide\n  no sessions");
+  });
+
+  it("test_AC9_holder_stale_and_no_pin_in_one_view", () => {
+    // The holder (desk), a machine whose stale pin the hub left out (old), a machine never pinned.
+    const never = machine("m-0000000c", { hostname: "bob-ci", online: true, share: "all", labels: ["ci"] });
+    const text = renderFleet(view([pinned(desk, NOW - 3 * H), old, never]));
+    const heads = text.split("\n\n").map((b) => b.split("\n")[0]);
+    expect(heads).toStrictEqual([
+      "desk (bob-desk) · online · share me · 1 repo · aide · this machine",
+      "bob-old · last seen 2h ago · share ? · 3 repos",
+      "bob-ci · online · share all · 0 repos · [ci]",
+    ]);
+    expect(text.match(/ · aide\b/g)).toHaveLength(1);
+  });
+
+  it("test_AC9_no_pin_text_unchanged", () => {
+    expect(renderFleet(view([desk, old]))).toBe(`${DESK_TEXT}\n\n${OLD_TEXT}`);
+  });
+});

@@ -127,6 +127,8 @@ import {
   type FitRun,
   type Sighting,
   slaState,
+  pinChange,
+  pinHolder,
 } from "../core/index.ts";
 import type {
   AcState,
@@ -181,6 +183,7 @@ import type {
   InboxMessage,
   FleetMachine,
   FleetView,
+  AidePin,
   LiveSession,
   LiveView,
   MachineLabels,
@@ -4479,7 +4482,9 @@ export class HubService {
       // RL-14: present when the body has a step-holding session (an empty list unmarks them all).
       // RL-24: the fleet pause, so the daemon starts no queued headless run while it lasts.
       const paused = HubService.pauseOf(await this.store.getFleetPause());
-      return { accepted, ...(share ? { share } : {}), ...(req.sessions.some((s) => s.step !== undefined) ? { notHeld } : {}), paused };
+      // RL-48 REQ-PIN-5: the person's aide pin, after this sync's `touchMachine`.
+      const aide = HubService.pinView(await this.store.listMachines({ userId: actor.userId }), now);
+      return { accepted, ...(share ? { share } : {}), ...(req.sessions.some((s) => s.step !== undefined) ? { notHeld } : {}), paused, aide };
     });
   }
 
@@ -4717,6 +4722,7 @@ export class HubService {
       const now = this.now();
       const mine = await this.store.listMachines({ userId: viewer.userId });
       const sessions = (await this.store.listSessions({ userId: viewer.userId, live: true })).filter((hs) => hs.session.state !== "ended");
+      const holder = pinHolder(mine, now);
       const machines: FleetMachine[] = mine.map((m) => ({
         id: m.id,
         hostname: m.hostname,
@@ -4730,6 +4736,7 @@ export class HubService {
         ...(m.reposAt !== undefined ? { reposAt: m.reposAt } : {}),
         labels: m.labels ?? [],
         ...(m.accept ? { accept: m.accept } : {}),
+        ...(holder?.id === m.id && m.aide ? { aide: { since: m.aide.since } } : {}),
         current: m.id === viewer.machineId,
         sessions: sessions
           .filter((hs) => hs.machineId === m.id)
@@ -4758,6 +4765,58 @@ export class HubService {
       await this.emit({ type: "machine.named", user: actor.userId, payload: { machine: id, nickname: next ?? null } });
       return view(next);
     });
+  }
+
+  /** RL-48: the pin view of the person's machines at `now`; null when no machine holds the pin. */
+  private static pinView(rows: readonly MachineRow[], now: number): AidePin | null {
+    const h = pinHolder(rows, now);
+    const m = h ? rows.find((r) => r.id === h.id) : undefined;
+    return m?.aide ? { machine: m.id, since: m.aide.since, name: m.nickname ?? m.hostname } : null;
+  }
+
+  /**
+   * RL-48 REQ-PIN-3/4: claim (`claim`), move (`take`) or release the aide pin of one of the
+   * caller's own machines. One transaction: the `events` lock, then every machine row of the person
+   * locked, so two claims of one person (also on two replicas) give one 200 and one 409.
+   */
+  private async aidePinOp(actor: Actor, id: string, op: "claim" | "take" | "release"): Promise<{ aide: AidePin | null }> {
+    return await this.store.tx(async () => {
+      await this.store.serialize();
+      const m = await this.store.getMachine(id);
+      if (!m) throw new HubError(404, `no machine ${id}`, undefined, "machine-unknown");
+      if (m.userId !== actor.userId) throw new HubError(403, "not your machine", undefined, "machine-not-yours");
+      const now = this.now();
+      let rows = await this.store.lockUserMachines(actor.userId);
+      if (actor.machineId === id) {
+        // A claim, move or release of the caller's own machine is a sign of life, as a sync is
+        // (review RL-48-diff-r1 N1): else a machine not seen for 24 h gets 200 {aide: null}.
+        await this.store.seeMachine(id, now);
+        rows = rows.map((r) => (r.id === id ? { ...r, lastSeen: now } : r));
+      }
+      const change = pinChange(rows, id, op, now);
+      if (change.kind === "refuse") {
+        const view = HubService.pinView(rows, now) as AidePin;
+        const at = new Date(view.since).toISOString().slice(0, 16).replace("T", " ");
+        throw new HubError(409, `the aide runs on your machine ${view.name} (${view.machine}) since ${at} UTC`, view, "aide-elsewhere");
+      }
+      if (change.kind === "write") {
+        if (change.set !== undefined) await this.store.setMachineAide(change.set, { since: now });
+        for (const x of change.clear) await this.store.setMachineAide(x, undefined);
+        await this.emit({ type: "machine.aide_pinned", user: actor.userId, payload: { machine: change.set ?? null, from: change.from ?? null, cause: change.cause } });
+        rows = await this.store.listMachines({ userId: actor.userId });
+      }
+      return { aide: HubService.pinView(rows, now) };
+    });
+  }
+
+  /** RL-48 REQ-PIN-3: `POST /v1/machines/:id/aide`. */
+  aidePin(actor: Actor, id: string, take: boolean): Promise<{ aide: AidePin | null }> {
+    return this.aidePinOp(actor, id, take ? "take" : "claim");
+  }
+
+  /** RL-48 REQ-PIN-4: `POST /v1/machines/:id/aide/release`. */
+  aideRelease(actor: Actor, id: string): Promise<{ aide: AidePin | null }> {
+    return this.aidePinOp(actor, id, "release");
   }
 
   /**
@@ -9099,6 +9158,12 @@ export function describeEvent(type: string, subject: string | undefined, payload
     case "machine.named": {
       const host = hostnames?.get(String(payload.machine)) ?? String(payload.machine);
       return payload.nickname ? `named machine ${host} ${String(payload.nickname)}` : `cleared the name of machine ${host}`;
+    }
+    case "machine.aide_pinned": {
+      const host = (m: unknown) => hostnames?.get(String(m)) ?? String(m);
+      if (payload.cause === "release") return `released the aide pin of machine ${host(payload.from)}`;
+      if (payload.cause === "take" && payload.from) return `moved the aide from machine ${host(payload.from)} to ${host(payload.machine)}`;
+      return `pinned the aide to machine ${host(payload.machine)}`;
     }
     case "machine.labelled": {
       const host = hostnames?.get(String(payload.machine)) ?? String(payload.machine);
