@@ -138,13 +138,15 @@ describe("RL-47 AC-2 no digest while a gate holds", { timeout: 120_000 }, () => 
   });
 
   it("test_AC2_within_2_minutes_after_a_person_turn_and_while_an_ask_is_queued", async () => {
-    await firstLook();
+    const t0 = await firstLook();
     const x = d as Dg;
     await x.set("w1", "needs_you");
     await x.clock.advance(14 * MIN);
     await x.personTurn("what is on me");
     const ended = x.w.clock;
-    await x.clock.advance(MIN - 1000);
+    // The check is due 15 minutes after the first look; the person turn ended less than 2 minutes before.
+    await x.clock.advance(t0 + 15 * MIN - x.w.clock);
+    expect(x.w.clock - ended).toBeLessThan(2 * MIN);
     await x.tick();
     expect(await x.reason()).toBe(PERSON_FIRST);
     expect(x.digestPastes()).toEqual([]);
