@@ -1206,7 +1206,7 @@ describe("RL-45-diff-tui r1: the confirm line, the turns route, the role and the
 
   it("M1: 300 wide characters at 80 columns do not fit; y decides nothing, n still rejects", async () => {
     const { f, asked, pressedY } = await decideTooLong("漢".repeat(300), 80);
-    expect(asked).toContain("the text does not fit; widen the terminal or run: mesh aide notes --confirm i4");
+    expect(asked).toContain("the text does not fit; enlarge the terminal or run: mesh aide notes --confirm i4");
     expect(asked).not.toContain("y keep");
     expect(pressedY).toContain("not decided: i4; the text does not fit");
     expect(argsOf(f, "instructionDecide")).toEqual([[4, "reject"]]);

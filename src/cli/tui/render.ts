@@ -704,7 +704,7 @@ export const CONFIRM_MAX_LINES = 6;
 
 /** RL-45-diff-tui r1 M1: the end of a confirm line whose text does not fit; `y` is not offered. */
 export function confirmTooLongText(id: number): string {
-  return `the text does not fit; widen the terminal or run: mesh aide notes --confirm i${id} · n reject · any other key cancels`;
+  return `the text does not fit; enlarge the terminal or run: mesh aide notes --confirm i${id} · n reject · any other key cancels`;
 }
 
 /**
