@@ -17,6 +17,11 @@
 // - The attention reads are the `GET /v1/attention` requests of ann's daemon (`p.requests`).
 // - `startSupervised` calls are counted with a spy on the daemon's supervisor: the first own property
 //   of the daemon that has a function `startSupervised` (AC-13: "a spy on the supervisor").
+// - `Dg.tick()` waits for the digest work that the tick starts: the daemon's `digests` (its
+//   `check` and `send`) and the supervisor's `deliver` are wrapped, and the tick waits until every
+//   call that runs has ended. A fixed real-time settle is not enough on a slow runner: the attention
+//   read and the paste can end after it, and the test then reads the state of the tick before. While a
+//   test holds a call on purpose (`Dg.holds`, or `p.hold`), the tick does not wait for it.
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -76,7 +81,12 @@ export class Dg {
   workers = new Map<string, Worker>();
   /** The id of the kept instruction of the kit. */
   rule: number | undefined;
+  /** Calls that the test holds on purpose: while one is on, `tick()` does not wait for the digest work. */
+  holds = 0;
   private nextPid = 47_100;
+  /** The digest work that runs now (see `track`). */
+  private readonly work = new Set<Promise<unknown>>();
+  private readonly tracked = new WeakSet<object>();
 
   get k() {
     return this.s.k;
@@ -214,10 +224,46 @@ export class Dg {
 
   // ---- the tick and the digests -------------------------------------------------------------
 
-  /** One daemon tick at the World clock, then a settle for the check's continuation and the paste. */
+  /**
+   * One daemon tick at the World clock. Then a wait until the digest work that runs has ended (the
+   * check's continuation, the send and the paste), and a settle.
+   */
   async tick(settle = 120): Promise<void> {
+    this.track();
     (this.p.daemon as unknown as { tick(): void }).tick();
+    await this.settled();
     await sleep(settle);
+  }
+
+  /** Wrap the methods of the digest work of the current daemon (once per daemon: a restart makes a new one). */
+  private track(): void {
+    const daemon = this.p.daemon as unknown as Record<string, unknown>;
+    const digests = daemon.digests as Record<string, unknown> | undefined;
+    const sup = Object.values(daemon).find((v) => v !== null && typeof v === "object" && typeof (v as Record<string, unknown>).startSupervised === "function") as Record<string, unknown> | undefined;
+    for (const [o, names] of [
+      [digests, ["check", "send"]],
+      [sup, ["deliver"]],
+    ] as const) {
+      if (!o || this.tracked.has(o)) continue;
+      this.tracked.add(o);
+      for (const name of names) {
+        const real = (o[name] as (...a: unknown[]) => Promise<unknown>).bind(o);
+        o[name] = (...a: unknown[]) => {
+          const p = real(...a);
+          this.work.add(p);
+          p.finally(() => this.work.delete(p)).catch(() => undefined);
+          return p;
+        };
+      }
+    }
+  }
+
+  /** Wait until no digest work runs (at most `ms`), unless the test holds a call on purpose. */
+  private async settled(ms = 10_000): Promise<void> {
+    const end = Date.now() + ms;
+    while (this.work.size > 0 && this.holds === 0 && !this.p.hold && Date.now() < end) {
+      await Promise.race([Promise.allSettled([...this.work]), sleep(50)]);
+    }
   }
 
   /** Let `ms` pass on the World clock (the supervisor's timers run), then tick once. */

@@ -43,7 +43,11 @@ function holdSup(x: Dg, name: "startSupervised" | "openDigest", after = false): 
   const sup = supOf(x);
   const real = (sup[name] as Fn).bind(sup);
   let release!: () => void;
-  const held = new Promise<void>((r) => (release = r));
+  const held = new Promise<void>((r) => (release = () => {
+    x.holds -= 1;
+    r();
+  }));
+  x.holds += 1;
   const spy = vi.spyOn(sup, name).mockImplementation(async (...a: unknown[]) => {
     if (!after) await held;
     const r = await real(...a);
