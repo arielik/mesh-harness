@@ -431,7 +431,7 @@ describe("RL-45 AC-3 restart rules", { timeout: 120_000 }, () => {
     s = await As.start();
     const a = await s.running(30311);
     expect((await s.local("POST", "/local/aide/restart")).status).toBe(200);
-    await s.clock.advance(MIN + 1000);
+    // RL-49 REQ-TS-4: on an idle aide the restart begins at once (no minute tick first).
     expect(s.pastesTo(a.win.pane).filter((t) => t.startsWith("MESH: from mesh"))).toHaveLength(1);
     await s.prompt(a, "notes");
     await s.clock.advance(MIN);
@@ -1006,7 +1006,7 @@ describe("RL-45 AC-20 the trust question and an early exit", { timeout: 60_000 }
     expect(ph, "the placeholder of the window").toBeDefined();
     expect(ph?.state).toBe("needs_you");
     expect(needsLabel(ph as never)).toBe("accept Claude's folder trust prompt");
-    expect(await s.status()).toMatchObject({ state: "starting", reason: `waiting at Claude's folder trust question in pane ${w.pane}` });
+    expect(await s.status()).toMatchObject({ state: "starting", reason: `waiting at Claude's folder trust question in pane ${w.pane}; answer it: mesh aide` });
     expect(s.pastesTo(w.pane)).toEqual([]);
     await s.clock.advance(10 * MIN + 1000);
     expect(s.kills.map((k) => k.pane)).toContain(w.pane);
