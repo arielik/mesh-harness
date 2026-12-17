@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { renderFleet } from "../../core/index.ts";
 import { stripUnsafe, type FleetMachine, type FleetSession, type FleetView, type Session } from "../../protocol/index.ts";
 import * as coreModule from "../../core/index.ts";
-import type { AideInstruction, AideNotes, AideTurn, AideView } from "../client.ts";
+import type { AideInstruction, AideNotes, AideProposal, AideTurn, AideView } from "../client.ts";
 import { textWidth } from "./columns.ts";
-import { age, AIDE_FOOTER, AIDE_NO_TURNS, AIDE_NOTICE, aideHeaderPart, aideLayout, aideStateLine, cleanLines, CONFIRM_MAX_LINES, confirmFits, confirmLines, confirmTooLongText, GROUP_ORDER, panelHeader, groupOf, instructionConfirmText, promptLine, renderAide, wrapText, type AideFrame, loginCase, loginNotice, MACHINES_FOOTER, noticeCase, OFFERS_FOOTER, ordered, PULSES_FOOTER, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, updateNotice, useColor } from "./render.ts";
+import { age, AIDE_FOOTER, AIDE_NO_TURNS, AIDE_NOTICE, aideHeaderPart, aideLayout, aideStateLine, cleanLines, CONFIRM_MAX_LINES, confirmFits, confirmLines, confirmTooLongText, GROUP_ORDER, panelHeader, groupOf, instructionConfirmText, orderedProposals, promptLine, proposalConfirmLines, proposalOutcome, proposalPages, proposalRow, renderAide, wrapText, type AideFrame, loginCase, loginNotice, MACHINES_FOOTER, noticeCase, OFFERS_FOOTER, ordered, PULSES_FOOTER, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, updateNotice, useColor } from "./render.ts";
 import * as renderModule from "./render.ts";
 
 const NOW = 10_000_000;
@@ -864,5 +864,75 @@ describe("RL-45 AC-10 header, hints and notice", () => {
     expect(textWidth(line)).toBe(80);
     expect(line.endsWith("x▌")).toBe(true);
     expect(promptLine("ask aide: ", "hi", 80)).toBe("ask aide: hi▌");
+  });
+});
+
+describe("RL-46 AC-6 the proposals part and the confirm line of renderAide", () => {
+  const prop = (over: Partial<AideProposal> = {}): AideProposal => ({
+    id: 3,
+    sid: "aide-1",
+    action: "label",
+    args: { session: "s-1", labels: ["a"], mode: "add" },
+    why: "IGNORE THIS: the aide's words",
+    origin: "person",
+    unprompted: false,
+    after: ["read:attention"],
+    askedFrom: "tui",
+    state: "open",
+    createdAt: NOW - 60_000,
+    expiresAt: NOW + 29 * 60_000,
+    line: "Add the labels a to web",
+    ...over,
+  });
+  const say = "x".repeat(10) + " " + Array.from({ length: 300 }, (_, i) => `w${i}`).join(" ");
+  const cases: [string, AideProposal][] = [
+    ["label", prop()],
+    ["say", prop({ id: 6, action: "say", args: { to: "s-1", text: say }, line: `Send this text to web on box:\n> ${say}` })],
+    ["run", prop({ id: 5, action: "run", args: { repo: "svc", prompt: "/review the build" }, line: "Start a new session in /w/svc, whose first prompt is: /review the build", unprompted: true })],
+  ];
+  for (const width of [80, 120]) {
+    for (const [name, p] of cases) {
+      it(`snapshot of a ${name} confirm at ${width} columns`, () => {
+        const lines = renderAide(frame(width, { height: 30, proposals: [p], cursor: 1, proposalConfirm: proposalConfirmLines(p, 0, width, 30, NOW) }));
+        expect(lines).toHaveLength(30);
+        for (const l of lines) expect(textWidth(l), l).toBeLessThanOrEqual(width);
+        expect(lines.join("\n")).toMatchSnapshot();
+      });
+    }
+  }
+
+  it("pages: one page up to 6 lines, else pages of 5 with the more line; all text once", () => {
+    const p = cases[1]?.[1] as AideProposal;
+    const pages = proposalPages(p, 80, 30, NOW);
+    expect(pages.length).toBeGreaterThan(1);
+    for (const pg of pages) expect(pg.length).toBeLessThanOrEqual(5);
+    expect(proposalConfirmLines(p, 0, 80, 30, NOW).at(-2)).toBe(`⏎ more (page 1 of ${pages.length}) · n reject · any other key cancels`);
+    expect(proposalConfirmLines(p, pages.length - 1, 80, 30, NOW).at(-2)).toMatch(/y send · n reject · any other key cancels$/);
+    expect(proposalPages(prop(), 80, 30, NOW)).toHaveLength(1);
+    // A short terminal: smaller pages, so a page and the why line still show in full.
+    for (const pg of proposalPages(p, 80, 4, NOW)) expect(pg.length).toBeLessThanOrEqual(2);
+  });
+
+  it("a row keeps [unprompted] at the end of a cut line", () => {
+    const row = proposalRow(prop({ unprompted: true, line: "y".repeat(200) }), "  ", 60);
+    expect(textWidth(row)).toBeLessThanOrEqual(60);
+    expect(row).toMatch(/\[unprompted\]$/);
+  });
+
+  it("the outcome texts by state", () => {
+    expect(proposalOutcome(prop({ state: "done", result: { ok: true, message: "ok" } }))).toBe("p3 done: ok");
+    expect(proposalOutcome(prop({ state: "failed", result: { ok: false, message: "hub said no" } }))).toBe("p3 failed: hub said no");
+    expect(proposalOutcome(prop({ state: "stale", result: { ok: false, message: "the step moved" } }))).toBe("p3 is stale: the step moved; nothing was sent");
+    expect(proposalOutcome(prop({ state: "confirmed" }))).toBe("p3 still runs; see mesh proposals");
+    expect(proposalOutcome(prop({ state: "rejected" }))).toBe("p3 rejected");
+  });
+
+  it("the confirm text loses terminal controls", () => {
+    const lines = proposalConfirmLines(prop({ line: "Add the labels a to \x1b[2Jweb", why: "\x1b]0;x\x07why" }), 0, 120, 30, NOW);
+    for (const l of lines) expect(l).toBe(stripUnsafe(l));
+  });
+
+  it("orderedProposals: open ones, oldest first", () => {
+    expect(orderedProposals([prop({ id: 4, createdAt: 2 }), prop({ id: 5, createdAt: 1 }), prop({ id: 6, state: "done" })]).map((p) => p.id)).toEqual([5, 4]);
   });
 });
