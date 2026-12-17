@@ -140,7 +140,22 @@ export interface SyncResponse {
   notHeld?: { sid: string; step: string }[] | undefined;
   /** RL-24: the fleet pause (null: not paused); an older hub omits it. */
   paused?: FleetPause | null | undefined;
+  /** RL-48 REQ-PIN-5: the aide pin of the caller (null: no holder); an older hub omits it. */
+  aide?: AidePin | null | undefined;
 }
+
+/** RL-48 REQ-PIN-3: the pin view: the holder's id, the pin's `since` and the holder's nickname, else its hostname. */
+export interface AidePin {
+  machine: string;
+  since: number;
+  name: string;
+}
+/** Body of `POST /v1/machines/:id/aide` (RL-48 REQ-PIN-3): `take: false` claims, `take: true` moves. */
+export const AidePinRequest = z.object({ take: z.boolean() }).strict();
+export type AidePinRequest = z.infer<typeof AidePinRequest>;
+/** Body of `POST /v1/machines/:id/aide/release` (RL-48 REQ-PIN-4). */
+export const AideReleaseRequest = z.object({}).strict();
+export type AideReleaseRequest = z.infer<typeof AideReleaseRequest>;
 
 /** A machine nickname (MM-1): short, lowercase, unique among one person's machines. */
 export const NICKNAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -1034,6 +1049,8 @@ export interface FleetMachine {
   labels: string[];
   /** MM-3: the accept policy its daemon last reported; absent when never reported. */
   accept?: string[] | undefined;
+  /** RL-48 REQ-PIN-5: set on the holder of the caller's aide pin only (a stale pin is not shown). */
+  aide?: { since: number } | undefined;
   /** The user id of the person the machine is logged in as (0.1.29+; absent from an older hub). */
   owner?: string | undefined;
   /** This is the machine of the calling token. */
@@ -1049,7 +1066,7 @@ export interface FleetView {
 }
 
 /** RL-11: the feature names `GET /healthz` reports (sorted; a release adds names, never removes one). */
-export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "alert-notify", "changes", "commits", "debrief-auto-close", "debrief-sla", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "proposed-by", "pulse-runs", "questions-list", "review-decisions", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
+export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "aide-pin", "alert-notify", "changes", "commits", "debrief-auto-close", "debrief-sla", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "proposed-by", "pulse-runs", "questions-list", "review-decisions", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
 
 /** RL-30: how a subagent run ended, from its workflow state (REQ-AGRUN-6). */
 export const AgentOutcome = z.enum(["ok", "failed", "cancelled", "unknown"]);
