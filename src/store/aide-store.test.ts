@@ -136,3 +136,44 @@ describe("RL-44 AC-6 AC-15 the aide store", () => {
     }
   });
 });
+
+// RL-46 AC-13 and REQ-PR-14 (docs/specs/RL-46.md): the proposals are in a third file with its own
+// migrations list (one entry); the lists of daemon.db, aide.db and aide-session.db do not change.
+
+const PROPOSAL_COLUMNS = ["id", "launch", "sid", "turn", "idem", "action", "args", "key", "target", "why", "origin", "unprompted", "after", "asked_from", "line", "state", "created_at", "expires_at", "decided_at", "surface", "reason", "result"];
+
+describe("RL-46 AC-13 the migrations lists", () => {
+  it("test_AC13_daemon_and_aide_lists_unchanged_and_one_proposal_migration", async () => {
+    const m = await mod();
+    expect(DAEMON_MIGRATIONS.length).toBe(4);
+    expect(m.AIDE_MIGRATIONS.length).toBe(1);
+    expect(Array.isArray(m.AIDE_PROPOSAL_MIGRATIONS), "AIDE_PROPOSAL_MIGRATIONS").toBe(true);
+    expect(m.AIDE_PROPOSAL_MIGRATIONS.length).toBe(1);
+    expect(m.AIDE_PROPOSAL_MIGRATIONS).not.toBe(m.AIDE_MIGRATIONS);
+  });
+
+  it("test_AC13_aide_session_list_unchanged (needs RL-45)", async () => {
+    const m = await mod();
+    // RL-45 REQ-AS-14: one entry.
+    expect(Array.isArray(m.AIDE_SESSION_MIGRATIONS), "AIDE_SESSION_MIGRATIONS (RL-45)").toBe(true);
+    expect(m.AIDE_SESSION_MIGRATIONS.length).toBe(1);
+    expect(m.AIDE_PROPOSAL_MIGRATIONS).not.toBe(m.AIDE_SESSION_MIGRATIONS);
+  });
+
+  it("test_AC18_the_proposal_table", async () => {
+    const m = await mod();
+    expect(Array.isArray(m.AIDE_PROPOSAL_MIGRATIONS), "AIDE_PROPOSAL_MIGRATIONS").toBe(true);
+    const { openSyncDb } = await import("./db.ts");
+    const dir = mkdtempSync(join(tmpdir(), "mesh-aide-store-"));
+    dirs.push(dir);
+    const file = join(dir, "aide-proposals.db");
+    const db = await openSyncDb(file, m.AIDE_PROPOSAL_MIGRATIONS);
+    try {
+      expect((db.all("PRAGMA table_info(proposal)") as { name: string }[]).map((c) => c.name)).toEqual(PROPOSAL_COLUMNS);
+      const notNull = (db.all("PRAGMA table_info(proposal)") as { name: string; notnull: number }[]).filter((c) => c.notnull === 1).map((c) => c.name);
+      expect(notNull.sort()).toEqual(["action", "after", "args", "created_at", "expires_at", "idem", "key", "launch", "line", "origin", "sid", "state", "target", "unprompted", "why"].sort());
+    } finally {
+      db.close();
+    }
+  });
+});
