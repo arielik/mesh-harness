@@ -105,8 +105,20 @@ A change of the charter or of a pack reaches the aide at its next start.
 
 ## The aide in tmux
 
-The daemon can run the aide for you, in the tmux window `aide` of the tmux session `mesh`. You then
-ask it from the terminal UI or from a shell, and you do not keep a terminal open for it.
+The daemon can run the aide for you, in the tmux window `aide` of the tmux session `mesh-aide`. You
+then ask it from the terminal UI or from a shell, and you do not keep a terminal open for it.
+
+**Its own session.** The aide has its own tmux session, `mesh-aide`, so the daemon does not touch your
+other sessions. It adds no window to them and binds no key. Enter on the aide row in `mesh` (or
+`mesh aide`) switches to the aide's window, and `prefix + L` takes you back. When the aide's window
+closes and it was the only window, tmux removes the session `mesh-aide`; the next start makes it
+again. When mesh restarts or stops the aide while you look at it, mesh moves you back to the session
+you came from. When Claude exits by itself (a crash, Ctrl+C, `/exit`), tmux moves you to the most
+recently active of your other sessions, which may not be the one you came from.
+
+Releases 0.1.66 to 0.1.69 opened the aide's window in the session `mesh`. The next restart or stop
+closes such a window, and the new one opens in `mesh-aide`. Those releases may also have bound
+`prefix + m` on your tmux server: `tmux unbind-key m` removes it (`mesh run` binds it too).
 
 **Turn it on.**
 
@@ -134,7 +146,8 @@ starts it now.
 
 **The trust question.** The first time Claude Code opens the aide's folder, it shows its folder
 trust question in the window. In `mesh`, the window shows under `NEEDS YOU` as a session named
-`aide`. Press Enter on it to go to the window, and answer the trust question there. Until Claude
+`aide`. Press Enter on it, or run `mesh aide`, to go to the window, and answer the trust question
+there. Until Claude
 starts, that row is a launching session, not the aide. If nobody answers within 10 minutes, the
 daemon closes the window; the next question starts it again.
 
@@ -149,7 +162,9 @@ daemon closes the window; the next question starts it again.
 - `mesh aide log` prints the last turns with the questions and the answers (`--json` for scripts).
 - `mesh aide` shows the aide's window when it runs in tmux, in place of a new aide in your terminal.
 - `mesh aide start`, `mesh aide stop` and `mesh aide restart` do what they say. `mesh aide stop` also
-  ends an aide that is starting in a terminal and has no session yet.
+  ends an aide that is starting in a terminal and has no session yet. These three commands wait up
+  to 150 s for the daemon. When the wait ends first, the work can still complete: see
+  `mesh aide status`.
 
 The daemon gives the aide one question at a time, oldest first. Each question starts with a line
 from mesh (`MESH: ...`) that says who asks. A question from a shell inside a tracked session reaches
@@ -158,7 +173,8 @@ you. This mark is best effort: the daemon finds the session from the process tre
 
 **Restarts.** The daemon starts the aide again, with a fresh session, when its context grows above
 `maxContext`, when it is older than `maxAge`, when a pack changes, after a mesh upgrade, and when you
-run `mesh aide restart`. It waits for a moment when the aide does not work. First it asks the aide to
+run `mesh aide restart`. It waits for a moment when the aide does not work: `mesh aide restart` on
+an idle aide begins at once, and during a turn it waits for the turn to end. First it asks the aide to
 write its notes; then it ends the old session and starts a new one, which reads its notes first.
 Questions that wait go to the new session.
 
