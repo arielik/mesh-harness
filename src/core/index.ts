@@ -32,3 +32,4 @@ export * from "./changes.ts";
 export * from "./sla.ts";
 export * from "./update.ts";
 export * from "./aide-views.ts";
+export * from "./aide-text.ts";

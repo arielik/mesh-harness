@@ -2,8 +2,9 @@
 // Claude settings, CLAUDE.md, the skill, service units, records). It lives in protocol because
 // every module may import protocol; it has no other dependency than node:fs.
 
-import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, realpathSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import type { MeshPaths } from "./config.ts";
 
 export interface AtomicWriteOptions {
   /** File mode of the result. Default: the replaced file's mode, or 0644 for a new file. */
@@ -60,4 +61,22 @@ export function writeFileAtomic(path: string, text: string | Uint8Array, opts: A
   } catch {
     // Windows and some file systems refuse to open or fsync a directory.
   }
+}
+
+/**
+ * RL-44 REQ-AD-6, REQ-AD-16: `folder` is the state or config folder or inside one, compared as
+ * given and after `realpath` (for the paths that exist).
+ */
+export function aideFolderInState(folder: string, p: Pick<MeshPaths, "stateDir" | "configDir">): boolean {
+  const forms = (d: string) => {
+    const out = [d.replace(/(.)\/+$/, "$1")];
+    try {
+      out.push(realpathSync(d));
+    } catch {
+      // not there: as given only
+    }
+    return out;
+  };
+  const f = forms(folder);
+  return [p.stateDir, p.configDir].some((d) => forms(d).some((x) => f.some((y) => y === x || y.startsWith(`${x}/`))));
 }
