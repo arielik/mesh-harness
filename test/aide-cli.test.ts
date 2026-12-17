@@ -344,13 +344,9 @@ describe("RL-44 AC-14 mesh aide status", { timeout: 30_000 }, () => {
   });
 });
 
+// The reserved rows `ask`, `start`, `stop`, `restart` and `log` are RL-45's commands now: their test
+// is RL-45 AC-7 in test/aide-session.test.ts (docs/specs/RL-45.md "Tests").
 describe("RL-44 AC-19 reserved rows", () => {
-  it.each(["ask", "start", "stop", "restart", "log"])("test_AC19_mesh_aide_%s_comes_later", async (sub) => {
-    const root = tmp();
-    const r = await mesh(undefined, ["aide", sub], { root });
-    expect([r.code, r.err]).toEqual([2, `mesh aide ${sub} comes with a later release`]);
-  });
-
   it("test_AC19_aide_is_a_command_with_help", async () => {
     const root = tmp();
     const c = { io: { out: () => undefined, err: () => undefined }, paths: resolvePaths({ MESH_CONFIG_DIR: root }, root), env: {}, cwd: root, self: ["mesh"], version: "0.0.0" } satisfies CliEnv;
