@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { renderFleet } from "../../core/index.ts";
 import type { FleetMachine, FleetSession, FleetView, Session } from "../../protocol/index.ts";
 import * as coreModule from "../../core/index.ts";
-import { age, groupOf, loginCase, loginNotice, MACHINES_FOOTER, noticeCase, OFFERS_FOOTER, ordered, PULSES_FOOTER, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, updateNotice, useColor } from "./render.ts";
+import type { AideInstruction, AideNotes, AideTurn, AideView } from "../client.ts";
+import { textWidth } from "./columns.ts";
+import { age, AIDE_FOOTER, AIDE_NO_TURNS, AIDE_NOTICE, aideHeaderPart, aideLayout, aideStateLine, cleanLines, CONFIRM_MAX_LINES, confirmFits, confirmLines, confirmTooLongText, GROUP_ORDER, panelHeader, groupOf, instructionConfirmText, promptLine, renderAide, wrapText, type AideFrame, loginCase, loginNotice, MACHINES_FOOTER, noticeCase, OFFERS_FOOTER, ordered, PULSES_FOOTER, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, updateNotice, useColor } from "./render.ts";
 import * as renderModule from "./render.ts";
 
 const NOW = 10_000_000;
@@ -639,5 +641,222 @@ describe("login notice", () => {
     expect(renderLoading("PULSES", PULSES_FOOTER, { ...g, login, notice })).toEqual(["h", "", "PULSES", "  loading…", login, notice, "st", PULSES_FOOTER]);
     // Under 8 rows: none.
     expect(render({ ...base, height: 7, login })).toEqual(render({ ...base, height: 7 }));
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// RL-45 (docs/specs/RL-45.md REQ-TU-3, REQ-TU-4, REQ-TU-6 to REQ-TU-8)
+
+const aideView = (over: Partial<AideView> = {}): AideView => ({
+  enabled: true,
+  state: "idle",
+  sid: "aide-1",
+  pane: "%9",
+  ctxTokens: 41_000,
+  maxContext: 150_000,
+  turnsToday: 3,
+  packs: [],
+  openProposals: 0,
+  mode: "supervised",
+  ...over,
+});
+const LONG =
+  "You have two reviews waiting. The first is the routing change in proto-defs, open since Monday. The second is the documentation change in vpc-node-agent. " +
+  "Step G4.api is stalled: its session stopped with the step open. Nothing else needs you now.\n\nI read the attention and stuck views for this.";
+const aideTurns: AideTurn[] = [
+  { id: 1, at: NOW - 600_000, origin: "person", source: "tui", question: "what is on me", answer: LONG, state: "answered", views: ["read:attention", "read:stuck"], startedAt: NOW - 600_000, endedAt: NOW - 590_000 },
+  { id: 2, at: NOW - 300_000, origin: "agent", source: "cli", question: "status of G4?", answer: "G4.api is stalled.", state: "answered", views: ["read:goal:G4"], askedFrom: "proto-defs" },
+  { id: 3, at: NOW - 5_000, origin: "person", source: "tui", question: "and the hub?", state: "running", views: [], startedAt: NOW - 5_000 },
+];
+const aideNotes: AideNotes = {
+  instructions: [
+    { id: 4, op: "instruct", text: "Answer in short lines and name the step id first.", at: NOW - 120_000, from: "person", state: "pending" },
+    { id: 2, op: "instruct", text: "Kept one.", at: NOW - 900_000, from: "person", state: "kept" },
+  ],
+  notes: [{ id: 1, text: "x".repeat(1200), origin: "person", after: [], at: NOW - 100_000 }],
+};
+const frame = (width: number, over: Partial<AideFrame> = {}): AideFrame => ({ width, height: 24, header: "mesh 0.0.0 · ariel", now: NOW, color: false, aide: aideView(), turns: [], cursor: 0, scroll: 0, ...over });
+
+describe("RL-45 AC-9 renderAide", () => {
+  for (const width of [80, 120]) {
+    it(`no turn at ${width} columns (snapshot)`, () => {
+      const lines = renderAide(frame(width));
+      expect(lines).toHaveLength(24);
+      expect(lines.join("\n")).toContain(AIDE_NO_TURNS);
+      expect(lines.join("\n")).toMatchSnapshot();
+    });
+    it(`three turns with a long answer and a pending instruction at ${width} columns (snapshot)`, () => {
+      const lines = renderAide(frame(width, { turns: aideTurns, notes: aideNotes, height: 40 }));
+      expect(lines).toHaveLength(40);
+      expect(lines.every((l) => textWidth(l) <= width)).toBe(true);
+      expect(lines.join("\n")).toMatchSnapshot();
+    });
+  }
+
+  it("the top line names the fields the daemon gives and leaves out the others", () => {
+    expect(aideStateLine(aideView({ reason: "restart at the next idle moment" }), aideNotes)).toBe("AIDE idle · ctx 41k of 150k · today: 3 turns · notes 1.2k · packs: none · restart at the next idle moment");
+    expect(aideStateLine({ enabled: true, state: "stopped", turnsToday: 0, packs: ["tickets"], openProposals: 0 }, undefined)).toBe("AIDE stopped · today: 0 turns · packs: tickets");
+    expect(aideStateLine(aideView({ digest: "daily", wakes: { hour: 2, day: 12, usedHour: 0, usedDay: 3 } }), undefined)).toContain("today: 3 turns, 3 of 12 digest wakes");
+  });
+
+  it("the view opens at the end; scroll moves up and stops at the top", () => {
+    const v = frame(80, { turns: aideTurns, notes: aideNotes, height: 16 });
+    const end = aideLayout(v);
+    expect(end.maxScroll).toBeGreaterThan(0);
+    expect(end.lines.join("\n")).toContain("(working 5s)");
+    const top = aideLayout({ ...v, scroll: 1_000 });
+    expect(top.lines.join("\n")).toContain("#1 ");
+    expect(top.lines.join("\n")).not.toContain("(working 5s)");
+    expect(top.lines).toHaveLength(16);
+  });
+
+  it("queued, failed and expired turns show their state; the cursor marks a pending entry", () => {
+    const t = (id: number, over: Partial<AideTurn>): AideTurn => ({ id, at: NOW, origin: "person", question: "q", state: "queued", views: [], ...over });
+    const text = renderAide(frame(80, { turns: [t(1, {}), t(2, { state: "failed", reason: "the aide ended: crash" }), t(3, { state: "expired", reason: "not delivered within an hour" }), t(4, { state: "answered", source: undefined })], notes: aideNotes, cursor: 1, height: 30 })).join("\n");
+    expect(text).toContain("(waiting)");
+    expect(text).toContain("the aide ended: crash");
+    expect(text).toContain("not delivered within an hour");
+    expect(text).toContain("#4 ");
+    expect(text).toMatch(/#4 \d\d:\d\d person pane answered/);
+    expect(text).toContain("› i4 instruct Answer in short lines");
+  });
+
+  it("the confirm line wraps to the width, at most 6 lines, in place of the footer", () => {
+    const pending = aideNotes.instructions[0] as AideInstruction;
+    const confirm = instructionConfirmText(pending, aideNotes);
+    expect(confirm).toMatch(/^Keep standing instruction i4: "Answer in short lines and name the step id first\."\? \(pending since \d\d:\d\d, from a person turn\) y keep · n reject · any other key cancels$/);
+    const lines = renderAide(frame(40, { confirm, notes: aideNotes }));
+    expect(lines).toHaveLength(24);
+    expect(lines.join("\n")).not.toContain(AIDE_FOOTER);
+    expect(lines.slice(-4).join(" ")).toContain("any other key cancels");
+    const forget = instructionConfirmText({ id: 5, op: "forget", target: 2, text: "", at: NOW, from: "agent", state: "pending" }, aideNotes);
+    expect(forget).toContain('Forget standing instruction i2: "Kept one."? (pending since');
+    expect(forget).toContain("from an agent turn");
+    expect(renderAide(frame(20, { confirm: "w ".repeat(200) })).filter((l) => l.startsWith("w")).length).toBe(6);
+  });
+});
+
+describe("RL-45-diff-tui r1 M1 a confirm line that does not fit", () => {
+  const confirmOf = (text: string) => instructionConfirmText({ id: 7, op: "instruct", text, at: NOW, from: "agent", state: "pending" }, undefined);
+  it("300 characters in words fit at 80 columns but not at 60", () => {
+    const c = confirmOf("word ".repeat(60).trim());
+    expect(confirmFits(c, 80)).toBe(true);
+    expect(confirmFits(c, 60)).toBe(false);
+  });
+  it("300 wide characters do not fit at 80 columns: the first lines, then the way out, and no y", () => {
+    const c = confirmOf("漢".repeat(300));
+    expect(confirmFits(c, 80)).toBe(false);
+    const lines = confirmLines(c, 80, 7);
+    expect(lines.length).toBeLessThanOrEqual(CONFIRM_MAX_LINES);
+    expect(lines.join(" ")).toMatch(/^Keep standing instruction i7: "漢/);
+    expect(lines.join(" ")).toContain(confirmTooLongText(7));
+    expect(lines.join(" ")).not.toContain("y keep");
+    const panel = renderAide(frame(80, { confirm: c, confirmId: 7 })).join(" ");
+    expect(panel).toContain("mesh aide notes --confirm i7");
+    expect(panel).not.toContain("y keep");
+  });
+  it("a text that fits is shown in full with y", () => {
+    const c = confirmOf("Answer in short lines.");
+    expect(confirmLines(c, 80, 7).join(" ")).toContain("y keep · n reject");
+  });
+  it("r2 N2: on a terminal shorter than the confirm line, the start stays and y is not offered", () => {
+    const c = confirmOf("word ".repeat(60).trim());
+    expect(wrapText(c, 80)).toHaveLength(6);
+    expect(confirmFits(c, 80, 6)).toBe(true);
+    expect(confirmFits(c, 80, 5)).toBe(false);
+    expect(confirmFits(c, 80, 0)).toBe(false);
+    const panel = renderAide(frame(80, { confirm: c, confirmId: 7, status: "a status line", height: 5 }));
+    expect(panel).toHaveLength(5);
+    expect(panel[0]).toMatch(/^Keep standing instruction i7: "word/);
+    expect(panel.join(" ")).toContain("mesh aide notes --confirm i7");
+    expect(panel.join(" ")).not.toContain("y keep");
+    const tall = renderAide(frame(80, { confirm: c, confirmId: 7, height: 6 }));
+    expect(tall[0]).toMatch(/^Keep standing instruction i7: "word/);
+    expect(tall.join(" ")).toContain("y keep");
+  });
+});
+
+describe("RL-45-diff-tui r1 N5 the header part of a panel", () => {
+  it("dim when 0 with colour, plain without; no aide part: the header as before", () => {
+    expect(panelHeader("mesh", undefined, true)).toBe("mesh");
+    expect(panelHeader("mesh", { text: "aide 0", dim: true }, false)).toBe("mesh · aide 0");
+    expect(panelHeader("mesh", { text: "aide 0", dim: true }, true)).toBe("mesh\x1b[2m · aide 0\x1b[0m");
+    expect(panelHeader("mesh", { text: "aide 2", dim: false }, true)).toBe("mesh · aide 2");
+    expect(panelHeader("mesh 0.0.0", { text: "aide 0", dim: true }, true, 8)).toBe("mesh 0.…");
+  });
+  it("the aide panel's header is dim too", () => {
+    expect(renderAide(frame(80, { color: true, headerAide: { text: "aide 0", dim: true } }))[0]).toBe("mesh 0.0.0 · ariel\x1b[2m · aide 0\x1b[0m");
+  });
+});
+
+describe("RL-45 AC-12 no control character reaches the terminal", () => {
+  const BAD = ["\x1b[2J", "\x1b]0;x\x07", "\x9b31m", "\x07", "\r", "\u202e", "\u2066"];
+  it("answer, question, reason and instruction text are cleaned", () => {
+    const evil = `a${BAD.join("b")}c\ttab`;
+    const turns: AideTurn[] = [{ id: 1, at: NOW, origin: "agent", question: evil, answer: evil, state: "answered", views: [] }, { id: 2, at: NOW, origin: "agent", state: "failed", reason: evil, views: [] }];
+    const notes: AideNotes = { instructions: [{ id: 1, op: "instruct", text: evil, at: NOW, from: "agent", state: "pending" }], notes: [] };
+    const text = renderAide(frame(120, { aide: aideView({ reason: evil }), turns, notes, height: 40, confirm: instructionConfirmText(notes.instructions[0] as AideInstruction, notes) })).join("\n");
+    for (const b of BAD) expect(text).not.toContain(b);
+    expect(text).toContain("tab");
+  });
+  it("cleanLines keeps the text and splits on line breaks", () => {
+    expect(cleanLines("a\x1b[31mred\x1b[0m\r\nb\u2028c")).toEqual(["ared", "b c"]);
+  });
+});
+
+describe("RL-45 REQ-TU-8 wrapText", () => {
+  it("breaks at spaces, keeps empty lines, breaks a long word inside", () => {
+    expect(wrapText("", 10)).toEqual([""]);
+    expect(wrapText("one two three four", 9)).toEqual(["one two", "three", "four"]);
+    expect(wrapText("a\n\nb", 5)).toEqual(["a", "", "b"]);
+    expect(wrapText("abcdefghij", 4)).toEqual(["abcd", "efgh", "ij"]);
+    expect(wrapText("  indented text", 20)).toEqual(["  indented text"]);
+  });
+  it("counts display columns: a wide character is 2", () => {
+    const lines = wrapText("漢字漢字漢字 ok", 5);
+    expect(lines.every((l) => textWidth(l) <= 5)).toBe(true);
+    expect(lines).toEqual(["漢字", "漢字", "漢字", "ok"]);
+  });
+});
+
+describe("RL-45 AC-14 the AIDE group", () => {
+  const aide = { ...base("z", { repo: { id: "x/notes", name: "notes" }, state: "idle", pane: "%9" }), role: "aide" } as Session;
+  it("groupOf and GROUP_ORDER: the live aide first; an ended aide is ENDED", () => {
+    expect(GROUP_ORDER[0]).toBe("AIDE");
+    expect(groupOf(aide)).toBe("AIDE");
+    expect(groupOf({ ...aide, state: "ended" } as Session)).toBe("ENDED");
+    expect(ordered([...sessions, aide])[0]?.sid).toBe("z");
+  });
+  it("is listed first under AIDE (1) with the text of its stage", () => {
+    const text = render({ sessions: [...sessions, { ...aide, state: "working", turns: 2, lastTurnStartAt: NOW - 3_000 } as Session], messages: [], now: NOW, width: 100, height: 30, header: "mesh", color: false }).join("\n");
+    expect(text.indexOf("AIDE (1)")).toBeGreaterThan(0);
+    expect(text.indexOf("AIDE (1)")).toBeLessThan(text.indexOf("NEEDS YOU (2)"));
+    expect(text).toMatch(/◆ —\s+notes\s+working · turn 2/);
+  });
+});
+
+describe("RL-45 AC-10 header, hints and notice", () => {
+  const v = { sessions, messages: [], now: NOW, width: 200, height: 30, header: "mesh", color: false, offers: 1 };
+  it("the header part after the offers part; dim only when 0", () => {
+    expect(aideHeaderPart(aideView({ turn: { id: 3, startedAt: NOW - 3_000 } }), NOW)).toEqual({ text: "aide: working 3s", dim: false });
+    expect(aideHeaderPart(aideView({ state: "down" }), NOW)).toEqual({ text: "aide down", dim: false });
+    expect(aideHeaderPart(aideView(), NOW)).toEqual({ text: "aide 0", dim: true });
+    expect(aideHeaderPart(aideView({ openProposals: 2 }), NOW)).toEqual({ text: "aide 2", dim: false });
+    expect(render({ ...v, aide: { text: "aide 0", dim: true } })[0]).toMatch(/^mesh {2}· {2}2 need you {2}· {2}1 offered to you · aide 0 *$/);
+    const colored = render({ ...v, color: true, aide: { text: "aide 0", dim: true } })[0] ?? "";
+    expect(colored).toContain("\x1b[2m · aide 0\x1b[0m");
+  });
+  it("the hints name t and T only with an aide; the notice sits in the notice slot", () => {
+    expect(render(v).join("\n")).not.toContain("t ask aide");
+    const lines = render({ ...v, aideKeys: true, aideNotice: AIDE_NOTICE });
+    expect(lines.at(-1)).toContain("t ask aide · T aide · q quit");
+    expect(lines.at(-2)).toBe(AIDE_NOTICE);
+    expect(renderGoals([], { width: 80, height: 20, header: "h", aideNotice: AIDE_NOTICE }).join("\n")).toContain(AIDE_NOTICE);
+  });
+  it("a long prompt value shows its end in the width", () => {
+    const line = promptLine("ask aide: ", "x".repeat(300), 80);
+    expect(textWidth(line)).toBe(80);
+    expect(line.endsWith("x▌")).toBe(true);
+    expect(promptLine("ask aide: ", "hi", 80)).toBe("ask aide: hi▌");
   });
 });

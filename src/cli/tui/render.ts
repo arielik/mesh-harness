@@ -1,15 +1,27 @@
 // Pure rendering of the session list (plan §9). No I/O, so it can be snapshot-tested.
 
 import { age, messageStage, needsLabel, offerLine, renderFleet, SESSION_STAGES, sessionStage, type SessionStage } from "../../core/index.ts";
-import { cell, COLUMNS, DEFAULT_COLUMNS, fitColumns, headerCells, PICKER_FOOTER, statusWidth, type ColumnKey, type Picker } from "./columns.ts";
+import { cell, COLUMNS, cpWidth, DEFAULT_COLUMNS, fitColumns, headerCells, PICKER_FOOTER, statusWidth, textWidth, type ColumnKey, type Picker } from "./columns.ts";
+import type { AideInstruction, AideNotes, AideTurn, AideView } from "../client.ts";
 import { compareSemver, type DebriefSummary, type DecidedView, type FleetView, type Message, type OfferView, type PulseView, type Session, type UpdateInfo } from "../../protocol/index.ts";
 
-/** Session groups come from the stage table in core (one source for every panel). */
-export type Group = SessionStage;
-export const GROUP_ORDER: readonly Group[] = SESSION_STAGES;
+/**
+ * RL-45 REQ-TU-6: a session with the aide role. `Session.role` comes with REQ-AS-10; the TUI also sets
+ * it on a copy of a live session whose sid is in `SessionsResponse.aide` (RL-44).
+ */
+export type RoleSession = Session & { role?: "aide" | undefined };
+
+/** RL-45: the session has the aide role. */
+export function isAide(s: Session): boolean {
+  return (s as RoleSession).role === "aide";
+}
+
+/** Session groups come from the stage table in core (one source for every panel); RL-45: the live aide first. */
+export type Group = SessionStage | "AIDE";
+export const GROUP_ORDER: readonly Group[] = ["AIDE", ...SESSION_STAGES];
 
 export function groupOf(s: Session): Group {
-  return sessionStage(s);
+  return isAide(s) && s.state !== "ended" ? "AIDE" : sessionStage(s);
 }
 
 /** Sessions in display order (the order the cursor moves through). */
@@ -22,12 +34,13 @@ export function ordered(sessions: readonly Session[]): Session[] {
 
 export { age };
 
-const ICON: Record<Group, string> = { "NEEDS YOU": "●", WORKING: "◐", "STALLED / QUIET": "◌", IDLE: "○", ENDED: "·" };
+const ICON: Record<Group, string> = { AIDE: "◆", "NEEDS YOU": "●", WORKING: "◐", "STALLED / QUIET": "◌", IDLE: "○", ENDED: "·" };
 
 function detail(s: Session, now: number): string {
   // RL-37: stopped by Ctrl+Z; its pane (if any) shows the program in the shell's foreground now.
   if (s.suspended && s.state !== "ended") return `suspended (Ctrl+Z)${s.pane ? ` in ${s.pane}` : ""}: fg in its shell to resume`;
-  switch (groupOf(s)) {
+  // RL-45: an AIDE row gets the text of its stage.
+  switch (sessionStage(s)) {
     case "NEEDS YOU":
       return needsLabel(s);
     case "WORKING":
@@ -101,6 +114,12 @@ export interface View {
   columns?: readonly ColumnKey[] | undefined;
   /** The home folder, shown as `~` in DIR. */
   home?: string | undefined;
+  /** RL-45 REQ-TU-4: the aide part of the header (after the offers part), dim when `dim`. */
+  aide?: { text: string; dim: boolean } | undefined;
+  /** RL-45 REQ-TU-4: the hints name `t` and `T`. */
+  aideKeys?: boolean | undefined;
+  /** RL-45 REQ-TU-4: the `aide answered (T)` notice, below the update notice. */
+  aideNotice?: string | undefined;
 }
 
 /** The cells of one session's row; STATUS is `statusW` wide (Infinity: not cut). */
@@ -146,7 +165,7 @@ export function render(v: View): string[] {
   const paint = (code: string, t: string) => (v.color ? `${code}${t}${C.reset}` : t);
   const lines: string[] = [];
   const needs = v.sessions.filter((s) => s.state === "needs_you").length;
-  lines.push(paint(C.bold, fit(`${v.header}${needs ? `  ·  ${needs} need you` : ""}${v.offers ? `  ·  ${v.offers} offered to you` : ""}`, v.width)));
+  lines.push(headLine(`${v.header}${needs ? `  ·  ${needs} need you` : ""}${v.offers ? `  ·  ${v.offers} offered to you` : ""}`, v.aide, v.width, v.color));
   lines.push("");
 
   const pendingBySid = new Map<string, number>();
@@ -166,7 +185,7 @@ export function render(v: View): string[] {
     if (g !== current) {
       if (current !== undefined) lines.push("");
       const n = list.filter((x) => groupOf(x) === g).length;
-      const color = g === "NEEDS YOU" ? C.yellow : g === "STALLED / QUIET" ? C.red : C.dim;
+      const color = g === "AIDE" ? C.bold : g === "NEEDS YOU" ? C.yellow : g === "STALLED / QUIET" ? C.red : C.dim;
       lines.push(paint(color, `${g} (${n})`));
       current = g;
     }
@@ -176,10 +195,10 @@ export function render(v: View): string[] {
   }
 
   const footer: string[] = [];
-  if (v.input) footer.push(paint(C.bold, `${v.input.label}${v.input.value}▌`));
+  if (v.input) footer.push(paint(C.bold, promptLine(v.input.label, v.input.value, v.width)));
   else if (v.confirm) footer.push(paint(C.bold, fit(v.confirm, v.width)));
   // Cut to the width: a wrapped hint line scrolls the title off the screen.
-  else footer.push(paint(C.dim, fit(`${v.killKey ? "x kill · " : ""}⏎ jump · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · ${v.loginKey ? `${LOGIN_KEY} log in · ` : ""}q quit`, v.width).trimEnd()));
+  else footer.push(paint(C.dim, fit(`${v.killKey ? "x kill · " : ""}⏎ jump · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · ${v.loginKey ? `${LOGIN_KEY} log in · ` : ""}${v.aideKeys ? "t ask aide · T aide · " : ""}q quit`, v.width).trimEnd()));
   if (failedDeliveries.length) footer.push(paint(C.red, fit(`${failedDeliveries.length} message(s) could not be delivered: ${failedDeliveries.map((m) => m.error ?? "?").slice(0, 2).join("; ")}`, v.width)));
   if (v.status) footer.push(fit(v.status, v.width));
   const slot = noticeSlot(v);
@@ -288,14 +307,22 @@ export function updateNotice(n: NoticeInput, width: number, color: boolean): str
   return `${code}${text}${C.reset}`;
 }
 
-/** The notices a view shows, login first, then update: none under NOTICE_MIN_HEIGHT rows. */
-function noticeLines(v: { height: number; notice?: string | undefined; login?: string | undefined }): string[] {
+/** The notices a view can show (RL-45: `aideNotice`, the aide's answer notice). */
+interface Notices {
+  height: number;
+  notice?: string | undefined;
+  login?: string | undefined;
+  aideNotice?: string | undefined;
+}
+
+/** The notices a view shows, login first, then update, then the aide's: none under NOTICE_MIN_HEIGHT rows. */
+function noticeLines(v: Notices): string[] {
   if (v.height < NOTICE_MIN_HEIGHT) return [];
-  return [v.login, v.notice].filter((l): l is string => !!l);
+  return [v.login, v.notice, v.aideNotice].filter((l): l is string => !!l);
 }
 
 /** The lines between a list and its hints: the notices, or one empty line. */
-function noticeSlot(v: { height: number; notice?: string | undefined; login?: string | undefined }): string[] {
+function noticeSlot(v: Notices): string[] {
   const n = noticeLines(v);
   return n.length ? n : [""];
 }
@@ -391,12 +418,12 @@ export function loginNotice(n: LoginInput, width: number, color: boolean, key = 
  * The bottom lines of the offers, pulses and machines panels: notice, status, footer (or the confirm
  * line in its place). The notice comes painted and cut already, so it is not clipped again.
  */
-function panelFooter(v: { width: number; height: number; status?: string | undefined; notice?: string | undefined; login?: string | undefined; confirm?: string | undefined }, footer: string): string[] {
+function panelFooter(v: { width: number; height: number; status?: string | undefined; notice?: string | undefined; login?: string | undefined; aideNotice?: string | undefined; confirm?: string | undefined }, footer: string): string[] {
   return [...noticeLines(v), ...[...(v.status ? [v.status] : []), v.confirm ?? footer].map((l) => clip(l, v.width))];
 }
 
 /** The pulses and machines "loading…" frames: the same order as their panels, not padded. */
-export function renderLoading(title: string, footer: string, v: { width: number; height: number; header: string; status?: string | undefined; notice?: string | undefined; login?: string | undefined; confirm?: string | undefined }): string[] {
+export function renderLoading(title: string, footer: string, v: { width: number; height: number; header: string; status?: string | undefined; notice?: string | undefined; login?: string | undefined; aideNotice?: string | undefined; confirm?: string | undefined }): string[] {
   return [v.header, "", title, "  loading…", ...noticeLines(v), ...(v.status ? [v.status] : []), v.confirm ?? footer];
 }
 
@@ -422,7 +449,7 @@ export const MACHINES_FOOTER = "m back to sessions · g goals · details: mesh m
  * The My machines panel of the TUI (`m`, MM-1): the person's other machines and their sessions.
  * Exactly `height` lines; the footer is the last line and a status, when given, the one above it.
  */
-export function renderMachines(fleet: FleetView, v: { width: number; height: number; header: string; status?: string | undefined; notice?: string | undefined; login?: string | undefined; confirm?: string | undefined }): string[] {
+export function renderMachines(fleet: FleetView, v: { width: number; height: number; header: string; status?: string | undefined; notice?: string | undefined; login?: string | undefined; aideNotice?: string | undefined; confirm?: string | undefined }): string[] {
   const lines = [v.header, "", "MY MACHINES"];
   if (fleet.machines.every((m) => m.current)) lines.push("  No other machines. Run mesh login on your other machines.");
   else for (const l of renderFleet(fleet, { skipCurrent: true }).split("\n")) lines.push(l === "" ? "" : `  ${l}`);
@@ -453,6 +480,7 @@ export function renderOffers(
     decided?: readonly DecidedView[] | undefined;
     notice?: string | undefined;
     login?: string | undefined;
+    aideNotice?: string | undefined;
     confirm?: string | undefined;
   },
 ): string[] {
@@ -476,7 +504,7 @@ export function renderOffers(
 }
 
 /** The goals view of the TUI (`g`). */
-export function renderGoals(goals: readonly GoalRow[], v: { width: number; height: number; header: string; status?: string | undefined; notice?: string | undefined; login?: string | undefined; confirm?: string | undefined }): string[] {
+export function renderGoals(goals: readonly GoalRow[], v: { width: number; height: number; header: string; status?: string | undefined; notice?: string | undefined; login?: string | undefined; aideNotice?: string | undefined; confirm?: string | undefined }): string[] {
   const lines = [v.header, "", "GOALS"];
   if (goals.length === 0) lines.push("  No goals. Create one: mesh goal new \"<title>\"");
   for (const g of goals) {
@@ -508,7 +536,7 @@ function when(at: number | undefined, now: number): string {
 export function renderPulses(
   pulses: readonly PulseView[],
   goals: Readonly<Record<string, string>>,
-  v: { width: number; height: number; header: string; now: number; me?: string | undefined; status?: string | undefined; notice?: string | undefined; login?: string | undefined; confirm?: string | undefined },
+  v: { width: number; height: number; header: string; now: number; me?: string | undefined; status?: string | undefined; notice?: string | undefined; login?: string | undefined; aideNotice?: string | undefined; confirm?: string | undefined },
 ): string[] {
   const lines = [v.header, "", "PULSES"];
   if (pulses.length === 0) lines.push("  No pulses. Create one: mesh pulse add --preset <name> --repo <repo> --every 7d");
@@ -529,4 +557,271 @@ export function renderPulses(
   const body = lines.slice(0, room).map((l) => clip(l, v.width));
   while (body.length < room) body.push("");
   return [...body, ...footer].slice(-Math.max(0, v.height));
+}
+
+// ---------------------------------------------------------------------------------------------
+// RL-45: the aide (docs/specs/RL-45.md REQ-TU-3, REQ-TU-4, REQ-TU-7, REQ-TU-8)
+
+/** The header line: bold, with the aide part after it (dim when `aide.dim`); cut to the width. */
+function headLine(text: string, aide: { text: string; dim: boolean } | undefined, width: number, color: boolean): string {
+  const part = aide ? ` · ${aide.text}` : "";
+  const line = fit(text + part, width);
+  if (!color) return line;
+  if (!aide?.dim || textWidth(text + part) > width) return `${C.bold}${line}${C.reset}`;
+  return `${C.bold}${text}${C.reset}${C.dim}${part}${C.reset}${line.slice(text.length + part.length)}`;
+}
+
+/**
+ * REQ-TU-4: the header of a panel with the aide part (dim when `aide.dim` and `color`). With no aide
+ * part the header is as before RL-45. `width` cuts the line (the aide panel); the dim form is used
+ * only when the line fits.
+ */
+export function panelHeader(text: string, aide: { text: string; dim: boolean } | undefined, color: boolean, width?: number): string {
+  const part = aide ? ` · ${aide.text}` : "";
+  const fits = width === undefined || textWidth(text + part) <= width;
+  if (!fits) return cell(text + part, width ?? 0).trimEnd();
+  if (!aide || !aide.dim || !color) return text + part;
+  return `${text}${C.dim}${part}${C.reset}`;
+}
+
+/** A prompt line with its cursor: the end of a long value, so the line stays in the width. */
+export function promptLine(label: string, value: string, width: number): string {
+  const line = `${label}${value}▌`;
+  if (textWidth(line) <= width || width <= textWidth(label) + 2) return line;
+  return `${label}${cell(`${value}▌`, width - textWidth(label), false, true)}`;
+}
+
+/* eslint-disable no-control-regex -- these patterns match terminal controls on purpose */
+const OSC_SEQ = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g;
+const CSI_SEQ = /(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g;
+const SPACE_CHARS = /[\t\u2028\u2029]/g;
+const DROP_CHARS = /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+/* eslint-enable no-control-regex */
+
+/**
+ * REQ-TU-7: a daemon text as lines that are safe to write: split on line breaks, then on each line
+ * the steps of RL-44 `stripUnsafe` (sequences first, then a tab, U+2028 and U+2029 become a space,
+ * then the other control characters and the hide set go). No cut. This is a copy of RL-44
+ * `stripUnsafe`, because the base of this branch does not have it; at the merge into
+ * `feat/aide-session` it becomes `stripUnsafe` per line (RL-45-diff-tui r1 N1).
+ */
+export function cleanLines(text: string): string[] {
+  return text.split(/\r\n|\n|\r/).map((l) => l.replace(OSC_SEQ, "").replace(CSI_SEQ, "").replace(SPACE_CHARS, " ").replace(DROP_CHARS, ""));
+}
+
+/** One cleaned line (line breaks become spaces). */
+export function cleanLine(text: string): string {
+  return cleanLines(text).join(" ");
+}
+
+/**
+ * REQ-TU-8: `text` broken into lines no wider than `width` display columns. Splits on line breaks,
+ * then breaks at spaces; a word wider than `width` is broken inside. Keeps empty lines. `[""]` for "".
+ */
+export function wrapText(text: string, width: number): string[] {
+  const w = Math.max(1, width);
+  const out: string[] = [];
+  for (const line of text.split(/\r\n|\n|\r/)) {
+    let cur = "";
+    let curW = 0;
+    let started = false;
+    const startWith = (word: string) => {
+      let chunk = "";
+      let chunkW = 0;
+      for (const ch of word) {
+        const cw = cpWidth(ch.codePointAt(0) as number);
+        if (chunkW + cw > w && chunk !== "") {
+          out.push(chunk);
+          chunk = "";
+          chunkW = 0;
+        }
+        chunk += ch;
+        chunkW += cw;
+      }
+      cur = chunk;
+      curW = chunkW;
+      started = true;
+    };
+    for (const word of line.split(" ")) {
+      const ww = textWidth(word);
+      if (!started) startWith(word);
+      else if (curW + 1 + ww <= w) {
+        cur += ` ${word}`;
+        curW += 1 + ww;
+      } else {
+        out.push(cur);
+        startWith(word);
+      }
+    }
+    out.push(cur);
+  }
+  return out;
+}
+
+/** REQ-TU-4: the aide part of every header: a running turn, else `down`, else the open proposals. */
+export function aideHeaderPart(a: AideView, now: number): { text: string; dim: boolean } {
+  if (a.turn) return { text: `aide: working ${Math.max(0, Math.floor((now - a.turn.startedAt) / 1000))}s`, dim: false };
+  if (a.state === "down") return { text: "aide down", dim: false };
+  return { text: `aide ${a.openProposals}`, dim: a.openProposals === 0 };
+}
+
+/** REQ-TU-4: the notice when the aide answered and its panel is closed. */
+export const AIDE_NOTICE = "aide answered (T)";
+
+/** REQ-TU-3: the last line of the aide panel. */
+export const AIDE_FOOTER = "t ask · ↑↓ select · j/k scroll · ⏎ jump or decide · T back";
+
+/** REQ-TU-3: the empty turn list. */
+export const AIDE_NO_TURNS = "No questions yet. Press t to ask.";
+
+/** `hh:mm` in UTC. */
+function hhmm(ms: number): string {
+  return new Date(ms).toISOString().slice(11, 16);
+}
+
+/** The notes' text in bytes (UTF-8) as `1.2k` (1k = 1024 bytes). */
+function notesSize(notes: AideNotes): string {
+  const bytes = notes.notes.reduce((n, x) => n + Buffer.byteLength(x.text, "utf8"), 0);
+  return `${(bytes / 1024).toFixed(1)}k`;
+}
+
+/** REQ-TU-3: the top line of the panel. A field the daemon does not give is left out. */
+export function aideStateLine(a: AideView, notes: AideNotes | undefined): string {
+  const k = (n: number) => Math.round(n / 1000);
+  const parts = [`AIDE ${a.state}`];
+  if (a.ctxTokens !== undefined) parts.push(`ctx ${k(a.ctxTokens)}k${a.maxContext !== undefined ? ` of ${k(a.maxContext)}k` : ""}`);
+  const wakes = a.digest !== undefined && a.digest !== "off" && a.wakes ? `, ${a.wakes.usedDay} of ${a.wakes.day} digest wakes` : "";
+  parts.push(`today: ${a.turnsToday} turns${wakes}`);
+  if (notes) parts.push(`notes ${notesSize(notes)}`);
+  parts.push(`packs: ${a.packs.length ? a.packs.map(cleanLine).join(", ") : "none"}`);
+  if (a.reason) parts.push(cleanLine(a.reason));
+  return parts.join(" · ");
+}
+
+/** REQ-TU-3: the pending standing instructions, in the order the panel lists them. */
+export function pendingInstructions(notes: AideNotes | undefined): AideInstruction[] {
+  return (notes?.instructions ?? []).filter((i) => i.state === "pending");
+}
+
+/** REQ-TU-3: the most lines the confirm line of a pending entry takes. */
+export const CONFIRM_MAX_LINES = 6;
+
+/** RL-45-diff-tui r1 M1: the end of a confirm line whose text does not fit; `y` is not offered. */
+export function confirmTooLongText(id: number): string {
+  return `the text does not fit; widen the terminal or run: mesh aide notes --confirm i${id} · n reject · any other key cancels`;
+}
+
+/**
+ * The most confirm lines the panel shows in full. The confirm line is the end of the footer, and on a
+ * short terminal the panel keeps the last `height` lines (`aideLayout`), so at most `height` of them.
+ */
+function confirmRoom(height: number | undefined): number {
+  return height === undefined ? CONFIRM_MAX_LINES : Math.max(0, Math.min(CONFIRM_MAX_LINES, height));
+}
+
+/**
+ * RL-45-diff-tui r1 M1 and r2 N2: the wrapped confirm line shows all its text at `width` on a panel
+ * of `height` rows. Only then `y` keeps.
+ */
+export function confirmFits(text: string, width: number, height?: number): boolean {
+  return wrapText(text, width).length <= confirmRoom(height);
+}
+
+/**
+ * REQ-TU-3: the lines of a confirm line at `width` on a panel of `height` rows. An instruction
+ * confirm (`id` given) that does not fit shows its first lines and then `confirmTooLongText(id)`, so
+ * `y` is never offered on a cut text.
+ */
+export function confirmLines(text: string, width: number, id?: number, height?: number): string[] {
+  const room = confirmRoom(height);
+  const wrapped = wrapText(text, width);
+  if (wrapped.length <= room || id === undefined) return wrapped.slice(0, room);
+  const tail = wrapText(confirmTooLongText(id), width);
+  return [...wrapped.slice(0, Math.max(0, room - tail.length)), ...tail].slice(0, room);
+}
+
+/** REQ-TU-3: the confirm line of a pending entry (the full text; the panel wraps it). */
+export function instructionConfirmText(e: AideInstruction, notes: AideNotes | undefined): string {
+  const end = `? (pending since ${hhmm(e.at)}, from a${e.from === "agent" ? "n" : ""} ${e.from} turn) y keep · n reject · any other key cancels`;
+  if (e.op === "forget") {
+    const target = notes?.instructions.find((i) => i.id === e.target);
+    return `Forget standing instruction i${e.target ?? "?"}: "${cleanLine(target?.text ?? e.text)}"${end}`;
+  }
+  return `Keep standing instruction i${e.id}: "${cleanLine(e.text)}"${end}`;
+}
+
+/** The turn text of the panel: per turn a head line, `Q:` and the answer (or the turn's state), wrapped. */
+function turnLines(turns: readonly AideTurn[], width: number, now: number): string[] {
+  if (turns.length === 0) return [`  ${AIDE_NO_TURNS}`];
+  const out: string[] = [];
+  const wrapped = (text: string, indent: string, first = "") =>
+    cleanLines(text).flatMap((l, i) => wrapText(`${i === 0 ? first : ""}${l}`, width - indent.length).map((x) => (x ? `${indent}${x}` : "")));
+  turns.forEach((t, i) => {
+    if (i > 0) out.push("");
+    const views = t.views.length ? ` · read: ${t.views.join(", ")}` : "";
+    out.push(...wrapped(`#${t.id} ${hhmm(t.at)} ${t.origin} ${t.source ?? "pane"} ${t.state}${views}`, "  "));
+    if (t.question != null) out.push(...wrapped(t.question, "    ", "Q: "));
+    let answer: string;
+    if (t.state === "queued") answer = "(waiting)";
+    else if (t.state === "running") answer = `(working ${Math.max(0, Math.floor((now - (t.startedAt ?? t.at)) / 1000))}s)`;
+    else if (t.state === "answered") answer = t.answer == null ? "(the text is no longer kept)" : t.answer === "" ? "(no answer text)" : t.answer;
+    else answer = t.reason ?? t.state;
+    out.push(...wrapped(answer, "    "));
+  });
+  return out;
+}
+
+/** What the aide panel is drawn from. `cursor`: 0 the top line, n the n-th pending entry. `scroll`: lines above the end. */
+export interface AideFrame {
+  width: number;
+  height: number;
+  header: string;
+  now: number;
+  color: boolean;
+  /** `GET /local/aide`; undefined until the first reply. */
+  aide?: AideView | undefined;
+  turns: readonly AideTurn[];
+  notes?: AideNotes | undefined;
+  cursor: number;
+  scroll: number;
+  status?: string | undefined;
+  notice?: string | undefined;
+  login?: string | undefined;
+  aideNotice?: string | undefined;
+  confirm?: string | undefined;
+  /** The id of the pending entry that the confirm line decides (an instruction confirm). */
+  confirmId?: number | undefined;
+  /** REQ-TU-4: the aide part of the header line. */
+  headerAide?: { text: string; dim: boolean } | undefined;
+}
+
+/** REQ-TU-3: the panel's lines and the largest scroll the turn text allows. */
+export function aideLayout(v: AideFrame): { lines: string[]; maxScroll: number } {
+  const paint = (code: string, t: string) => (v.color ? `${code}${t}${C.reset}` : t);
+  const cut = (t: string) => (textWidth(t) <= v.width ? t : cell(t, v.width).trimEnd());
+  const sel = (i: number) => (i === v.cursor ? "› " : "  ");
+  const head = [panelHeader(v.header, v.headerAide, v.color, v.width), "", paint(C.bold, cut(`${sel(0)}${v.aide ? aideStateLine(v.aide, v.notes) : "AIDE loading…"}`))];
+  const pending = pendingInstructions(v.notes);
+  if (pending.length) {
+    head.push(`PENDING INSTRUCTIONS (${pending.length})`);
+    pending.forEach((e, i) => head.push(cut(`${sel(i + 1)}i${e.id} ${e.op === "forget" ? `forget i${e.target ?? "?"}` : "instruct"} ${cleanLine(e.text)}`)));
+  }
+  head.push("TURNS");
+  const confirm = v.confirm ? confirmLines(v.confirm, v.width, v.confirmId, v.height) : undefined;
+  const footer = [...noticeLines(v), ...(v.status ? [cut(v.status)] : []), ...(confirm ? confirm.map((l) => paint(C.bold, l)) : [paint(C.dim, cut(AIDE_FOOTER))])];
+  const room = Math.max(0, v.height - footer.length - head.length);
+  const body = turnLines(v.turns, v.width, v.now);
+  const maxScroll = Math.max(0, body.length - room);
+  const s = Math.min(Math.max(0, v.scroll), maxScroll);
+  const from = Math.max(0, body.length - room - s);
+  const shown = body.slice(from, from + room);
+  while (shown.length < room) shown.push("");
+  const lines = [...head, ...shown, ...footer];
+  // A terminal too short for the head: the footer stays, the head is cut from its end.
+  return { lines: lines.length > v.height ? [...head.slice(0, Math.max(0, v.height - footer.length)), ...footer].slice(-Math.max(0, v.height)) : lines, maxScroll };
+}
+
+/** REQ-TU-3: the aide panel (`T`). Exactly `height` lines. */
+export function renderAide(v: AideFrame): string[] {
+  return aideLayout(v).lines;
 }

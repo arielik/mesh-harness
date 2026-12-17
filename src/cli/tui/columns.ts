@@ -120,7 +120,7 @@ export const COLUMNS: Readonly<Record<ColumnKey, Column>> = {
 };
 
 /** Terminal columns of one code point: 0 for combining marks and joiners, 2 for wide and emoji, else 1. */
-function cpWidth(cp: number): number {
+export function cpWidth(cp: number): number {
   if ((cp >= 0x300 && cp <= 0x36f) || (cp >= 0x200b && cp <= 0x200f) || cp === 0x2060 || (cp >= 0xfe00 && cp <= 0xfe0f)) return 0;
   if (
     (cp >= 0x1100 && cp <= 0x115f) ||

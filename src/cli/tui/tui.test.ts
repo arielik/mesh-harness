@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 import { DaemonHttpError, type DaemonClient } from "../client.ts";
 import { LoginCancelled } from "../login.ts";
 import type { Session } from "../../protocol/index.ts";
-import { jump, LOGIN_NOT_PICKED_UP, runTui, type TuiUpgradeResult } from "./tui.ts";
+import { aideAskError, jump, LOGIN_NOT_PICKED_UP, OLD_AIDE_DAEMON, runTui, type TuiUpgradeResult } from "./tui.ts";
 
 const FP = "abcdefghijklmn27";
 const NOW = Date.now();
@@ -953,5 +953,597 @@ describe("RL-37: jump to a suspended session", () => {
     expect(r.message).toContain("suspended (Ctrl+Z)");
     expect(r.message).toContain("%7");
     expect(r.message).toContain("fg");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// RL-45 (docs/specs/RL-45.md REQ-TU-2 to REQ-TU-6): `t`, `T`, the panel, the header, the notice and
+// the AIDE group, against a fake DaemonClient that answers with the shapes of REQ-AS-9 and REQ-TU-1.
+
+const PGUP = "\x1b[5~";
+const ESC = "\x1b";
+const aideRow = { sid: "aide-1", claudeSessionIds: ["c-aide"], pid: 5150, cwd: "/w/notes", kind: "interactive", pane: "%9", state: "idle", quiet: false, startedAt: 0, lastEventAt: NOW - 60_000, turns: 2, humanPrompts: 0, seenByReconciler: true, name: "aide" } as Session;
+
+interface AideFake extends Fake {
+  /** The next replies of `aide()`; the last one stays. */
+  view: Record<string, unknown>;
+  turns: unknown[];
+  notes: { instructions: unknown[]; notes: unknown[] };
+}
+
+function aideFake(o: { view?: Record<string, unknown>; aide?: () => Promise<unknown>; ask?: () => Promise<unknown>; sessions?: Session[]; aideSids?: string[]; turns?: unknown[] } = {}): AideFake {
+  const f = fakeClient({ sessions: o.sessions ?? [] }) as AideFake;
+  f.view = o.view ?? { enabled: true, state: "idle", sid: "aide-1", pane: "%9", turnsToday: 1, packs: [], openProposals: 0 };
+  f.turns = o.turns ?? [{ id: 1, at: NOW - 60_000, origin: "person", source: "tui", question: "what is on me", answer: "two reviews", state: "answered", views: ["read:attention"] }];
+  f.notes = { instructions: [{ id: 4, op: "instruct", text: "Answer in short lines and name the step id first, always.", at: NOW - 120_000, from: "person", state: "pending" }], notes: [] };
+  const rec =
+    (name: string, fn: (...a: unknown[]) => Promise<unknown>) =>
+    async (...a: unknown[]) => {
+      f.calls.push({ name, args: a });
+      return fn(...a);
+    };
+  const sessionsReply = async () => ({ sessions: o.sessions ?? [], messages: [], ...(o.aideSids ? { aide: o.aideSids } : {}) });
+  Object.assign(f.client, {
+    sessions: rec("sessions", sessionsReply),
+    reconcile: rec("reconcile", sessionsReply),
+    aide: rec("aide", o.aide ?? (async () => f.view)),
+    aideAsk: rec("aideAsk", o.ask ?? (async () => ({ turn: 2, origin: "person", queued: true }))),
+    aideTurns: rec("aideTurns", async () => ({ turns: f.turns })),
+    aideNotes: rec("aideNotes", async () => f.notes),
+    instructionDecide: rec("instructionDecide", async (id: unknown, d: unknown) => ({ instruction: { ...(f.notes.instructions[0] as object), id }, result: d === "keep" ? "kept" : "rejected" })),
+  });
+  return f;
+}
+const argsOf = (f: Fake, name: string) => f.calls.filter((c) => c.name === name).map((c) => c.args);
+
+describe("RL-45 AC-8 t asks the aide", () => {
+  beforeEach(() => {
+    restore = [];
+  });
+
+  it("t opens 'ask aide: '; Enter posts the trimmed text with source tui", async () => {
+    const f = aideFake();
+    const { t, stop } = await start(f);
+    t.mark();
+    await t.press("t");
+    const opened = t.since();
+    await t.press(" what is on me ", ENTER);
+    await sleep(80);
+    const text = t.since();
+    await stop();
+    expect(opened).toContain("ask aide: ▌");
+    expect(argsOf(f, "aideAsk")).toEqual([["what is on me", "tui"]]);
+    expect(text).toContain("asked the aide (queued)");
+  });
+
+  it("t opens the prompt on the panels o, p, m, g and T", async () => {
+    const f = aideFake();
+    const { t, stop } = await start(f);
+    const seen: boolean[] = [];
+    for (const panel of ["o", "p", "m", "g", "T"]) {
+      await t.press(panel);
+      await sleep(60);
+      t.mark();
+      await t.press("t");
+      seen.push(t.since().includes("ask aide: ▌"));
+      await t.press(ESC, panel);
+    }
+    await stop();
+    expect(seen).toEqual([true, true, true, true, true]);
+    expect(count(f, "aideAsk")).toBe(0);
+  });
+
+  it("Esc and Ctrl+C cancel; an empty value makes no call; a delivered ask says so", async () => {
+    const f = aideFake({ ask: async () => ({ turn: 3, origin: "person", queued: false }) });
+    const { t, stop } = await start(f);
+    await t.press("t", "abc", ESC, "t", "abc", "\x03", "t", "   ", ENTER);
+    await sleep(60);
+    expect(count(f, "aideAsk")).toBe(0);
+    t.mark();
+    await t.press("t", "hi", ENTER);
+    await sleep(80);
+    const text = t.since();
+    await stop();
+    expect(count(f, "aideAsk")).toBe(1);
+    expect(text).toContain("asked the aide");
+    expect(text).not.toContain("asked the aide (queued)");
+  });
+
+  it("a pasted chunk with \\r and \\x1b adds neither; a tab is a space; the value stops at 4000 characters", async () => {
+    const f = aideFake();
+    const { t, stop } = await start(f);
+    await t.press("t", "ab\rc\x1bd\te", "\x1b[A", ENTER);
+    await sleep(60);
+    await t.press("t", "x".repeat(4100), ENTER);
+    await sleep(80);
+    await stop();
+    const asks = argsOf(f, "aideAsk");
+    expect(asks[0]).toEqual(["abcd e", "tui"]);
+    expect((asks[1]?.[0] as string).length).toBe(4000);
+  });
+
+  it("with the aide off: t says how to turn it on and opens nothing", async () => {
+    const f = aideFake({ view: { enabled: false, state: "off", turnsToday: 0, packs: [], openProposals: 0 } });
+    const { t, stop } = await start(f);
+    t.mark();
+    await t.press("t", "x", ENTER);
+    const text = t.since();
+    await stop();
+    expect(text).toContain("the aide is off; turn it on: mesh setup --aide on");
+    expect(text).not.toContain("ask aide: ");
+    expect(count(f, "aideAsk")).toBe(0);
+  });
+
+  it("refusals: 409 aide-off, 404 with no code on the post, any other error", async () => {
+    const errors = [new DaemonHttpError(409, "the aide is off", { error: "the aide is off", code: "aide-off" }), new DaemonHttpError(404, "daemon returned 404", {}), new DaemonHttpError(429, "too many asks", { error: "too many asks", code: "ask-rate" })];
+    const f = aideFake({
+      ask: async () => {
+        throw errors.shift();
+      },
+    });
+    const { t, stop } = await start(f);
+    t.mark();
+    for (let i = 0; i < 3; i++) {
+      await t.press("t", "hi", ENTER);
+      await sleep(60);
+    }
+    const text = t.since();
+    await stop();
+    expect(text).toContain("the aide is off; turn it on: mesh setup --aide on");
+    expect(text).toContain("this daemon is older than the aide session; restart it: mesh upgrade --restart");
+    expect(text).toContain("too many asks");
+  });
+});
+
+describe("RL-45 AC-9 T, the aide panel", () => {
+  beforeEach(() => {
+    restore = [];
+  });
+
+  it("T opens the panel and T closes it; o closes it too", async () => {
+    const f = aideFake();
+    const { t, stop } = await start(f);
+    t.mark();
+    await t.press("T");
+    await sleep(80);
+    const open = t.since();
+    t.mark();
+    await t.press("T");
+    const closed = t.since();
+    await t.press("T");
+    await sleep(60);
+    t.mark();
+    await t.press("o");
+    await sleep(60);
+    const offersText = t.since();
+    await stop();
+    expect(open).toContain("AIDE idle · today: 1 turns · notes 0.0k · packs: none");
+    expect(open).toContain("PENDING INSTRUCTIONS (1)");
+    expect(open).toContain("#1 ");
+    expect(open).toContain("two reviews");
+    expect(open).toContain("t ask · ↑↓ select · j/k scroll · ⏎ jump or decide · T back");
+    expect(closed).not.toContain("TURNS");
+    expect(offersText).toContain("ASSIGNED TO YOU");
+    expect(offersText).not.toContain("TURNS");
+    expect(count(f, "aideTurns")).toBeGreaterThan(0);
+    expect(argsOf(f, "aideTurns")[0]).toEqual([{ limit: 10 }]);
+  });
+
+  it("j and k scroll the turn text; PgUp pages", async () => {
+    const long = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n");
+    const f = aideFake({ turns: [{ id: 1, at: NOW, origin: "person", question: "first question", answer: long, state: "answered", views: [] }] });
+    const { t, stop } = await start(f);
+    await t.press("T");
+    await sleep(80);
+    const frame = () => t.frames.at(-1) ?? "";
+    const atEnd = frame();
+    await t.press("k");
+    const up1 = frame();
+    await t.press("j");
+    const back = frame();
+    await t.press(PGUP, PGUP, PGUP);
+    const top = frame();
+    await stop();
+    expect(atEnd).toContain("line 60");
+    expect(atEnd).not.toContain("first question");
+    expect(up1).not.toContain("line 60");
+    expect(up1).toContain("line 59");
+    expect(back).toContain("line 60");
+    expect(top).toContain("first question");
+  });
+
+  it("↓ then Enter shows the confirm line with the full text; y keeps, n rejects, another key does neither", async () => {
+    const f = aideFake();
+    const { t, stop } = await start(f);
+    await t.press("T");
+    await sleep(80);
+    t.mark();
+    await t.press(DOWN, ENTER);
+    const asked = t.since().replace(/\s+/g, " ");
+    await t.press("x");
+    const cancelled = t.since();
+    await t.press(ENTER, "y");
+    await sleep(60);
+    const kept = t.since();
+    await t.press(ENTER, "n");
+    await sleep(60);
+    await stop();
+    expect(asked).toContain('Keep standing instruction i4: "Answer in short lines and name the step id first, always."?');
+    expect(asked).toContain("from a person turn) y keep · n reject · any other key cancels");
+    expect(cancelled).toContain("not decided: i4");
+    expect(kept).toContain("i4 kept");
+    expect(argsOf(f, "instructionDecide")).toEqual([
+      [4, "keep"],
+      [4, "reject"],
+    ]);
+  });
+});
+
+describe("RL-45-diff-tui r1: the confirm line, the turns route, the role and the error texts", () => {
+  beforeEach(() => {
+    restore = [];
+  });
+
+  const decideTooLong = async (text: string, columns: number) => {
+    const f = aideFake();
+    f.notes = { instructions: [{ id: 4, op: "instruct", text, at: NOW - 120_000, from: "agent", state: "pending" }], notes: [] };
+    const { t, stop } = await start(f);
+    (process.stdout as unknown as { columns: number }).columns = columns;
+    await t.press("T");
+    await sleep(80);
+    t.mark();
+    await t.press(DOWN, ENTER);
+    const asked = t.since().replace(/\s+/g, " ");
+    t.mark();
+    await t.press("y");
+    await sleep(60);
+    const pressedY = t.since();
+    await t.press(ENTER, "n");
+    await sleep(60);
+    await stop();
+    return { f, asked, pressedY };
+  };
+
+  it("M1: 300 wide characters at 80 columns do not fit; y decides nothing, n still rejects", async () => {
+    const { f, asked, pressedY } = await decideTooLong("漢".repeat(300), 80);
+    expect(asked).toContain("the text does not fit; widen the terminal or run: mesh aide notes --confirm i4");
+    expect(asked).not.toContain("y keep");
+    expect(pressedY).toContain("not decided: i4; the text does not fit");
+    expect(argsOf(f, "instructionDecide")).toEqual([[4, "reject"]]);
+  });
+
+  it("M1: 300 characters in words at 60 columns do not fit; y decides nothing", async () => {
+    const { f, pressedY } = await decideTooLong("word ".repeat(60).trim(), 60);
+    expect(pressedY).toContain("not decided: i4; the text does not fit");
+    expect(argsOf(f, "instructionDecide")).toEqual([[4, "reject"]]);
+  });
+
+  it("N3: a daemon without the turns route says so once and shows no turn", async () => {
+    const f = aideFake();
+    Object.assign(f.client, {
+      aideTurns: async () => {
+        throw new DaemonHttpError(404, "not found", { error: "not found" });
+      },
+    });
+    const { t, stop } = await start(f);
+    t.mark();
+    await t.press("T");
+    await sleep(80);
+    const text = t.since();
+    await stop();
+    expect(text).toContain(OLD_AIDE_DAEMON);
+    expect(text).not.toContain("not found");
+    expect(text).toContain("No questions yet. Press t to ask.");
+  });
+
+  it("N4: the top line finds the aide by role when aide() gives no sid", async () => {
+    for (const sessions of [{ sessions: [{ ...aideRow, role: "aide" } as Session] }, { sessions: [aideRow], aideSids: ["aide-1"] }]) {
+      const f = aideFake({ ...sessions, view: { enabled: true, state: "idle", turnsToday: 1, packs: [], openProposals: 0 } });
+      const { t, stop } = await start(f);
+      await t.press("T");
+      await sleep(60);
+      t.mark();
+      await t.press(ENTER);
+      const top = t.since();
+      await stop();
+      expect(top).toContain("switch-client -t %9");
+    }
+  });
+
+  it("N2: a daemon error text is cleaned before the status line shows it", async () => {
+    expect(aideAskError(new DaemonHttpError(409, "the aide is down: \x1b[2Jcrash\x07ed\nagain", { error: "aide-down", code: "aide-down" }))).toBe("the aide is down: crashed again");
+    const f = aideFake();
+    Object.assign(f.client, {
+      instructionDecide: async () => {
+        throw new Error("refused\x1b]0;x\x07 now");
+      },
+    });
+    const { t, stop } = await start(f);
+    await t.press("T");
+    await sleep(80);
+    t.mark();
+    await t.press(DOWN, ENTER, "n");
+    await sleep(60);
+    const raw = t.frames.join("");
+    await stop();
+    expect(raw).toContain("refused now");
+    expect(raw).not.toContain("\x1b]0;x");
+  });
+});
+
+describe("RL-45-diff-tui r2: a short terminal, the old turns route, a failed turns read, the dim header", () => {
+  beforeEach(() => {
+    restore = [];
+  });
+
+  it("N2: a confirm line taller than the terminal: y decides nothing, n still rejects", async () => {
+    const f = aideFake();
+    f.notes = { instructions: [{ id: 4, op: "instruct", text: "word ".repeat(60).trim(), at: NOW - 120_000, from: "agent", state: "pending" }], notes: [] };
+    const { t, stop } = await start(f);
+    const out = process.stdout as unknown as { columns: number; rows: number };
+    out.columns = 80;
+    out.rows = 5;
+    await t.press("T");
+    await sleep(80);
+    t.mark();
+    await t.press(DOWN, ENTER);
+    const asked = t.since().replace(/\s+/g, " ");
+    t.mark();
+    await t.press("y");
+    await sleep(60);
+    const pressedY = t.since();
+    await t.press(ENTER, "n");
+    await sleep(60);
+    await stop();
+    expect(asked).toContain("Keep standing instruction i4");
+    expect(asked).not.toContain("y keep");
+    expect(pressedY).toContain("not decided: i4; the text does not fit");
+    expect(argsOf(f, "instructionDecide")).toEqual([[4, "reject"]]);
+  });
+
+  it("N3: the old-daemon text of the turns route is set once; a later status stays", async () => {
+    const f = aideFake();
+    Object.assign(f.client, {
+      aideTurns: async () => {
+        throw new DaemonHttpError(404, "not found", { error: "not found" });
+      },
+    });
+    const { t, stop } = await start(f);
+    await t.press("T");
+    await sleep(80);
+    // The decide reads the turns again, after it sets its status.
+    await t.press(DOWN, ENTER, "n");
+    await sleep(80);
+    const last = t.frames.at(-1) ?? "";
+    await stop();
+    expect(argsOf(f, "instructionDecide")).toEqual([[4, "reject"]]);
+    expect(last).toContain("i4 rejected");
+    expect(last).not.toContain(OLD_AIDE_DAEMON);
+  });
+
+  it("N3: a failed turns read removes the turns of an earlier read", async () => {
+    const f = aideFake();
+    let fail = false;
+    Object.assign(f.client, {
+      aideTurns: async () => {
+        if (fail) throw new Error("the daemon is busy");
+        return { turns: f.turns };
+      },
+    });
+    const { t, stop } = await start(f);
+    await t.press("T");
+    await sleep(80);
+    const before = t.frames.at(-1) ?? "";
+    fail = true;
+    await t.press(DOWN, ENTER, "n");
+    await sleep(80);
+    const after = t.frames.at(-1) ?? "";
+    await stop();
+    expect(before).toContain("two reviews");
+    expect(after).toContain("the daemon is busy");
+    expect(after).not.toContain("two reviews");
+    expect(after).toContain("No questions yet. Press t to ask.");
+  });
+
+  it("N3: the o panel's header has the dim aide part with colour", async () => {
+    const f = aideFake({ view: { enabled: true, state: "idle", turnsToday: 0, packs: [], openProposals: 0 } });
+    const { t, stop } = await start(f);
+    await t.press("o");
+    await sleep(80);
+    const last = t.frames.at(-1) ?? "";
+    await stop();
+    expect(last).toContain("\x1b[2m · aide 0");
+  });
+});
+
+describe("RL-45 AC-10 header and notice", () => {
+  beforeEach(() => {
+    restore = [];
+  });
+
+  it("the header shows the running turn, down, or the open proposals; the hints name t and T", async () => {
+    const f = aideFake({ view: { enabled: true, state: "working", turnsToday: 1, packs: [], openProposals: 0, turn: { id: 2, startedAt: Date.now() - 3_000 } } });
+    const { t, stop } = await start(f);
+    (process.stdout as unknown as { columns: number }).columns = 240;
+    t.mark();
+    process.stdout.emit("resize");
+    await sleep(80);
+    const working = t.since();
+    f.view = { enabled: true, state: "down", reason: "crashed 4 times", turnsToday: 1, packs: [], openProposals: 0 };
+    await t.press("T");
+    await sleep(80);
+    t.mark();
+    await t.press("T");
+    const down = t.since();
+    f.view = { enabled: true, state: "idle", turnsToday: 1, packs: [], openProposals: 0 };
+    await t.press("T");
+    await sleep(80);
+    t.mark();
+    await t.press("T");
+    const idle = t.since();
+    await stop();
+    expect(working).toMatch(/aide: working [34]s/);
+    expect(working).toContain("t ask aide · T aide · q quit");
+    expect(down).toContain("aide down");
+    expect(idle).toContain("aide 0");
+  });
+
+  it("no aide: header and hints as before", async () => {
+    const f = aideFake({ view: { enabled: false, state: "off", turnsToday: 0, packs: [], openProposals: 0 } });
+    const { t, stop } = await start(f);
+    await sleep(80);
+    const text = t.since();
+    await stop();
+    expect(text).not.toContain("aide");
+  });
+
+  it("the notice shows when lastTurn turns answered with the panel closed, for 10 s; not at the baseline; not with the panel open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
+    const f = aideFake({ view: { enabled: true, state: "idle", turnsToday: 1, packs: [], openProposals: 0, lastTurn: { id: 1, state: "answered", endedAt: NOW } } });
+    const { t, stop } = await start(f);
+    await sleep(80);
+    const baseline = t.since();
+    // Closed panel: read every 5 s.
+    const reads0 = count(f, "aide");
+    f.view = { ...f.view, lastTurn: { id: 2, state: "answered", endedAt: NOW } };
+    t.mark();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await sleep(60);
+    const shown = t.since();
+    const reads1 = count(f, "aide");
+    t.mark();
+    await vi.advanceTimersByTimeAsync(10_500);
+    await sleep(60);
+    const later = t.frames.at(-1) ?? "";
+    // With the panel open, a new answer shows no notice, also after it closes.
+    await t.press("T");
+    await sleep(60);
+    f.view = { ...f.view, lastTurn: { id: 3, state: "answered", endedAt: NOW } };
+    await vi.advanceTimersByTimeAsync(1_500);
+    await sleep(60);
+    t.mark();
+    await t.press("T");
+    const afterPanel = t.since();
+    await stop();
+    expect(baseline).not.toContain("aide answered (T)");
+    expect(reads1 - reads0).toBe(1);
+    expect(shown).toContain("aide answered (T)");
+    expect(later).not.toContain("aide answered (T)");
+    expect(afterPanel).not.toContain("aide answered (T)");
+  });
+});
+
+describe("RL-45 AC-11 AC-13 AC-14 the AIDE row, keys that do nothing, an older daemon", () => {
+  beforeEach(() => {
+    restore = [];
+  });
+
+  it("AC-14: the aide is listed first under AIDE (1) by SessionsResponse.aide", async () => {
+    const other = { ...aideRow, sid: "s2", name: "worker", pane: "%2", state: "needs_you", needs: "permission" } as Session;
+    const f = aideFake({ sessions: [other, aideRow], aideSids: ["aide-1"] });
+    const { t, stop } = await start(f);
+    await sleep(80);
+    const text = t.since();
+    await stop();
+    expect(text).toContain("AIDE (1)");
+    expect(text.indexOf("AIDE (1)")).toBeLessThan(text.indexOf("NEEDS YOU (1)"));
+  });
+
+  it("AC-11: Enter on the aide's row and on the panel's top line jump to the role session; a suspended aide gives suspendedText", async () => {
+    const f = aideFake({ sessions: [{ ...aideRow, role: "aide" } as Session] });
+    const { t, stop } = await start(f);
+    await sleep(80);
+    t.mark();
+    await t.press(ENTER);
+    const row = t.since();
+    await t.press("T");
+    await sleep(60);
+    t.mark();
+    await t.press(ENTER);
+    const top = t.since();
+    await stop();
+    expect(row).toContain("switch-client -t %9");
+    expect(top).toContain("switch-client -t %9");
+
+    const g = aideFake({ sessions: [{ ...aideRow, role: "aide", suspended: true } as Session] });
+    const s2 = await start(g);
+    await s2.t.press("T");
+    await sleep(60);
+    s2.t.mark();
+    await s2.t.press(ENTER);
+    const suspended = s2.t.since();
+    await s2.stop();
+    expect(suspended).toContain("this session is suspended (Ctrl+Z) in pane %9");
+  });
+
+  it("the top line with no live aide says its state", async () => {
+    const f = aideFake({ view: { enabled: true, state: "stopped", turnsToday: 0, packs: [], openProposals: 0 } });
+    const { t, stop } = await start(f);
+    await t.press("T");
+    await sleep(60);
+    t.mark();
+    await t.press(ENTER);
+    const text = t.since();
+    await stop();
+    expect(text).toContain("the aide is stopped");
+  });
+
+  it("AC-13: t and T do nothing while a prompt, the picker or a confirm line is open", async () => {
+    const stale = { ...aideRow, sid: "s1", name: "twin", suspended: true } as Session;
+    const f = aideFake({ sessions: [stale] });
+    const { t, stop } = await start(f);
+    // The say prompt takes t and T as text, each typed as its own key.
+    t.mark();
+    await t.press("s", "t", "T");
+    const sayText = t.since();
+    await t.press(ESC);
+    // The ask prompt takes them as text too.
+    t.mark();
+    await t.press("t", "t", "T");
+    const askText = t.since();
+    await t.press(ESC);
+    // The picker: t and T are not its keys.
+    await t.press("c");
+    t.mark();
+    await t.press("t", "T");
+    const picker = t.since();
+    await t.press(ESC);
+    // The kill confirm: t cancels it, as any key but y.
+    await t.press("x");
+    t.mark();
+    await t.press("t");
+    const confirmText = t.since();
+    await stop();
+    expect(sayText).toContain("say to twin: tT▌");
+    expect(sayText).not.toContain("ask aide: ");
+    expect(askText).toContain("ask aide: tT▌");
+    expect(askText).not.toContain("AIDE idle");
+    expect(picker).not.toContain("ask aide: ");
+    expect(picker).not.toContain("AIDE idle");
+    expect(confirmText).toContain("not killed: twin");
+    expect(confirmText).not.toContain("ask aide: ");
+    expect(count(f, "aideAsk")).toBe(0);
+  });
+
+  it("AC-13: a daemon without /local/aide (404 with no code): t and T say so and open nothing", async () => {
+    const f = aideFake({
+      aide: async () => {
+        throw new DaemonHttpError(404, "daemon returned 404", {});
+      },
+    });
+    const { t, stop } = await start(f);
+    t.mark();
+    await t.press("t");
+    const tText = t.since();
+    t.mark();
+    await t.press("T");
+    await sleep(60);
+    const bigT = t.since();
+    await stop();
+    expect(tText).toContain("this daemon has no aide");
+    expect(tText).not.toContain("ask aide: ");
+    expect(bigT).toContain("this daemon has no aide");
+    expect(bigT).not.toContain("TURNS");
+    expect(count(f, "aideTurns")).toBe(0);
   });
 });
