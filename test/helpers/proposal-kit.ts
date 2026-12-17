@@ -13,6 +13,7 @@ import { expect } from "vitest";
 import { sessionLabel } from "../../src/core/index.ts";
 import type { Session } from "../../src/protocol/index.ts";
 import { Ak, MIN, type Ticket } from "./aide-kit.ts";
+import { Clock } from "./aide-session-kit.ts";
 import { sleep } from "./relay-kit.ts";
 import type { Json, Person } from "./world.ts";
 
@@ -35,6 +36,10 @@ export interface PrOptions {
   roots?: string[];
   /** ann's `maxSessions`. */
   maxSessions?: number;
+  /** Run the daemon's timers (`deps.after`: the supervisor's minute tick) on a fake clock, `x.clock`. */
+  clock?: boolean;
+  /** The timeout of ann's hub link (the World's default is 500 ms). */
+  hubTimeoutMs?: number;
 }
 
 export interface Bare {
@@ -52,6 +57,8 @@ export class Pr {
   runResult: { ok: boolean; error?: string } = { ok: true };
   tab!: Bare;
   bob!: Person;
+  /** The fake timer queue of ann's daemon (with the option `clock`). */
+  clock: Clock | undefined;
   /** `claude agents` entries of ann's machine by pid (the reconciler sees all of them). */
   agents = new Map<number, Json>();
 
@@ -71,6 +78,7 @@ export class Pr {
     Object.assign(deps, {
       findCheckout,
       tmuxVersion: async () => ("tmux" in o ? o.tmux : "tmux 3.4"),
+      ...(o.hubTimeoutMs !== undefined ? { hubTimeoutMs: o.hubTimeoutMs } : {}),
       ...(o.noLauncher
         ? {}
         : {
@@ -80,6 +88,10 @@ export class Pr {
             },
           }),
     });
+    if (o.clock) {
+      x.clock = new Clock(k.w);
+      k.w.after = x.clock.after;
+    }
     await k.w.restart(k.p, { workspaceRoots: o.roots ?? [k.p.dir], ...(o.maxSessions !== undefined ? { maxSessions: o.maxSessions } : {}) }, o.headless ? { headless: { keepRoots: true, findCheckout } } : {});
     k.writeConfig();
     // The aide, bound and seen by the reconciler, with an open turn.

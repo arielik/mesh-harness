@@ -8,7 +8,8 @@
 // proposal routes do not exist. The tests marked "needs RL-45" also use RL-45 code (aide-session).
 
 import { spawn } from "node:child_process";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { nudgeText } from "../src/core/index.ts";
 import { AIDE, hhmm, MIN, Pr, WHY } from "./helpers/proposal-kit.ts";
@@ -73,6 +74,12 @@ async function idemOf(px: Pr, id: number): Promise<string> {
   const row = (await px.rows()).find((r) => r.id === id);
   expect(row, `row p${id}`).toBeDefined();
   return row.idem as string;
+}
+
+/** The ticket of the supervised launch: the supervisor writes it into its mcp.json (RL-45 REQ-AS-2). */
+function supTicket(px: Pr): string {
+  const mcp = JSON.parse(readFileSync(join(px.k.paths.aideDir, "mcp.json"), "utf8")) as { mcpServers: { mesh: { env: { MESH_AIDE: string } } } };
+  return mcp.mcpServers.mesh.env.MESH_AIDE;
 }
 
 /** Take ann's hub link offline with no fetch of the held request: a sync fails while the network is down. */
@@ -147,7 +154,8 @@ describe("RL-46 AC-4 the checks run again at confirm", { timeout: 60_000 }, () =
   });
 
   it("test_AC4_a_check_read_that_answers_after_6s_gives_503_at_5s_and_the_link_stays_ok", { timeout: 30_000 }, async () => {
-    x = await Pr.start();
+    // The link's own timeout (the World's is 500 ms) must be longer than the 6 s of the read.
+    x = await Pr.start({ hubTimeoutMs: 10_000 });
     const G = await x.goal([{ id: "a" }]);
     const id = await x.proposeOk("assign", { target: `${G}.a`, to: "tab" });
     x.p.hold = { path: /^\/v1\/fleet$/, until: async () => void (await sleep(6_000)) };
@@ -516,7 +524,7 @@ describe("RL-46 AC-10 kill", { timeout: 60_000 }, () => {
     const c = await x.proposeOk("kill", { session: "sus" });
     (x.p.daemon.deps as Json).stopped = () => new Map();
     const cc = await x.confirm(c);
-    expect([cc.state, cc.result?.message]).toEqual(["failed", "cannot read the state of pid 3020"]);
+    expect([cc.state, cc.result?.message]).toEqual(["failed", "cannot read the state of pid 3020; not killed"]);
     // claude agents does not list the pid.
     (x.p.daemon.deps as Json).stopped = (pids: readonly number[]) => new Map(pids.map((p) => [p, p === 3020]));
     await x.observe();
@@ -524,7 +532,7 @@ describe("RL-46 AC-10 kill", { timeout: 60_000 }, () => {
     const d = await x.proposeOk("kill", { session: "sus" });
     x.p.agents = [...x.agents.values()].filter((e) => e.pid !== 3020);
     const cd = await x.confirm(d);
-    expect([cd.state, cd.result?.message]).toEqual(["failed", "pid 3020 is no longer sus's Claude"]);
+    expect([cd.state, cd.result?.message]).toEqual(["failed", "pid 3020 is no longer sus's Claude; not killed"]);
     expect(x.p.signals.filter((s) => s.pid === 3020)).toEqual([]);
   });
 });
@@ -705,8 +713,9 @@ describe("RL-46 AC-20 a confirmed nudge", { timeout: 60_000 }, () => {
 describe("RL-46 AC-19 a live hold delays a restart", { timeout: 60_000 }, () => {
   it("test_AC19_hold_then_release_then_the_restart_runs (needs RL-45: the supervised aide)", async () => {
     // Seam (RL-45 REQ-AS-2, REQ-AS-11): `openAideWindow` and `killAideWindow` are fakes, `claudeBin`
-    // is the fake claude; the supervisor's restart check runs at a reconcile once its minute is due.
-    x = await Pr.start();
+    // is the fake claude; the supervisor's restart check runs at its minute tick, a timer of
+    // `deps.after` on the fake clock (RL-45 runs the check there, not at a reconcile).
+    x = await Pr.start({ clock: true });
     await x.session(3001, "web");
     const { FAKE_CLAUDE } = await import("./helpers/world.ts");
     const windows: Json[] = [];
@@ -737,7 +746,7 @@ describe("RL-46 AC-19 a live hold delays a restart", { timeout: 60_000 }, () => 
     await x.w.hook(x.p, "UserPromptSubmit", PID, { session_id: uuid, prompt: "label web" });
     const ticket = (await x.k.local("GET", "/local/aide")).json;
     expect(ticket.state).toBeDefined();
-    const sup = (await x.k.call("aide_propose", PID, { action: "label", args: { session: "web", labels: ["a"] }, why: WHY })).json;
+    const sup = (await x.k.call("aide_propose", PID, { action: "label", args: { session: "web", labels: ["a"] }, why: WHY }, supTicket(x))).json;
     const id = Number(/^proposed p(\d+)/.exec(String(sup?.text))?.[1]);
     await x.w.hook(x.p, "Stop", PID, { session_id: uuid, stop_hook_active: false, last_assistant_message: "proposed" });
     expect(Number.isInteger(id), JSON.stringify(sup)).toBe(true);
@@ -746,7 +755,7 @@ describe("RL-46 AC-19 a live hold delays a restart", { timeout: 60_000 }, () => 
     expect((await x.k.local("POST", "/local/aide/restart")).status).toBe(200);
     /** Move the clock by `ms` (renewing the hold first when `renew`), let the daemon see it; the reason of the state. */
     const due = async (ms: number, renew: boolean) => {
-      x!.w.clock += ms;
+      await x!.clock!.advance(ms);
       if (renew) expect((await x!.hold(id)).status).toBe(204);
       await x!.observe();
       await sleep(50);
@@ -759,7 +768,7 @@ describe("RL-46 AC-19 a live hold delays a restart", { timeout: 60_000 }, () => 
   });
 
   it("test_AC19_release_lets_the_restart_run (needs RL-45: the supervised aide)", async () => {
-    x = await Pr.start();
+    x = await Pr.start({ clock: true });
     await x.session(3001, "web");
     const { FAKE_CLAUDE } = await import("./helpers/world.ts");
     const windows: Json[] = [];
@@ -784,17 +793,17 @@ describe("RL-46 AC-19 a live hold delays a restart", { timeout: 60_000 }, () => 
     x.agents.set(PID, { kind: "interactive", pid: PID, cwd: windows[0]?.cwd, sessionId: uuid, status: "idle", name: "aide" });
     await x.observe();
     await x.w.hook(x.p, "UserPromptSubmit", PID, { session_id: uuid, prompt: "label web" });
-    const sup = (await x.k.call("aide_propose", PID, { action: "label", args: { session: "web", labels: ["a"] }, why: WHY })).json;
+    const sup = (await x.k.call("aide_propose", PID, { action: "label", args: { session: "web", labels: ["a"] }, why: WHY }, supTicket(x))).json;
     const id = Number(/^proposed p(\d+)/.exec(String(sup?.text))?.[1]);
     await x.w.hook(x.p, "Stop", PID, { session_id: uuid, stop_hook_active: false, last_assistant_message: "proposed" });
     expect((await x.hold(id)).status).toBe(204);
     expect((await x.k.local("POST", "/local/aide/restart")).status).toBe(200);
-    x.w.clock += 20_000;
+    await x.clock!.advance(20_000);
     await x.observe();
     expect(((await x.k.aideStatus()).reason as string | undefined) ?? "").not.toMatch(/^restarting/);
     expect((await x.hold(id, true)).status).toBe(204);
     const seen = await until(async () => {
-      x!.w.clock += MIN;
+      await x!.clock!.advance(MIN);
       await x!.observe();
       return /^restarting: you asked/.test(((await x!.k.aideStatus()).reason as string | undefined) ?? "");
     }, 5_000);
