@@ -143,3 +143,8 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
 - RL-49 diff APPROVED r1 (minors N1, N2, N4 fixed; N3 checked at the bump). v0.1.70 landed 98c97ec, CI and
   release green, handed off. RL-49 AC-14 done with the owner's approval: PASS (`RL-49-tmux-run.md`; O1-O4 minor,
   O2: a person's own exit restarts the aide after 1 min). Lab L2 (the pane's environment) stays a guide note.
+- Owner approval 2026-12-17 (in this session, "go for all of it unattended until all done"): the mesh-ai
+  request B-393/B-394 (plan mesh-ai `docs/plans/2026-12-17-deputy-assigned-autonomy-plan.md` Phase 2
+  B-p2b and Phase 3 B-p3a). RL-50 `stage-caps-s2` (`feat/stage-caps-s2`) and RL-51 `debrief-split`
+  (`feat/debrief-split`), run `wf_703637ee-ed4`; release together as 0.1.71, hub first; send mesh-ai the
+  tag, the feature names and the residual-step contract.
