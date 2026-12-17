@@ -851,6 +851,8 @@ describe("RL-47 AC-11 the digest is pasted, never a Stop reply", { timeout: 120_
     x.s.dep("paste", async () => false);
     await x.set("w1", "needs_you");
     await x.after(15 * MIN);
+    // The digest ask is queued at the check time; the person turn below ends at that time too.
+    const queuedAt = x.w.clock;
     expect((await x.digestTurns())[0].state).toBe("queued");
     const a = x.a as NonNullable<Dg["a"]>;
     await x.aide("busy");
@@ -861,7 +863,15 @@ describe("RL-47 AC-11 the digest is pasted, never a Stop reply", { timeout: 120_
     await x.after(15_000);
     expect(x.digestPastes()).toEqual([]);
     expect((await x.digestTurns())[0].state).toBe("queued");
-    await x.after(2 * MIN);
+    // Send gate 3 opens when the ask is 2 minutes old, so it is expired then. A delivery try of the
+    // supervisor (its minute tick, a hook) before the next digest tick does not paste it. The
+    // supervisor's own timers run on the World clock at times that depend on how fast the runner is,
+    // so the test makes this try itself, at the first moment the gate is open.
+    await x.clock.advance(queuedAt + 2 * MIN - x.w.clock);
+    expect(x.w.clock).toBe(queuedAt + 2 * MIN);
+    await (supOf(x).deliver as Fn).call(supOf(x));
+    expect(x.digestPastes()).toEqual([]);
+    await x.after(15_000);
     expect(x.digestPastes()).toEqual([]);
     expect((await x.digestTurns())[0]).toMatchObject({ state: "expired", reason: NOT_DELIVERED });
   });

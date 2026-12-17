@@ -9,14 +9,12 @@ import { BACKOFF_RUN, backoffStep, buildDigest, snapshotOf, wakeLeft, type Diges
 import { AideConfig, aideConfigReason, type Attention, type MeshPaths, type Session } from "../protocol/index.ts";
 import { AideDigestStore, EMPTY_DIGEST_STATE, type DigestState, type SqliteCtor } from "../store/index.ts";
 import type { DigestWake } from "./aide-asks.ts";
-import { DIGEST_DROPPED_BY_PERSON, type DigestGate } from "./aide-supervisor.ts";
+import { DIGEST_DELIVER_MS, DIGEST_DROPPED_BY_PERSON, type DigestGate } from "./aide-supervisor.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 /** Send gate 1: at least this long between two digests. */
 const SEND_GAP_MS = 10 * MIN;
-/** A digest ask not delivered within this long expires (REQ-DG-5 "Deliver" step 4). */
-const DELIVER_MS = 2 * MIN;
 /** Wake rows older than this are deleted at each check (REQ-DG-10). */
 const WAKE_KEEP_MS = 48 * HOUR;
 /** "Seen closed in the last 24 h" (REQ-DG-2). */
@@ -274,7 +272,7 @@ export class AideDigests {
       this.delivering = undefined;
       return;
     }
-    if (this.deps.now() - a.createdAt >= DELIVER_MS) {
+    if (this.deps.now() - a.createdAt >= DIGEST_DELIVER_MS) {
       sup.endDigest(d.turn, "expired", NOT_DELIVERED);
       this.delivering = undefined;
       return;

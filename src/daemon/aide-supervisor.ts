@@ -44,6 +44,8 @@ export const TURNED_OFF = "the aide was turned off";
 export const DIGEST_DROPPED_BY_PERSON = "a question from your person came first";
 /** RL-47: a digest ask queued at a daemon restart ends `expired` with this reason. */
 export const DIGEST_LOST_AT_RESTART = "the daemon restarted before the digest was delivered";
+/** RL-47 REQ-DG-5 "Deliver" step 4: a digest ask not delivered within this long expires. */
+export const DIGEST_DELIVER_MS = 2 * MIN;
 /** RL-47 REQ-DG-5 send gate 3: a person turn ended this recently. */
 const PERSON_FIRST_MS = 2 * MIN;
 /** RL-48 REQ-PIN-8: a bound aide ends at the latest this long after the pin moved away. */
@@ -801,8 +803,11 @@ export class AideSupervisor {
     const q = sess.queuedAsks();
     if (this.restart) return q.find((a) => a.turn === this.restart?.turn);
     // A digest ask also waits while send gate 3 holds (a person turn ran in the last 2 minutes, or a
-    // person's ask came in while the digest was opened); it expires after 2 minutes as before.
-    return q.find((a) => a.source !== "restart" && !(a.source === "digest" && (stop || this.personFirst())));
+    // person's ask came in while the digest was opened); it expires after 2 minutes as before. A
+    // digest ask 2 minutes old or older is expired: the digests' next tick ends it, and no delivery
+    // between its expiry and that tick may paste it.
+    const now = this.deps.now();
+    return q.find((a) => a.source !== "restart" && !(a.source === "digest" && (stop || now - a.createdAt >= DIGEST_DELIVER_MS || this.personFirst())));
   }
 
   private envelope(a: AideAsk, now: number): string {
