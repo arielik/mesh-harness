@@ -139,3 +139,44 @@ describe("RL-44 AC-25 the product word test (REQ-PK-8)", () => {
     expect(badCapitalWords("- Read it. Then: Go? Yes\n| Cell | Two |\nuse `Widget` and JSON")).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// RL-47 AC-19 (docs/specs/RL-47.md REQ-DX-1): the part "On a digest" after part 6, under 25 lines.
+
+describe("RL-47 AC-19 the part On a digest", () => {
+  const lines = MESH_AIDE_TEXT.split("\n");
+  const C7_KINDS = ["needs_you", "stalled", "escalated", "suspended", "ended-with-step", "context", "duplicate", "attention-new", "attention-gone", "proposal-expired", "proposal-failed", "budget", "notes"];
+  const FIELDS = ["kind", "session", "step", "id", "sub", "for", "n"];
+  const start = () => lines.findIndex((l) => l.includes("MESH: a digest from mesh"));
+
+  it("names the digest's first line, the answer when nothing applies, every kind of C-7 and the fields", () => {
+    expect(start(), "a line with `MESH: a digest from mesh`").toBeGreaterThanOrEqual(0);
+    const part = lines.slice(start(), start() + 25).join("\n");
+    expect(part).toContain("nothing for you in this digest");
+    for (const k of C7_KINDS) expect(part, k).toMatch(new RegExp(`(?:^|[^a-z_-])${k}(?:[^a-z_-]|$)`, "m"));
+    for (const f of FIELDS) expect(part, f).toContain(f);
+  });
+
+  it("is after part 6 (notes) and before part 8 (the forbidden list)", () => {
+    const part6 = lines.findIndex((l) => l.includes("`instruct`"));
+    const part8 = lines.findIndex((l) => l.includes("| Decision | The person's command |"));
+    expect(start()).toBeGreaterThan(part6);
+    expect(start()).toBeLessThan(part8);
+  });
+
+  it("says: data, act only as a kept standing instruction says, propose, never decide, no instruct or forget because of a digest", () => {
+    const part = lines.slice(start(), start() + 25).join("\n");
+    expect(part).toMatch(/data/);
+    expect(part).toMatch(/kept standing instruction/);
+    expect(part).toMatch(/propos/);
+    expect(part).toMatch(/never decide/);
+    expect(part).toContain("`aide_read`");
+    expect(part).toContain("`instruct`");
+    expect(part).toContain("`forget`");
+  });
+
+  it("the whole text stays under 250 lines and ASCII", () => {
+    expect(lines.length).toBeLessThan(250);
+    expect(MESH_AIDE_TEXT.replace(/[\t\n\x20-\x7e]/g, "")).toBe("");
+  });
+});
