@@ -1,12 +1,12 @@
 // RL-45 (docs/specs/RL-45.md): the supervised aide. The daemon starts the aide in the tmux window
-// `aide` of the tmux session `mesh` (REQ-AS-2), restarts it with a notes message first (REQ-AS-3),
+// `aide` of its own tmux session `mesh-aide` (REQ-AS-2; RL-49 REQ-TS-1), restarts it with a notes message first (REQ-AS-3),
 // counts crashes with a back-off (REQ-AS-4), takes asks (REQ-AS-5) and delivers them, one at a time,
 // in an envelope (REQ-AS-6). Launches, turns and notes stay in `AideHost` (src/daemon/aide.ts); the
 // mode, the window, the asks and the supervisor's own state are in aide-session.db (REQ-AS-14).
 
 import { existsSync, mkdirSync, chmodSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
-import { ancestors, aideWindowArgv, compareVersions, MIN_AIDE_CLAUDE_VERSION } from "../claude/index.ts";
+import { ancestors, aideWindowArgv, compareVersions, MIN_AIDE_CLAUDE_VERSION, parseVersion } from "../claude/index.ts";
 import { sessionLabel, type Rules } from "../core/index.ts";
 import { AideConfig, aideConfigReason, aideFolderInState, aideKeyText, durationMs, stopReply, type AidePin, type HookEvent, type HookKind, type MeshPaths, type Session } from "../protocol/index.ts";
 import type { AideAsk, AideSessionStore, AideStore, AideTurn, LaunchExt } from "../store/index.ts";
@@ -60,6 +60,11 @@ export type DigestGate = { kind: "deliver" } | { kind: "start" } | { kind: "wait
 const hhmm = (t: number) => new Date(t).toISOString().slice(11, 16);
 /** RL-48 REQ-PIN-8: the end reason of a launch after the pin moved away. */
 const movedEnd = (p: AidePin): string => `moved to ${p.name} (${p.machine})`;
+/**
+ * RL-49 REQ-TS-2: the first mesh version whose aide window is in its own session `mesh-aide`. A launch
+ * of an older version (or with no recorded version) is legacy: its window may be in the session `mesh`.
+ */
+export const AIDE_OWN_SESSION_SINCE = "0.1.70";
 
 /** The supervisor's view of the daemon. Each function reads the daemon's deps at the call (tests change them). */
 export interface SupervisorDeps {
@@ -78,8 +83,12 @@ export interface SupervisorDeps {
   claudeVersion(): Promise<string | undefined>;
   /** `MESH_CLAUDE_BIN`, else `claude`. */
   claudeBin(): string;
-  openAideWindow(a: { cwd: string; argv: string[]; tuiArgv: string[] }): Promise<{ pane: string; tmuxSocket?: string | undefined }>;
-  killAideWindow(pane: string, socket: string | undefined): Promise<boolean>;
+  /** RL-49 REQ-TS-1: the window `aide` of the session `mesh-aide`; `warning` goes to the log. */
+  openAideWindow(a: { cwd: string; argv: string[] }): Promise<{ pane: string; tmuxSocket?: string | undefined; warning?: string | undefined }>;
+  /** RL-49 REQ-TS-2: `legacy`: the launch is of a mesh before `AIDE_OWN_SESSION_SINCE` (its window may be in `mesh`). */
+  killAideWindow(pane: string, socket: string | undefined, legacy: boolean): Promise<boolean>;
+  /** RL-49 REQ-TS-2: move the clients of `mesh-aide` back; kills nothing. */
+  releaseAideClients(pane: string, socket: string | undefined): Promise<number>;
   signal(pid: number, signal: "SIGTERM" | "SIGCONT"): boolean;
   endGraceMs(): number;
   paste(pane: string, text: string, server: { socketPath?: string | undefined }): Promise<boolean>;
@@ -380,9 +389,9 @@ export class AideSupervisor {
     // Step 2: the window.
     const envBin = resolveOnPath("env") ?? "/usr/bin/env";
     const cfg = process.env.CLAUDE_CONFIG_DIR;
-    let win: { pane: string; tmuxSocket?: string | undefined };
+    let win: { pane: string; tmuxSocket?: string | undefined; warning?: string | undefined };
     try {
-      win = await this.deps.openAideWindow({ cwd: folder, argv: aideWindowArgv(r.argv, pre.claudeAbs, envBin, cfg === "" ? undefined : cfg), tuiArgv: [...this.deps.meshCommand, "tui"] });
+      win = await this.deps.openAideWindow({ cwd: folder, argv: aideWindowArgv(r.argv, pre.claudeAbs, envBin, cfg === "" ? undefined : cfg) });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       sess.requestEnd(id, "no window");
@@ -391,6 +400,7 @@ export class AideSupervisor {
       this.persist();
       throw new HttpError(500, this.stoppedReason);
     }
+    if (win.warning) this.deps.log(`aide: ${win.warning}`);
     sess.setWindow(id, win.pane, win.tmuxSocket);
     this.deps.log(`aide: started launch ${id} in pane ${win.pane} (${cause})`);
     // Step 3: the placeholder (the trust dialog shows as needs_you until the first hook).
@@ -449,10 +459,25 @@ export class AideSupervisor {
   private async killWindow(id: string): Promise<void> {
     const e = this.ext(id);
     if (!e?.pane) return;
+    // RL-49 REQ-TS-2: a launch of an older mesh may have its window in the session `mesh`.
+    // A version that does not parse (a test or source build) is not legacy.
+    const v = e.meshVersion === undefined ? undefined : parseVersion(e.meshVersion);
+    const legacy = e.meshVersion === undefined || (v !== undefined && compareVersions(v, AIDE_OWN_SESSION_SINCE) < 0);
     try {
-      await this.deps.killAideWindow(e.pane, e.tmuxSocket);
+      await this.deps.killAideWindow(e.pane, e.tmuxSocket, legacy);
     } catch (err) {
       this.deps.log(`aide: could not close the window ${e.pane}: ${String(err)}`);
+    }
+  }
+
+  /** RL-49 REQ-TS-2: before the first signal of an End, move the clients that show the aide back. */
+  private async releaseClients(id: string): Promise<void> {
+    const e = this.ext(id);
+    if (!e?.pane) return;
+    try {
+      await this.deps.releaseAideClients(e.pane, e.tmuxSocket);
+    } catch (err) {
+      this.deps.log(`aide: could not move the clients of ${e.pane}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -462,6 +487,8 @@ export class AideSupervisor {
     sess.requestEnd(l.id, reason);
     const s = l.state === "bound" ? this.liveSession(l.sid) : undefined;
     if (s?.pid !== undefined) {
+      // RL-49 REQ-TS-2 (r3 M1): Claude's exit on SIGTERM closes the pane, and may end `mesh-aide`.
+      await this.releaseClients(l.id);
       this.deps.signal(s.pid, "SIGTERM");
       if (s.suspended) this.deps.signal(s.pid, "SIGCONT");
       const until = Date.now() + this.deps.endGraceMs();

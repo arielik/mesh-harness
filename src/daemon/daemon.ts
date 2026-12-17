@@ -220,10 +220,18 @@ export interface DaemonDeps {
   readAideConfig?(): unknown;
   /** RL-45 REQ-AS-11: `tmux -V` on the daemon's default tmux server, or undefined. Without it there is no supervised aide. */
   tmuxVersion?(): Promise<string | undefined>;
-  /** RL-45 REQ-AS-11: open the window `aide` (and the tmux session `mesh` when it does not exist). */
-  openAideWindow?(a: { cwd: string; argv: string[]; tuiArgv: string[] }): Promise<{ pane: string; tmuxSocket?: string | undefined }>;
-  /** RL-45 REQ-AS-11: kill the aide's window, only when its window is named `aide`. */
-  killAideWindow?(pane: string, socket: string | undefined): Promise<boolean>;
+  /**
+   * RL-45 REQ-AS-11, RL-49 REQ-TS-1: open the window `aide` in the aide's own tmux session `mesh-aide`
+   * (made when it does not exist). `warning`: a problem that does not stop the start (it is logged).
+   */
+  openAideWindow?(a: { cwd: string; argv: string[] }): Promise<{ pane: string; tmuxSocket?: string | undefined; warning?: string | undefined }>;
+  /**
+   * RL-45 REQ-AS-11, RL-49 REQ-TS-2: kill the aide's pane, only when it is in the window `aide` of the
+   * session `mesh-aide` (or of `mesh` when `legacy`: a launch of 0.1.66 to 0.1.69).
+   */
+  killAideWindow?(pane: string, socket: string | undefined, legacy: boolean): Promise<boolean>;
+  /** RL-49 REQ-TS-2: move the clients of `mesh-aide` back before the End of the aide's pane ends that session. */
+  releaseAideClients?(pane: string, socket: string | undefined): Promise<number>;
   /** RL-45 REQ-AS-3: how long End waits for the aide's session to end after SIGTERM (default 5 000). */
   aideEndGraceMs?: number;
   /** RL-48 REQ-PIN-7: how long a start waits for the claim of the aide pin (default 3 000). */
@@ -689,7 +697,8 @@ export class Daemon {
               if (!this.deps.openAideWindow) throw new Error("this daemon cannot open a tmux window");
               return await this.deps.openAideWindow(a);
             },
-            killAideWindow: async (pane, socket) => (this.deps.killAideWindow ? await this.deps.killAideWindow(pane, socket) : false),
+            killAideWindow: async (pane, socket, legacy) => (this.deps.killAideWindow ? await this.deps.killAideWindow(pane, socket, legacy) : false),
+            releaseAideClients: async (pane, socket) => (this.deps.releaseAideClients ? await this.deps.releaseAideClients(pane, socket) : 0),
             signal: (pid, sig) => this.deps.signal?.(pid, sig) ?? false,
             endGraceMs: () => this.deps.aideEndGraceMs ?? 5_000,
             paste: (pane, text, server) => this.deps.paste(pane, text, server),
