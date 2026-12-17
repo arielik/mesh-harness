@@ -1,7 +1,7 @@
 // `mesh up`: the local daemon and its Solo hub, wired from the real modules. Outside every
 // boundary module, like src/main.ts, so it may import daemon, store, hub and cli; src/main.ts only
 // builds the real deps and registers the command, and tests import `upCommand` with temp paths.
-import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { listAgents, processRunner, stopBackground, stoppedPids, toolShells, wakeBackground } from "./claude/index.ts";
@@ -116,6 +116,8 @@ export function upCommand(deps: UpDeps): Command {
         ...(solo ? { solo: () => solo?.creds } : {}),
         version: deps.version,
         update: updateOptions(config, env, p, deps.version, self[1] as string),
+        // RL-44: the aide's folders and files.
+        paths: p,
         deps: defaultDeps({
           listAgents: () => listAgents(),
           shells: (pids) => toolShells(pids),
@@ -146,6 +148,8 @@ export function upCommand(deps: UpDeps): Command {
           // RL-33: `POST /local/restart` ends the wait below; a live upgrade lock holds new runs.
           restart: () => stopping.request(),
           upgradeHeld: held,
+          // RL-44 REQ-AD-6: the `aide` key, read again at each ticket (pack add and model apply without a restart).
+          readAideConfig: () => rawAide(p.daemonConfig),
           ...deps.overrides,
         }),
       });
@@ -217,4 +221,13 @@ async function startSolo(deps: UpDeps): Promise<{ hub: RunningHub; creds: Creden
   const creds: Credentials = { hub: hub.url, token: login.token, user: login.user, ...(login.machine ? { machine: login.machine } : {}) };
   writeFileAtomic(p.soloCredentials, `${JSON.stringify(creds, null, 2)}\n`, { mode: 0o600 });
   return { hub, creds };
+}
+
+/** RL-44: the raw `aide` value of daemon.json (undefined: no key). */
+function rawAide(file: string): unknown {
+  try {
+    return (JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>).aide;
+  } catch {
+    return undefined;
+  }
 }

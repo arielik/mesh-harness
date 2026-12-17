@@ -175,8 +175,8 @@ export const Message = z.object({
 });
 export type Message = z.infer<typeof Message>;
 
-/** GET /local/sessions */
-export const SessionsResponse = z.object({ sessions: z.array(Session), messages: z.array(Message) });
+/** GET /local/sessions. RL-44: `aide`, the sids of the live role sessions (`mesh ls` marks them). */
+export const SessionsResponse = z.object({ sessions: z.array(Session), messages: z.array(Message), aide: z.array(z.string()).optional() });
 export type SessionsResponse = z.infer<typeof SessionsResponse>;
 
 /** Reply of `POST /local/labels` (MM-2). `unknown`: labels that are not defined topics; absent when no hub could be asked. */
