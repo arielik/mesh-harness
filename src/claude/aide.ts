@@ -42,6 +42,17 @@ export function aideArgv(config: { claudeBin: string; model?: string | undefined
 }
 
 /**
+ * RL-45 REQ-AS-11: the command of the supervised aide's tmux window. A new tmux window takes the tmux
+ * server's environment, not the daemon's, so `env` removes the names of `AIDE_ENV_UNSET` there.
+ * `configDirEnv` is the daemon's own `CLAUDE_CONFIG_DIR`: when set, the window gets the same value;
+ * when undefined or empty, `env` removes it, so Claude uses `~/.claude` and `~/.claude.json`.
+ */
+export function aideWindowArgv(argv: readonly string[], claudeAbs: string, envBin: string, configDirEnv: string | undefined): string[] {
+  const cfg = configDirEnv ? [`CLAUDE_CONFIG_DIR=${configDirEnv}`] : ["-u", "CLAUDE_CONFIG_DIR"];
+  return [envBin, ...AIDE_ENV_UNSET.flatMap((n) => ["-u", n]), ...cfg, claudeAbs, ...argv.slice(1)];
+}
+
+/**
  * The charter: `text`, then for each pack a blank line, `## Pack <name> (accepted <YYYY-MM-DD>)`
  * (the UTC date of `acceptedAt`), a blank line and its text. Nothing else. Pure.
  */

@@ -107,6 +107,24 @@ export async function paneSocket(pane: string, o: TmuxOpts = {}): Promise<string
   return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : undefined;
 }
 
+/** RL-45: kill a pane (`kill-pane`); true on exit 0. */
+export async function killPane(pane: string, o: TmuxOpts = {}): Promise<boolean> {
+  return (await tmux(o, ["kill-pane", "-t", pane])).code === 0;
+}
+
+/** RL-45: the name of the window a pane is in, or undefined when tmux cannot tell (the pane is gone). */
+export async function windowName(pane: string, o: TmuxOpts = {}): Promise<string | undefined> {
+  const r = await tmux(o, ["display-message", "-p", "-t", pane, "#{window_name}"]);
+  return r.code === 0 ? r.stdout.trim() : undefined;
+}
+
+/** RL-45: the text of `tmux -V`, or undefined when tmux does not run. */
+export async function tmuxVersion(o: TmuxOpts = {}): Promise<string | undefined> {
+  const r = await tmux(o, ["-V"]);
+  const v = r.stdout.trim();
+  return r.code === 0 && v ? v : undefined;
+}
+
 export async function capturePane(pane: string, o: TmuxOpts = {}): Promise<string> {
   return (await tmux(o, ["capture-pane", "-p", "-t", pane])).stdout;
 }
