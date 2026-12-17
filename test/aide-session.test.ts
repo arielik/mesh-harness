@@ -12,7 +12,7 @@ import type { CliEnv } from "../src/cli/context.ts";
 import { needsLabel } from "../src/core/session-state.ts";
 import { DAEMON_MIGRATIONS } from "../src/store/daemon-store.ts";
 import { CLAUDE_V, MESH_CMD, modeOf, need } from "./helpers/aide-kit.ts";
-import { As, fakeTmux, HOUR, launchRows, mesh, MIN, rows, SOCK, TRUST_SCREEN, withCli, type Sup } from "./helpers/aide-session-kit.ts";
+import { As, fakeTmux, HOUR, launchRows, mesh, MIN, rows, SOCK, tmpDir, TRUST_SCREEN, withCli, type Sup } from "./helpers/aide-session-kit.ts";
 import { sleep } from "./helpers/relay-kit.ts";
 import type { Json } from "./helpers/world.ts";
 
@@ -977,9 +977,11 @@ describe("RL-45 AC-22 mesh setup --aide", { timeout: 60_000 }, () => {
   it("test_AC22_on_with_dir_keeps_other_keys_and_prints_consent", async () => {
     const raw = { model: "m1", maxContext: 200_000, idleStop: "off", later: { x: 1 } };
     const { root, file } = await setUp(raw);
-    const dir = join(root, "aide-work");
+    // C-9: the aide folder is never inside the config folder (here `root`), so it is a sibling folder.
+    const work = tmpDir(dirs, "mesh-rl45-work-");
+    const dir = join(work, "aide-work");
     mkdirSync(dir);
-    const r = await mesh(undefined, ["setup", "--aide", "on", "--aide-dir", "aide-work"], { root, runner, cwd: root, env: { PATH: process.env.PATH ?? "" } });
+    const r = await mesh(undefined, ["setup", "--aide", "on", "--aide-dir", "aide-work"], { root, runner, cwd: work, env: { PATH: process.env.PATH ?? "" } });
     expect(r.code, r.err).toBe(0);
     expect(aideOf(file)).toStrictEqual({ ...raw, enabled: true, cwd: dir });
     expect(`${r.out}\n${r.err}`).toContain(CONSENT(dir));
@@ -995,7 +997,7 @@ describe("RL-45 AC-22 mesh setup --aide", { timeout: 60_000 }, () => {
 
   it("test_AC22_tmux_not_on_PATH_second_line", async () => {
     const { root } = await setUp();
-    const dir = join(root, "w");
+    const dir = join(tmpDir(dirs, "mesh-rl45-work-"), "w");
     mkdirSync(dir);
     const noTmux = async (cmd: string, args: readonly string[]) => (cmd === "tmux" ? { code: 127, stdout: "", stderr: "not found" } : runner(cmd, args));
     const r = await mesh(undefined, ["setup", "--aide", "on", "--aide-dir", dir], { root, runner: noTmux, env: { PATH: join(root, "empty-bin") } });
@@ -1011,6 +1013,12 @@ describe("RL-45 AC-22 mesh setup --aide", { timeout: 60_000 }, () => {
     const inState = await mesh(undefined, ["setup", "--aide", "on", "--aide-dir", state], { root, runner });
     expect(inState.code).toBe(1);
     expect(inState.err).toContain("the aide folder must be outside");
+    // C-9: inside the config folder is refused too, also when the config folder holds the state folder.
+    const inConfig = join(root, "work");
+    mkdirSync(inConfig);
+    const inCfg = await mesh(undefined, ["setup", "--aide", "on", "--aide-dir", inConfig], { root, runner });
+    expect(inCfg.code).toBe(1);
+    expect(inCfg.err).toContain("the aide folder must be outside");
     const missing = join(root, "no-such");
     const miss = await mesh(undefined, ["setup", "--aide", "on", "--aide-dir", missing], { root, runner });
     expect([miss.code, miss.err]).toEqual([1, `the aide folder ${missing} does not exist`]);

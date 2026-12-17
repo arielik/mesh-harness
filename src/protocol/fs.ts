@@ -65,9 +65,7 @@ export function writeFileAtomic(path: string, text: string | Uint8Array, opts: A
 
 /**
  * RL-44 REQ-AD-6, REQ-AD-16: `folder` is the state or config folder or inside one, compared as
- * given and after `realpath` (for the paths that exist). RL-45: when the config folder holds the
- * state folder (one root folder for both), a folder inside the config folder but outside the state
- * folder is allowed; the config folder itself is not.
+ * given and after `realpath` (for the paths that exist).
  */
 export function aideFolderInState(folder: string, p: Pick<MeshPaths, "stateDir" | "configDir">): boolean {
   const forms = (d: string) => {
@@ -80,10 +78,5 @@ export function aideFolderInState(folder: string, p: Pick<MeshPaths, "stateDir" 
     return out;
   };
   const f = forms(folder);
-  const within = (d: string, x: string) => d === x || d.startsWith(`${x}/`);
-  const st = forms(p.stateDir);
-  const cfg = forms(p.configDir);
-  if (st.some((x) => f.some((y) => within(y, x)))) return true;
-  const rootLayout = st.some((s) => cfg.some((c) => within(s, c)));
-  return cfg.some((x) => f.some((y) => (rootLayout ? y === x : within(y, x))));
+  return [p.stateDir, p.configDir].some((d) => forms(d).some((x) => f.some((y) => y === x || y.startsWith(`${x}/`))));
 }
