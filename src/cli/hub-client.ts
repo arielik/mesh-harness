@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import type { HubRequest } from "../core/index.ts";
 import { Credentials, IDEMPOTENCY_HEADER, writeFileAtomic, type MeshPaths } from "../protocol/index.ts";
 
 export class HubCallError extends Error {
@@ -99,5 +100,10 @@ export class HubClient {
 
   async post<T>(path: string, body: unknown = {}): Promise<T> {
     return (await hubFetch<T>(this.creds.hub, "POST", path, { token: this.creds.token, body, idempotent: true })).json;
+  }
+
+  /** RL-46 REQ-PR-10: send a request that `hubOps` built (src/core/hub-ops.ts). */
+  async send<T>(r: HubRequest): Promise<T> {
+    return r.method === "GET" ? await this.get<T>(r.path) : await this.post<T>(r.path, r.body ?? {});
   }
 }
