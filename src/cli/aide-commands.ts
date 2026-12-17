@@ -166,7 +166,25 @@ async function statusSub(args: readonly string[], c: CliEnv): Promise<number> {
   const pf = s.preflight as { tmux?: unknown; claude?: unknown } | undefined;
   if (pf && typeof pf === "object") c.io.out(`tmux ${pf.tmux === true ? "ok" : "missing"} · claude ${typeof pf.claude === "string" ? clean(pf.claude) : "missing"}`);
   if (typeof s.reason === "string") c.io.out(`! aide: ${clean(s.reason)}`);
+  const dl = digestLine(s);
+  if (dl !== undefined) c.io.out(dl);
   return 0;
+}
+
+/**
+ * RL-47 REQ-DG-9: `digests every <every> min · <usedHour> of <hour> this hour, <usedDay> of <day>
+ * today[ · last <hh:mm>][ · next <hh:mm>][ · <reason>]`, when the reply has `digest`.
+ */
+function digestLine(s: Record<string, unknown>): string | undefined {
+  const d = s.digest as { every?: unknown; reason?: unknown; lastAt?: unknown; nextAt?: unknown } | undefined;
+  if (!d || typeof d !== "object" || typeof d.every !== "number") return undefined;
+  const w = (s.wakes ?? {}) as { hour?: unknown; day?: unknown; usedHour?: unknown; usedDay?: unknown };
+  const n = (v: unknown) => (typeof v === "number" ? String(v) : "0");
+  const parts = [`digests every ${d.every} min`, `${n(w.usedHour)} of ${n(w.hour)} this hour, ${n(w.usedDay)} of ${n(w.day)} today`];
+  if (typeof d.lastAt === "number") parts.push(`last ${hhmm(d.lastAt)}`);
+  if (typeof d.nextAt === "number") parts.push(`next ${hhmm(d.nextAt)}`);
+  if (typeof d.reason === "string") parts.push(clean(d.reason));
+  return parts.join(" · ");
 }
 
 /** A text for the terminal: line by line through `stripUnsafe` (REQ-AS-12). */
@@ -262,7 +280,8 @@ async function stateSub(sub: "start" | "stop" | "restart", args: readonly string
 /** One turn of `mesh aide log`. */
 function turnLines(t: AideTurn): string[] {
   const views = t.views.length ? ` · read: ${clean(t.views.join(", "))}` : "";
-  const out = [`#${t.id} ${hhmm(t.at)} ${t.origin} ${t.source ?? "pane"} ${t.state}${views}`];
+  // RL-47: the origin and the source are read as text, so they pass through `clean` too.
+  const out = [`#${t.id} ${hhmm(t.at)} ${clean(t.origin)} ${clean(t.source ?? "pane")} ${t.state}${views}`];
   if (typeof t.question === "string") out.push(block("Q: ", t.question));
   if (typeof t.answer === "string") out.push(block("A: ", t.answer));
   if (t.reason !== undefined && t.state !== "answered") out.push(block("   ", t.reason));
@@ -343,7 +362,9 @@ const hhmm = (t: unknown) => (typeof t === "number" ? new Date(t).toISOString().
 
 function entryLine(i: Record<string, unknown>): string {
   const op = i.op === "forget" ? `forget i${String(i.target)}` : "instruct";
-  return `i${String(i.id)}  ${String(i.state).padEnd(7)}  ${op}  ${hhmm(i.at)} UTC  from ${String(i.from)}  ${String(i.text)}`;
+  // RL-47 REQ-DG-7: an entry from a digest turn says so.
+  const from = i.from === "digest" ? "from a digest turn" : `from ${clean(String(i.from))}`;
+  return `i${String(i.id)}  ${String(i.state).padEnd(7)}  ${op}  ${hhmm(i.at)} UTC  ${from}  ${String(i.text)}`;
 }
 
 async function ask(c: CliEnv, prompt: string): Promise<string | undefined> {
