@@ -432,6 +432,9 @@ export const PROPOSAL_USAGE = [
 ].join("\n");
 
 /** The id of a proposal: `p12` or `12`. */
+/** REQ-PR-8: `mesh proposal confirm` renews its hold as the TUI does. */
+const HOLD_RENEW_MS = 20_000;
+
 const proposalId = (a: string | undefined): number | undefined => (a !== undefined && /^p?\d{1,9}$/.test(a) ? Number(a.replace(/^p/, "")) : undefined);
 
 /** `mesh proposals [--all] [--json]`. */
@@ -542,8 +545,12 @@ export async function proposalCommand(args: readonly string[], deps: AideDeps): 
     deps.io.err(`p${id} is ${p.state}`);
     return 1;
   }
+  // REQ-PR-8: the hold lives 60 s; renew it every 20 s while the question is open.
+  let renew: ReturnType<typeof setInterval> | undefined;
   try {
     await client.proposalHold(id);
+    renew = setInterval(() => void client.proposalHold(id).catch(() => undefined), HOLD_RENEW_MS);
+    renew.unref?.();
     deps.io.out(clean(confirmLine(p, Date.now())));
     const answer = await ask(deps, `Confirm p${id}? [y/N]`);
     if (answer === undefined || !/^(y|yes)$/i.test(answer.trim())) {
@@ -563,6 +570,7 @@ export async function proposalCommand(args: readonly string[], deps: AideDeps): 
     deps.io.err(e instanceof DaemonHttpError ? e.message : failure(e));
     return 1;
   } finally {
+    if (renew !== undefined) clearInterval(renew);
     await client.proposalHold(id, true).catch(() => undefined);
   }
 }

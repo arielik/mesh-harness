@@ -46,6 +46,8 @@ interface Run {
 interface CliOpts {
   /** The answer to the question (absent: no `readLine`). */
   answer?: string;
+  /** Runs while the question is open, before the answer. */
+  whileAsked?: () => Promise<void>;
   /** What `/local/in-session` says (default false). */
   inSession?: boolean;
   /** A fetch of the CLI that the test answers itself (return undefined to send it). */
@@ -70,6 +72,7 @@ async function withCli(root: string, o: CliOpts, body: (c: CliEnv) => Promise<nu
       ? {
           readLine: async (prompt: string) => {
             prompts.push(prompt);
+            await o.whileAsked?.();
             return o.answer as string;
           },
         }
@@ -226,6 +229,49 @@ describe("RL-46 AC-7 mesh proposal confirm|reject", { timeout: 60_000 }, () => {
     expect(hs.at(-1)?.body).toEqual({ id, release: true });
     expect(r.requests.indexOf(hs[0] as Req)).toBeLessThan(r.requests.indexOf(decides(r)[0] as Req));
     expect((await x.get(id)).decided.surface).toBe("cli");
+  });
+
+  it("test_AC7_the_hold_is_renewed_every_20s_while_the_question_is_open", async () => {
+    x = await Pr.start();
+    await x.session(3001, "web");
+    const id = await x.proposeOk("label", { session: "web", labels: ["a"] });
+    // Catch the renew timer of the command: its callback runs twice while the question is open.
+    const timers: { fn: () => void; ms: number | undefined }[] = [];
+    const cleared: unknown[] = [];
+    const realSet = globalThis.setInterval;
+    const realClear = globalThis.clearInterval;
+    let mine: ReturnType<typeof setInterval> | undefined;
+    globalThis.setInterval = ((fn: () => void, ms?: number) => {
+      if (ms !== 20_000) return realSet(fn, ms);
+      // The renew timer does not run by itself here: the test calls it.
+      const t = realSet(() => undefined, 1_000_000);
+      t.unref();
+      timers.push({ fn, ms });
+      mine = t;
+      return t;
+    }) as typeof setInterval;
+    globalThis.clearInterval = ((t: ReturnType<typeof setInterval> | undefined) => {
+      if (t !== undefined && t === mine) cleared.push(t);
+      realClear(t);
+    }) as typeof clearInterval;
+    let r: Run;
+    try {
+      r = await proposal(x.p.dir, ["confirm", `p${id}`], {
+        answer: "n",
+        whileAsked: async () => {
+          expect(timers, "one renew timer of 20 s").toHaveLength(1);
+          timers[0]?.fn();
+          timers[0]?.fn();
+          await x!.settle(100);
+        },
+      });
+    } finally {
+      globalThis.setInterval = realSet;
+      globalThis.clearInterval = realClear;
+    }
+    expect(r.code).toBe(1);
+    expect(holds(r).map((q) => q.body)).toEqual([{ id }, { id }, { id }, { id, release: true }]);
+    expect(cleared, "the renew timer is cleared").toHaveLength(1);
   });
 
   it("test_AC7_yes_also_confirms_and_12_without_p", async () => {
