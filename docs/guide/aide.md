@@ -114,7 +114,8 @@ other sessions. It adds no window to them and binds no key. Enter on the aide ro
 closes and it was the only window, tmux removes the session `mesh-aide`; the next start makes it
 again. When mesh restarts or stops the aide while you look at it, mesh moves you back to the session
 you came from. When Claude exits by itself (a crash, Ctrl+C, `/exit`), tmux moves you to the most
-recently active of your other sessions, which may not be the one you came from.
+recently active of your other sessions, which may not be the one you came from. After the aide
+restarts or stops, `prefix + L` has no last session until you go to the aide again.
 
 Releases 0.1.66 to 0.1.69 opened the aide's window in the session `mesh`. The next restart or stop
 closes such a window, and the new one opens in `mesh-aide`. Those releases may also have bound
