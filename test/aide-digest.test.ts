@@ -30,6 +30,7 @@ afterEach(async () => {
 });
 
 const kinds = (lines: string[]) => lines.map((l) => l.split(" ")[1]);
+
 const withSession = (lines: string[], name: string) => lines.filter((l) => l.includes(` session=${name}`));
 
 /** Started with digests every `every` minutes; the first look is taken at the first tick. Returns the first-look time. */
@@ -186,6 +187,61 @@ describe("RL-47 AC-2 no digest while a gate holds", { timeout: 120_000 }, () => 
     expect(x.digestPastes()).toHaveLength(1);
     expect(withSession(x.lastDigest(), "w1").map((l) => l.split(" ")[1])).toEqual(["needs_you"]);
   });
+
+  it("test_AC2_aide_suspended_then_resumed_delivers_at_the_next_tick", async () => {
+    // RL-47-diff r1 M2.
+    await firstLook();
+    const x = d as Dg;
+    const pid = (x.a as NonNullable<Dg["a"]>).pid;
+    x.s.dep("stopped", (pids: readonly number[]) => new Map(pids.map((p) => [p, p === pid])));
+    await x.observe();
+    expect((await x.status()).state).toBe("suspended");
+    await x.set("w1", "needs_you");
+    await x.after(15 * MIN);
+    expect(await x.reason()).toBe(BUSY);
+    expect((await x.digest()).pending).toBe(true);
+    expect(x.digestPastes()).toEqual([]);
+    x.s.dep("stopped", (pids: readonly number[]) => new Map(pids.map((p) => [p, false])));
+    await x.observe();
+    await x.tick();
+    expect(x.digestPastes()).toHaveLength(1);
+    expect(withSession(x.lastDigest(), "w1")).toHaveLength(1);
+  });
+
+  it("test_AC2_idle_with_a_restart_trigger_waits_and_delivers_after_the_restart", async () => {
+    // RL-47-diff r1 M2: an idle aide above maxContext (the restart trigger of RL-45), before the
+    // supervisor starts the restart.
+    const t0 = await firstLook({ aide: { maxContext: 100_000 } });
+    const x = d as Dg;
+    const a = x.a as NonNullable<Dg["a"]>;
+    await x.set("w1", "needs_you");
+    await x.clock.advance(t0 + 15 * MIN - x.w.clock);
+    x.s.dep("mtime", () => 1);
+    x.s.dep("tail", () => JSON.stringify({ type: "assistant", message: { usage: { input_tokens: 120_000 } } }));
+    (x.p.daemon as unknown as { checkTranscripts(): void }).checkTranscripts();
+    await x.tick();
+    expect(await x.reason()).toBe(BUSY);
+    expect((await x.digest()).pending).toBe(true);
+    expect(x.digestPastes()).toEqual([]);
+    // The restart of RL-45: the notes ask, its answer, the end of the old session, a new one.
+    x.s.dep("tail", () => JSON.stringify({ type: "assistant", message: { usage: { input_tokens: 1_000 } } }));
+    await x.clock.advance(MIN + 1000);
+    const notes = x.s.pastesTo(a.win.pane).filter((t) => t.startsWith("MESH: from mesh"));
+    expect(notes).toHaveLength(1);
+    await x.tick();
+    expect(x.digestPastes()).toEqual([]);
+    await x.s.prompt(a, notes[0] as string);
+    await x.s.stopHook(a, "ready");
+    await x.clock.advance(10_000);
+    await x.tick();
+    expect(x.digestPastes()).toEqual([]);
+    await x.bind(AIDE_PID + 1);
+    // The notes turn of the restart has the origin of RL-45 (person here), so send gate 3 holds 2 minutes.
+    await x.after(2 * MIN);
+    expect(x.digestPastes()).toHaveLength(1);
+    expect(withSession(x.lastDigest(), "w1")).toHaveLength(1);
+  });
+
 });
 
 // =============================================================================================
