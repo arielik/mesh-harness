@@ -30,6 +30,8 @@ export const READ_TIMEOUT_MS = 30_000;
 const CALL_TIMEOUT_MS = 5_000;
 /** RL-46 REQ-TP-1: the wait of `proposalDecide`. */
 const DECIDE_TIMEOUT_MS = 30_000;
+/** RL-48 REQ-PIN-10: the wait of `aideMove` and `aideRelease` (the daemon waits for the hub up to 10 s). */
+const PIN_TIMEOUT_MS = 15_000;
 
 const isTimeout = (e: unknown): boolean => e instanceof Error && (e.name === "TimeoutError" || (e.cause instanceof Error && e.cause.name === "TimeoutError"));
 
@@ -270,6 +272,18 @@ export class DaemonClient {
     return this.parsed(AideStateReply, await this.call("POST", "/local/aide/restart"), "/local/aide/restart");
   }
 
+  // ----- RL-48 (docs/specs/RL-48.md REQ-PIN-10): the aide pin routes (REQ-PIN-9). -----
+
+  /** `POST /local/aide/move`: move the aide pin to this machine. */
+  async aideMove(): Promise<{ pin: AidePinState; previous?: { machine: string; name: string } | undefined }> {
+    return this.parsed(AideMoveReply, await this.call("POST", "/local/aide/move", {}, PIN_TIMEOUT_MS), "/local/aide/move");
+  }
+
+  /** `POST /local/aide/release`: release the aide pin of this machine. */
+  async aideRelease(): Promise<{ pin: AidePinState }> {
+    return this.parsed(AideReleaseReply, await this.call("POST", "/local/aide/release", {}, PIN_TIMEOUT_MS), "/local/aide/release");
+  }
+
   // ----- RL-46 (docs/specs/RL-46.md REQ-TP-1): the proposal routes (REQ-PR-5, REQ-PR-8). -----
 
   /** `GET /local/proposals`: the open ones (default), or with `all` the newest 50. */
@@ -329,6 +343,18 @@ export const AideTurn = z.object({
 });
 export type AideTurn = z.infer<typeof AideTurn>;
 
+/** RL-48 REQ-PIN-9: the `pin` of `GET /local/aide`. */
+export const AidePinState = z.object({
+  state: z.enum(["here", "elsewhere", "free", "local"]),
+  machine: z.string().optional(),
+  name: z.string().optional(),
+  since: z.number().optional(),
+  reason: z.string().optional(),
+});
+export type AidePinState = z.infer<typeof AidePinState>;
+const AideMoveReply = z.object({ pin: AidePinState, previous: z.object({ machine: z.string(), name: z.string() }).optional() });
+const AideReleaseReply = z.object({ pin: AidePinState });
+
 /** RL-47 REQ-DG-9: the `digest` field of `GET /local/aide`. */
 export const AideDigestView = z.object({ every: z.number(), reason: z.string().optional(), lastAt: z.number().optional(), nextAt: z.number().optional(), skip: z.number(), pending: z.boolean() });
 export type AideDigestView = z.infer<typeof AideDigestView>;
@@ -364,6 +390,8 @@ export const AideView = z.object({
   restartAt: z.number().optional(),
   notices: z.array(z.string()).optional(),
   preflight: z.object({ tmux: z.boolean(), claude: z.string().optional(), claudeOk: z.boolean() }).optional(),
+  /** RL-48 REQ-PIN-9: the aide pin, from the daemon's cache. */
+  pin: AidePinState.optional(),
 });
 export type AideView = z.infer<typeof AideView>;
 

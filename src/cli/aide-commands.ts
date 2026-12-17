@@ -22,6 +22,7 @@ export const AIDE_USAGE = [
   "       mesh aide status [--json]     the aide's state",
   "       mesh aide ask [--wait [--timeout S]] <text...>     ask the supervised aide (in tmux)",
   "       mesh aide start | stop | restart     start, stop or restart the supervised aide",
+  "       mesh aide move --here | release     move the aide pin to this machine, or release it",
   "       mesh aide log [--limit N] [--json]     the aide's last turns",
   "       mesh aide notes [--confirm <id> | --reject <id>]     the aide's notes and standing instructions",
   "       mesh aide pack add <dir> | ls | rm <name>     the aide's packs",
@@ -61,6 +62,8 @@ export async function aideCommand(args: readonly string[], deps: AideDeps): Prom
   const sub = args[0];
   if (sub === "ask") return await askSub(args.slice(1), deps);
   if (sub === "start" || sub === "stop" || sub === "restart") return await stateSub(sub, args.slice(1), deps);
+  if (sub === "move") return await moveSub(args.slice(1), deps);
+  if (sub === "release") return await releaseSub(args.slice(1), deps);
   if (sub === "log") return await logSub(args.slice(1), deps);
   if (sub === "status") return await statusSub(args.slice(1), deps);
   if (sub === "notes") return await notesSub(args.slice(1), deps);
@@ -168,7 +171,66 @@ async function statusSub(args: readonly string[], c: CliEnv): Promise<number> {
   if (typeof s.reason === "string") c.io.out(`! aide: ${clean(s.reason)}`);
   const dl = digestLine(s);
   if (dl !== undefined) c.io.out(dl);
+  const pl = pinLine(s.pin);
+  if (pl !== undefined) c.io.out(pl);
   return 0;
+}
+
+/** `<YYYY-MM-DD hh:mm>` UTC. */
+const dayTime = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace("T", " ");
+
+/** RL-48 REQ-PIN-10: the pin line of `mesh aide status`, when the reply has `pin`. */
+function pinLine(raw: unknown): string | undefined {
+  const p = raw as { state?: unknown; machine?: unknown; name?: unknown; since?: unknown; reason?: unknown } | undefined;
+  if (!p || typeof p !== "object") return undefined;
+  const since = typeof p.since === "number" ? ` since ${dayTime(p.since)} UTC` : "";
+  if (p.state === "here") return `pin: this machine${since}`;
+  if (p.state === "elsewhere") return clean(`pin: ${String(p.name ?? p.machine)} (${String(p.machine)})${since}; move it here: mesh aide move --here`);
+  if (p.state === "free") return "pin: free";
+  if (p.state === "local") return clean(`pin: one aide per daemon (${typeof p.reason === "string" ? p.reason : "local"})`);
+  return undefined;
+}
+
+/** `mesh aide move --here` (RL-48 REQ-PIN-10). */
+async function moveSub(args: readonly string[], c: CliEnv): Promise<number> {
+  if (args.length !== 1 || args[0] !== "--here") {
+    c.io.err(AIDE_USAGE);
+    return 2;
+  }
+  try {
+    const r = await daemon(c).aideMove();
+    c.io.out(clean(`the aide is pinned to this machine (${r.pin.name ?? r.pin.machine ?? "?"}) now.`));
+    if (r.previous) c.io.out(clean(`${r.previous.name} stops its aide within a minute.`));
+    c.io.out("It starts here at the next question (t, mesh aide ask) or with: mesh aide start.");
+    return 0;
+  } catch (e) {
+    c.io.err(failure(e));
+    return 1;
+  }
+}
+
+/** `mesh aide release` (RL-48 REQ-PIN-10). */
+async function releaseSub(args: readonly string[], c: CliEnv): Promise<number> {
+  if (args.length > 0) {
+    c.io.err(AIDE_USAGE);
+    return 2;
+  }
+  try {
+    const client = daemon(c);
+    // The cache before the call: `here` and then no holder is a release of this machine's pin.
+    const before = await client.aide().catch((e: unknown) => {
+      if (e instanceof DaemonUnreachable) throw e;
+      return undefined;
+    });
+    const r = await client.aideRelease();
+    if (r.pin.state === "elsewhere") c.io.out(clean(`this machine does not hold the aide pin; it is on ${r.pin.name ?? r.pin.machine ?? "?"} (${r.pin.machine ?? "?"}).`));
+    else if (r.pin.state === "free" && before?.pin?.state === "here") c.io.out("released the aide pin of this machine.");
+    else c.io.out("no machine holds the aide pin.");
+    return 0;
+  } catch (e) {
+    c.io.err(failure(e));
+    return 1;
+  }
 }
 
 /**
