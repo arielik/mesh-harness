@@ -182,6 +182,10 @@ The aide can propose an act. A proposal does nothing until you confirm it. The a
 `aide_propose`; mesh checks the proposal and keeps it on this machine. Each proposal has an id
 (`p12`) and one line that says what it does.
 
+**Read the text.** A confirmed `say` gives its text, and a confirmed `run` gives its prompt, to a
+session that is not confined: that session can do anything the person can.
+Read the full text before `y`.
+
 | Action | What it runs when you confirm it | What mesh checks |
 |---|---|---|
 | `say` | Sends a text to a session, on this machine or on another machine of yours | The session is live, is not the aide, a headless run or suspended; the text is plain |
@@ -217,10 +221,6 @@ in one turn of the aide. A proposal expires 30 minutes after the aide made it
 **What a result means.** The result of a `run` is the spawn of `mesh run`, not the start of its
 session or its claim of the step. A `take` leaves no mark at the hub, and a goal `withdraw` that
 clears only a stick leaves no mark either.
-
-**Read the text.** A confirmed `say` gives its text, and a confirmed `run` gives its prompt, to a
-session that is not confined: that session can do anything the person can.
-Read the full text before `y`.
 
 **The hub mark.** The hub writes `proposedBy` (`aide/<sid>`) into the events of a confirmed hub
 write, and adds `(proposed by your aide)` to the message of an offer.
