@@ -1,6 +1,6 @@
 # Install
 
-Requirements: Claude Code (2.1.314 or later) or OpenCode (2.2.4 or later, see [OpenCode](#opencode)), Node 22.13+ or 24, `curl`, and tmux for `mesh run`, jump and paste delivery.
+Requirements: Claude Code (2.1.314 or later) or OpenCode (2.2.4 or later, see [OpenCode](#opencode)), Node 22.13+ or 24, `curl`, and tmux for `mesh run`, jump, paste delivery and the aide in tmux ([the aide](aide.md#the-aide-in-tmux)).
 
 ```bash
 curl -fsSL https://github.com/arielik/mesh-harness/releases/latest/download/install.sh | sh
@@ -116,7 +116,7 @@ mesh setup --share-sessions steps   # report step holders only
 
 `--share` is an alias of `--share-sessions`. An existing `daemon.json` keeps its level (one without the field means `steps`) until you give one.
 
-A session without a step is reported as metadata only: its state and what it is waiting for, repo name, session name, its labels, its accept override (if any), agent, autopilot level, turn counts and timestamps. Its folder, tmux pane, process, transcript and message text stay local. If you switch back to `steps`, those sessions leave the Live page, the Mine page and `GET /v1/live` at the daemon's next sync. The same happens when a session finishes or releases its step. The hub keeps its last record of the session, without showing it, so it can still deliver messages to it (hub v0.1.9 and later; older hubs keep showing the last record).
+A session without a step is reported as metadata only: its state and what it is waiting for, repo name, session name, its labels, its accept override (if any), agent, autopilot level, turn counts, timestamps and its role (`aide`). Its folder, tmux pane, process, transcript and message text stay local. If you switch back to `steps`, those sessions leave the Live page, the Mine page and `GET /v1/live` at the daemon's next sync. The same happens when a session finishes or releases its step. The hub keeps its last record of the session, without showing it, so it can still deliver messages to it (hub v0.1.9 and later; older hubs keep showing the last record).
 
 The repo inventory (`me` and `all`) is the ids and names of the git checkouts under `workspaceRoots` (two folder levels deep) and of the current sessions' repos, never a path. The daemon rescans at most every 5 minutes and sends the list only when it changes. Under `steps` it sends an empty inventory, which clears one stored earlier.
 

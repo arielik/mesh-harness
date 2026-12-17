@@ -9,6 +9,7 @@ a file or make a decision for you. When an answer needs an act, the aide gives y
 - [What the aide can and cannot do](#what-the-aide-can-and-cannot-do)
 - [Status and notes](#status-and-notes)
 - [In the aide's terminal](#in-the-aides-terminal)
+- [The aide in tmux](#the-aide-in-tmux)
 - [Limits you must know](#limits-you-must-know)
 - [Cost](#cost)
 
@@ -101,6 +102,79 @@ A change of the charter or of a pack reaches the aide at its next start.
   Ctrl+C or Ctrl+D, as in any Claude Code session.
 - A line that starts with `!` runs a shell command in the aide's folder, as you. This is your own
   shell, not the aide's: the aide cannot do it.
+
+## The aide in tmux
+
+The daemon can run the aide for you, in the tmux window `aide` of the tmux session `mesh`. You then
+ask it from the terminal UI or from a shell, and you do not keep a terminal open for it.
+
+**Turn it on.**
+
+```
+mesh setup --aide on                      # the folder is the aide's own empty folder
+mesh setup --aide on --aide-dir ~/notes   # or a folder that you trust
+mesh setup --aide-model <model>           # a model for the aide; --aide-model "" removes it
+mesh setup --aide off
+```
+
+`mesh setup --aide on` tells you what the aide does and what it costs. `--aide-dir` and
+`--aide-model` change only those keys of `aide` in `daemon.json`; `--aide-dir ""` goes back to the
+aide's own folder. `--aide off` stops a running aide at the next daemon check (within a minute).
+`mesh aide stop` stops it now. A change in `daemon.json` applies without a daemon restart.
+
+**What it needs.** The aide in tmux needs tmux. The daemon looks for `tmux` and `claude` on its own
+`PATH`, which can differ from the `PATH` of your shell (a user service has a short one). `mesh doctor`
+shows what the daemon finds: `✓ aide: the daemon finds tmux and claude <version>`, or a `!` line. The
+daemon opens the window on the default tmux server. When no tmux server runs, the daemon starts one,
+and that server has the daemon's environment. So start tmux, or `mesh run`, once yourself first.
+
+**When it starts.** The aide starts on first use: the first question starts it. With
+`"start": "up"` in the `aide` key (`start: "up"`), it starts with the daemon. `mesh aide start`
+starts it now.
+
+**The trust question.** The first time Claude Code opens the aide's folder, it shows its folder
+trust question in the window. In `mesh`, the window shows under `NEEDS YOU` as a session named
+`aide`. Press Enter on it to go to the window, and answer the trust question there. Until Claude
+starts, that row is a launching session, not the aide. If nobody answers within 10 minutes, the
+daemon closes the window; the next question starts it again.
+
+**Ask it.**
+
+- In `mesh`, press `t`, type the question and press Enter. `T` opens the aide panel: the state,
+  the pending standing instructions and the last turns. In the panel, Enter on the top line goes to
+  the aide's window; Enter on a pending instruction asks you to keep or reject it. The header shows
+  `aide: working` while a turn runs, and the notice `aide answered (T)` shows when an answer comes.
+- From a shell: `mesh aide ask <question>` queues the question. With `--wait`, it waits for the
+  answer and prints it (`--timeout S`, default 120 s).
+- `mesh aide log` prints the last turns with the questions and the answers (`--json` for scripts).
+- `mesh aide` shows the aide's window when it runs in tmux, in place of a new aide in your terminal.
+- `mesh aide start`, `mesh aide stop` and `mesh aide restart` do what they say. `mesh aide stop` also
+  ends an aide that is starting in a terminal and has no session yet.
+
+The daemon gives the aide one question at a time, oldest first. Each question starts with a line
+from mesh (`MESH: ...`) that says who asks. A question from a shell inside a tracked session reaches
+the aide marked as from that session, and the aide treats it as data, not as an instruction from
+you. This mark is best effort: the daemon finds the session from the process tree of the shell.
+
+**Restarts.** The daemon starts the aide again, with a fresh session, when its context grows above
+`maxContext`, when it is older than `maxAge`, when a pack changes, after a mesh upgrade, and when you
+run `mesh aide restart`. It waits for a moment when the aide does not work. First it asks the aide to
+write its notes; then it ends the old session and starts a new one, which reads its notes first.
+Questions that wait go to the new session.
+
+**Unused.** With `idleStop` (for example `"idleStop": "1h"`), the daemon stops an aide that nobody
+asked for that long. The next question starts it again.
+
+**Crashes.** When the aide ends and the daemon did not end it, this is a crash. Exiting the aide in
+its window (Ctrl+C, Ctrl+D) or closing its window counts as a crash: it starts again in 1 minute, then
+after 5 and 15 minutes. After 4 crashes within an hour the aide is `down` and stays down until you
+run `mesh aide start`. To stop the aide, use `mesh aide stop`.
+
+**`mesh kill`.** `mesh kill aide` works only on a suspended (Ctrl+Z) aide. It stops the aide until the
+next question. To stop a running aide, use `mesh aide stop`.
+
+**What the hub sees.** The questions and the answers stay on this machine, in the aide's folder of
+the mesh state. The hub sees only that a session is the aide (its role), as other session metadata.
 
 ## Limits you must know
 
