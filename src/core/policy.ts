@@ -2,7 +2,7 @@
 // stall parking, blind steps. Pure: the hub applies the decisions. A step without a policy behaves
 // as before (outcome done/fail + explicit reopen).
 
-import type { ItemRow, PlanAc, PlanStep, RecordDisposition, Round, Step, StepContext, StepPolicy } from "../protocol/index.ts";
+import type { Decider, ItemRow, PlanAc, PlanStep, RecordDisposition, Round, Step, StepContext, StepPolicy } from "../protocol/index.ts";
 import { runOf } from "./review.ts";
 
 export const local = (s: Step) => s.id.slice(s.goal.length + 1);
@@ -108,6 +108,8 @@ export function validatePolicies(planSteps: readonly PlanStep[], acs: readonly P
     // RL-31: caps and skip_on_fail are for a consuming stage that is not a debrief (RL-34: or a decides_for step).
     const stage = s.consumes !== undefined && s.mode !== "debrief";
     if (s.may_decide !== undefined && !stage && !remote) errors.push(`step "${s.id}": may_decide needs a consuming stage that is not a debrief`);
+    // RL-50 REQ-S2-3: S1 always waits for a person; a headless step (every decides_for step) may not list it.
+    if (s.mode === "headless" && s.may_decide?.includes("S1")) errors.push(`step "${s.id}": may_decide on a headless step may not list S1 (S1 always waits for a person)`);
     if (s.max_defer_days !== undefined) {
       if (!stage && !remote) errors.push(`step "${s.id}": max_defer_days needs a consuming stage that is not a debrief`);
       else if (!s.may_set?.includes("deferred")) errors.push(`step "${s.id}": max_defer_days needs deferred in may_set`);
@@ -131,10 +133,12 @@ export function validatePolicies(planSteps: readonly PlanStep[], acs: readonly P
 
 /**
  * RL-31: the cap a consuming stage's disposition breaks (`may_decide`, `max_defer_days`), as the text
- * after `disposition of <fp>: `, or undefined. `today` is the hub's UTC date.
+ * after `disposition of <fp>: `, or undefined. `today` is the hub's UTC date. RL-50: on a stage with
+ * `may_decide`, an agent decider may never decide an S1 item (S1 always waits for a person).
  */
-export function stageCapProblem(policy: StepPolicy, row: Pick<ItemRow, "severity">, d: Pick<RecordDisposition, "disposition" | "until">, today: string, stepId: string): string | undefined {
+export function stageCapProblem(policy: StepPolicy, row: Pick<ItemRow, "severity">, d: Pick<RecordDisposition, "disposition" | "until">, decider: Pick<Decider, "kind">, today: string, stepId: string): string | undefined {
   if (policy.may_decide && !policy.may_decide.includes(row.severity)) return `${stepId} may not decide ${row.severity} items (may_decide: ${policy.may_decide.join(", ")})`;
+  if (policy.may_decide && row.severity === "S1" && decider.kind === "agent") return `${stepId} may not decide S1 items (S1 always waits for a person)`;
   const n = policy.max_defer_days;
   if (n !== undefined && d.disposition === "deferred" && d.until !== undefined) {
     const last = new Date(Date.parse(`${today}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
