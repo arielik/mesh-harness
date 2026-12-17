@@ -43,6 +43,11 @@ export interface Person {
   acks: { id: number; state: string; method?: string }[];
   /** MM-3: every request this daemon sent to the hub (method, path, Idempotency-Key header). */
   requests: { method: string; path: string; key: string | null }[];
+  /**
+   * RL-46: every request this daemon sent to the hub (past the `offline` check), with its query, its
+   * JSON body and the `x-mesh-proposed-by` header (null when absent), in the order of `requests`.
+   */
+  sent: { method: string; path: string; search: string; key: string | null; proposedBy: string | null; body?: Json }[];
   /** MM-3: every `launchStep` call of this daemon (a fake: nothing is started). */
   launches: { repo: string; step: string }[];
   /** MM-3: what the `launchStep` fake answers (default `{ok: true}`). */
@@ -102,6 +107,15 @@ export interface HeadlessOptions {
 
 /** RL-1: the fake `claude` executable (test/fixtures/claude/fake-claude/claude). */
 export const FAKE_CLAUDE = join(import.meta.dirname, "..", "fixtures", "claude", "fake-claude", "claude");
+
+/** RL-46: a request body as JSON, or the text when it is not JSON. */
+function parseOr(text: string): Json {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
 
 /** RL-43: wait for a hold (a promise, or a function run once for this call), or until `signal` aborts. */
 function holdUntil(until: Promise<void> | (() => Promise<void>), signal: AbortSignal | undefined): Promise<void> {
@@ -263,6 +277,7 @@ export class World {
       syncs: [],
       acks: [],
       requests: [],
+      sent: [],
       launches: [],
       logs: [],
       keys: [],
@@ -345,6 +360,8 @@ export class World {
       const path = new URL(String(url)).pathname;
       const method = init?.method ?? "GET";
       p.requests.push({ method, path, key: new Headers(init?.headers).get("idempotency-key") });
+      const heads = new Headers(init?.headers);
+      p.sent.push({ method, path, search: new URL(String(url)).search, key: heads.get("idempotency-key"), proposedBy: heads.get("x-mesh-proposed-by"), ...(typeof init?.body === "string" ? { body: parseOr(init.body) } : {}) });
       const ack = /^\/v1\/inbox\/(\d+)\/ack$/.exec(path);
       if (ack && method === "POST" && typeof init?.body === "string") {
         const b = JSON.parse(init.body) as { state: string; method?: string };
