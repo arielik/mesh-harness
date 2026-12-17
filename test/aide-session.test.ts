@@ -762,6 +762,48 @@ describe("RL-45 AC-6 a suspended aide is not typed into", { timeout: 60_000 }, (
   });
 });
 
+describe("RL-45 REQ-AS-5 and REQ-AS-3 the end of a queued ask", { timeout: 60_000 }, () => {
+  it("test_REQAS5_an_ask_not_delivered_within_an_hour_expires", async () => {
+    // RL-45-diff r3 N1 (a).
+    s = await As.start();
+    const a = await s.running(30611);
+    s.dep("stopped", (pids: readonly number[]) => new Map(pids.map((p) => [p, p === a.pid])));
+    await s.idle(a.pid, a.uuid, a.win);
+    expect((await s.status()).state).toBe("suspended");
+    const n = s.pastesTo(a.win.pane).length;
+    const r = await s.asked("while stopped");
+    expect(r.queued).toBe(true);
+    await s.clock.advance(HOUR - MIN);
+    expect((await s.turn(r.turn)).state).toBe("queued");
+    await s.clock.advance(2 * MIN + 1000);
+    expect(await s.turn(r.turn)).toMatchObject({ state: "expired", reason: "not delivered within an hour" });
+    // The expired ask is not pasted when the aide comes back.
+    s.dep("stopped", (pids: readonly number[]) => new Map(pids.map((p) => [p, false])));
+    await s.idle(a.pid, a.uuid, a.win);
+    expect(s.pastesTo(a.win.pane)).toHaveLength(n);
+  });
+
+  it("test_REQAS3_mesh_aide_stop_drops_the_queued_asks", async () => {
+    // RL-45-diff r3 N1 (b).
+    s = await As.start();
+    const a = await s.running(30621);
+    const r1 = await s.asked("first");
+    await s.prompt(a, "first");
+    const r2 = await s.asked("second");
+    expect(r2.queued).toBe(true);
+    const r = await mesh(s.p, ["aide", "stop"]);
+    expect(r.code, r.err).toBe(0);
+    expect(await s.turn(r2.turn)).toMatchObject({ state: "dropped", reason: "the aide was stopped" });
+    expect((await s.turn(r1.turn)).state).not.toBe("queued");
+    // The next aide does not get the old ask.
+    await s.asked("third");
+    const b = await s.bind(30622);
+    const pasted = s.pastesTo(b.win.pane);
+    expect(pasted.some((t) => t.endsWith("\nsecond"))).toBe(false);
+    expect(pasted.at(-1)).toMatch(/\nthird$/);
+  });
+});
+
 // =============================================================================================
 
 describe("RL-45 AC-7 AC-12 mesh aide ask and mesh aide log", { timeout: 60_000 }, () => {
