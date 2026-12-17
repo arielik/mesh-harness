@@ -404,10 +404,17 @@ describe("RL-47 AC-5 the back-off after unread expiries", { timeout: 180_000 }, 
     await firstLook({ workers: 8 });
     const x = d as Dg;
     await digestWithProposals(x, "w1", ["w2", "w3", "w4"]);
-    const sent = x.digestPastes().length;
+    const before = x.digestPastes().length;
     // Past expiresAt (30 minutes). No TUI and no route read: the daemon's own reads expire them.
+    // The check of the first tick sees the three expiries (its snapshot read): they are
+    // proposal-expired items of a digest that is sent, as the back-off is not armed yet. The back-off
+    // counts them at the next back-off read (the second tick).
     await x.clock.advance(31 * MIN);
     await x.tick();
+    expect(x.digestPastes()).toHaveLength(before + 1);
+    expect(x.lastDigest().filter((l) => l.startsWith("- proposal-expired"))).toHaveLength(3);
+    await x.answerDigest();
+    const sent = x.digestPastes().length;
     await x.tick();
     expect((await x.digest()).skip).toBe(2);
     await x.set("w5", "needs_you");
@@ -423,7 +430,8 @@ describe("RL-47 AC-5 the back-off after unread expiries", { timeout: 180_000 }, 
     expect(x.digestPastes()).toHaveLength(sent + 1);
     const lines = x.lastDigest();
     for (const w of ["w5", "w6", "w7"]) expect(withSession(lines, w), w).toHaveLength(1);
-    expect(lines.filter((l) => l.startsWith("- proposal-expired"))).toHaveLength(3);
+    // The expiries were in the digest of the first tick: not again.
+    expect(lines.filter((l) => l.startsWith("- proposal-expired"))).toHaveLength(0);
   });
 
   it("test_AC5_a_reject_seen_first_resets_the_count_and_a_person_proposal_does_not_count_needs_RL46", async () => {
