@@ -3,7 +3,7 @@
 
 import { spawn } from "node:child_process";
 import { attachCommand } from "../../claude/index.ts";
-import { jumpToPane, serverFromEnv } from "../../mux/index.ts";
+import { jumpToPane, serverFromEnv, type Runner } from "../../mux/index.ts";
 import { HOOKS_VERSION, parseLabels, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
 import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus } from "../client.ts";
 import { LoginCancelled } from "../login.ts";
@@ -77,8 +77,11 @@ export function suspendedText(s: Session): string {
   return `this session is suspended (Ctrl+Z) in ${where}; leave that program and run fg there (pid ${s.pid ?? "?"})`;
 }
 
-/** Bring a session to the front: switch tmux to its pane, or attach a background session. */
-export async function jump(s: Session, env: Record<string, string | undefined>, beforeAttach?: () => void, afterAttach?: () => void): Promise<JumpResult> {
+/**
+ * Bring a session to the front: switch tmux to its pane, or attach a background session. `runner`:
+ * the tmux runner (tests; RL-49 REQ-TS-6).
+ */
+export async function jump(s: Session, env: Record<string, string | undefined>, beforeAttach?: () => void, afterAttach?: () => void, runner?: Runner): Promise<JumpResult> {
   if (s.kind === "background" && s.bgId) {
     beforeAttach?.();
     const [cmd, ...args] = attachCommand(s.bgId);
@@ -101,8 +104,17 @@ export async function jump(s: Session, env: Record<string, string | undefined>, 
   if (s.tmuxSocket && mine.socketPath && s.tmuxSocket !== mine.socketPath) {
     return { ok: false, message: `that session runs on another tmux server (${s.tmuxSocket})` };
   }
-  const ok = await jumpToPane(s.pane, mine);
-  return { ok, message: ok ? "" : `could not switch to ${s.pane}` };
+  const r = await jumpToPane(s.pane, { ...mine, ...(runner ? { runner } : {}) });
+  return r.ok ? { ok: true, message: "" } : { ok: false, message: jumpFailText(s, r.error) };
+}
+
+/** RL-49 REQ-TS-6: why the jump to a session's pane failed, with what to run instead. */
+export function jumpFailText(s: Session, error: string): string {
+  if (error !== "no current client") return `could not switch to ${s.pane ?? "?"} (tmux: ${cleanLine(error)})`;
+  const server = s.tmuxSocket ? `-S ${s.tmuxSocket} ` : "";
+  const aide = s.role === "aide" || (s.launching === true && s.name === "aide");
+  const instead = aide ? "mesh aide" : `tmux ${server}attach -t ${s.pane ?? "?"}`;
+  return `could not switch to ${s.pane ?? "?"}: no tmux client shows this list; attach first (tmux ${server}attach), or run: ${instead}`;
 }
 
 /** The hub's state for the TUI header: Solo, offline (working locally), or nothing when all is well. */
