@@ -5,7 +5,9 @@ export { openPgDb, PgDb } from "./pg.ts";
 export { copyHubToPostgres, type HubCopyReport } from "./hub-copy.ts";
 export {
   AIDE_MIGRATIONS,
+  AIDE_PROPOSAL_MIGRATIONS,
   AIDE_SESSION_MIGRATIONS,
+  AideProposalStore,
   AideSessionStore,
   AideStore,
   type AideAsk,
@@ -16,6 +18,7 @@ export {
   type AskState,
   type LaunchExt,
   type LaunchState,
+  type StoredProposal,
   type SupervisorRow,
   type TurnState,
   type TurnText,
