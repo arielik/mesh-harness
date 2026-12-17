@@ -177,3 +177,70 @@ describe("RL-46 AC-13 the migrations lists", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// RL-47 AC-4 (store part, A1 part b) and AC-17 (docs/specs/RL-47.md REQ-DG-7, REQ-DG-10): the turn
+// read keeps `person`, `digest` and `agent` and reads any other origin as `agent`; `saveTurn` writes
+// the origin back as it is; `AIDE_DIGEST_MIGRATIONS` is a list of its own with one entry, and the
+// lists of RL-44 and RL-45 keep their lengths (1 and 1).
+
+describe("RL-47 AC-4 the turn origin in the store", () => {
+  async function store() {
+    const { AideStore } = await mod();
+    const dir = mkdtempSync(join(tmpdir(), "mesh-aide-store-"));
+    dirs.push(dir);
+    const file = join(dir, "aide.db");
+    return { s: await AideStore.open(file), file };
+  }
+  const setOrigin = async (file: string, id: number, origin: string) => {
+    const { DatabaseSync } = (await import("node:sqlite")) as unknown as { DatabaseSync: new (p: string) => { prepare(sql: string): { run(...a: unknown[]): void }; close(): void } };
+    const db = new DatabaseSync(file);
+    try {
+      db.prepare("UPDATE turn SET origin = ? WHERE id = ?").run(origin, id);
+    } finally {
+      db.close();
+    }
+  };
+
+  it("test_AC4_a_digest_turn_reads_back_as_digest_also_after_saveTurn", async () => {
+    const { s } = await store();
+    try {
+      const t = s.openTurn("L", 1000, "digest", ["digest"]);
+      expect(s.turn(t.id).origin).toBe("digest");
+      expect(s.turn(t.id).after[0]).toBe("digest");
+      s.saveTurn({ ...s.turn(t.id), reads: 2 });
+      expect(s.turn(t.id).origin).toBe("digest");
+      expect(s.lastTurn().origin).toBe("digest");
+    } finally {
+      s.close();
+    }
+  });
+
+  it("test_AC4_an_unknown_origin_reads_as_agent_never_as_person", async () => {
+    const { s, file } = await store();
+    const t = s.openTurn("L", 1000, "person");
+    s.close();
+    await setOrigin(file, t.id, "bot");
+    const { AideStore } = await mod();
+    const s2 = await AideStore.open(file);
+    try {
+      expect(s2.turn(t.id).origin).toBe("agent");
+      s2.saveTurn(s2.turn(t.id));
+      expect(s2.turn(t.id).origin).toBe("agent");
+    } finally {
+      s2.close();
+    }
+  });
+});
+
+describe("RL-47 AC-17 the migrations lists", () => {
+  it("test_AC17_digest_migrations_one_entry_and_the_other_lists_unchanged", async () => {
+    const m = await mod();
+    expect(Array.isArray(m.AIDE_DIGEST_MIGRATIONS), "src/store/aide-store.ts exports AIDE_DIGEST_MIGRATIONS").toBe(true);
+    expect(m.AIDE_DIGEST_MIGRATIONS).toHaveLength(1);
+    for (const t of ["digest_state", "wake", "proposal_seen"]) expect(m.AIDE_DIGEST_MIGRATIONS[0], t).toMatch(new RegExp(`CREATE TABLE (IF NOT EXISTS )?${t}\\b`));
+    expect(m.AIDE_MIGRATIONS).toHaveLength(1);
+    expect(m.AIDE_SESSION_MIGRATIONS).toHaveLength(1);
+    expect(DAEMON_MIGRATIONS).toHaveLength(4);
+  });
+});
