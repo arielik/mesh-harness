@@ -6,7 +6,7 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { homedir, hostname } from "node:os";
 import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { ancestors, claudeVersion, computeHarness, readAgentFiles, run as runCommand, scanWorkflowRuns, type HeadlessRunner, type RunResult } from "../claude/index.ts";
+import { claudeVersion, computeHarness, readAgentFiles, run as runCommand, scanWorkflowRuns, type HeadlessRunner, type RunResult } from "../claude/index.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
   applyHook,
@@ -124,7 +124,7 @@ import { runTool, stepMessage, type ToolHost } from "./tools.ts";
 import { writePending, writeTrail } from "./trail.ts";
 import type { PendingCall } from "../store/index.ts";
 import { AideHost, NOT_FOR_AIDE } from "./aide.ts";
-import { AideSupervisor } from "./aide-supervisor.ts";
+import { AideSupervisor, inSession } from "./aide-supervisor.ts";
 import { HttpError } from "./http-error.ts";
 
 export interface DaemonDeps {
@@ -2646,12 +2646,7 @@ export class Daemon {
   private async inSession(raw: string | null): Promise<{ inSession: boolean; sid?: string }> {
     const pid = raw !== null && /^\d+$/.test(raw) ? Number(raw) : 0;
     if (!Number.isSafeInteger(pid) || pid <= 0) throw new HttpError(400, "expected pid, a positive whole number", "ask-args");
-    const live = this.sessions.filter((s) => s.state !== "ended" && s.pid !== undefined);
-    for (const p of [pid, ...(await ancestors(pid))]) {
-      const s = live.find((x) => x.pid === p);
-      if (s) return { inSession: true, sid: s.sid };
-    }
-    return { inSession: false };
+    return inSession(pid, this.sessions);
   }
 
   /** RL-44: the aide's routes (REQ-AD-6, REQ-AD-13, REQ-AD-14, REQ-AD-15); RL-45 REQ-AS-9. */

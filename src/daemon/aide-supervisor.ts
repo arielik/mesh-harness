@@ -99,6 +99,19 @@ export function resolveOnPath(bin: string, path = process.env.PATH ?? ""): strin
   return undefined;
 }
 
+/**
+ * RL-45 REQ-AS-8: is `pid` (or an ancestor) the pid of a live session of `sessions`? The one walk
+ * for the route `GET /local/in-session` and the origin of an ask, so the two always agree.
+ */
+export async function inSession(pid: number, sessions: readonly Session[]): Promise<{ inSession: boolean; sid?: string }> {
+  const live = sessions.filter((s) => s.state !== "ended" && s.pid !== undefined);
+  for (const p of [pid, ...(await ancestors(pid))]) {
+    const s = live.find((x) => x.pid === p);
+    if (s) return { inSession: true, sid: s.sid };
+  }
+  return { inSession: false };
+}
+
 export class AideSupervisor {
   private readonly host: AideHost;
   private readonly deps: SupervisorDeps;
@@ -648,13 +661,8 @@ export class AideSupervisor {
   // ---------- asks (REQ-AS-5, REQ-AS-6) ----------
 
   /** Is `pid` (or an ancestor) the pid of a live session (REQ-AS-8)? */
-  async inSession(pid: number): Promise<{ inSession: boolean; sid?: string }> {
-    const live = this.deps.sessions().filter((s) => s.state !== "ended" && s.pid !== undefined);
-    for (const p of [pid, ...(await ancestors(pid))]) {
-      const s = live.find((x) => x.pid === p);
-      if (s) return { inSession: true, sid: s.sid };
-    }
-    return { inSession: false };
+  inSession(pid: number): Promise<{ inSession: boolean; sid?: string }> {
+    return inSession(pid, this.deps.sessions());
   }
 
   /** `POST /local/aide/ask`. */
