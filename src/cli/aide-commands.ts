@@ -8,11 +8,11 @@ import { existsSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { isAbsolute, resolve } from "node:path";
 import { AIDE_ENV_UNSET, claudeVersion, compareVersions, MIN_AIDE_CLAUDE_VERSION, run as runProgram } from "../claude/index.ts";
-import { age, jsonSafe } from "../core/index.ts";
+import { age, confirmLine, jsonSafe, proposalMarks } from "../core/index.ts";
 import { jumpToPane, serverFromEnv } from "../mux/index.ts";
 import { stripUnsafe } from "../protocol/index.ts";
 import { packCommand } from "./aide-pack-commands.ts";
-import { DaemonClient, DaemonHttpError, DaemonUnreachable, type AideTurn } from "./client.ts";
+import { DaemonClient, DaemonHttpError, DaemonTimeout, DaemonUnreachable, type AideProposal, type AideTurn } from "./client.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, NotSetUp, type CliEnv } from "./context.ts";
 import { NOT_RUNNING } from "./status-commands.ts";
@@ -421,4 +421,156 @@ export function aideRow(c: CliEnv): Command {
     help: AIDE_USAGE,
     run: (args) => aideCommand(args, c),
   };
+}
+
+// ---------- RL-46 REQ-PR-13: `mesh proposals` and `mesh proposal confirm|reject` ----------
+
+export const PROPOSALS_USAGE = "usage: mesh proposals [--all] [--json]     the aide's proposals";
+export const PROPOSAL_USAGE = [
+  "usage: mesh proposal confirm <id>     confirm a proposal of the aide (it asks you first)",
+  "       mesh proposal reject <id> [--reason R]     reject a proposal of the aide",
+].join("\n");
+
+/** The id of a proposal: `p12` or `12`. */
+const proposalId = (a: string | undefined): number | undefined => (a !== undefined && /^p?\d{1,9}$/.test(a) ? Number(a.replace(/^p/, "")) : undefined);
+
+/** `mesh proposals [--all] [--json]`. */
+export async function proposalsCommand(args: readonly string[], c: CliEnv): Promise<number> {
+  const all = args.includes("--all");
+  const json = args.includes("--json");
+  if (args.some((a) => a !== "--all" && a !== "--json")) {
+    c.io.err(PROPOSALS_USAGE);
+    return 2;
+  }
+  try {
+    const r = await daemon(c).proposals(all ? "all" : "open");
+    if (json) {
+      c.io.out(jsonSafe(JSON.stringify(r, null, 2)));
+      return 0;
+    }
+    if (r.proposals.length === 0) {
+      c.io.out(all ? "No proposals." : "No open proposals.");
+      return 0;
+    }
+    for (const p of r.proposals) {
+      c.io.out(clean(`p${p.id} ${p.state} ${hhmm(p.createdAt)} ${p.action} · ${p.line.split("\n")[0] ?? ""}`));
+      c.io.out(clean(`   marks: ${proposalMarks(p)}`));
+      c.io.out(clean(`   why (the aide's words): ${p.why}`));
+      if (p.result) c.io.out(clean(`   result: ${resultText(p.result)}`));
+    }
+    return 0;
+  } catch (e) {
+    c.io.err(e instanceof DaemonHttpError ? e.message : failure(e));
+    return 1;
+  }
+}
+
+function resultText(r: NonNullable<AideProposal["result"]>): string {
+  return `${r.ok ? "ok" : "failed"}${!r.ok && r.code ? ` ${r.code}` : ""}: ${r.message ?? ""}`;
+}
+
+/** The outcome of a decided proposal, as the command prints it; the exit code. */
+function outcome(c: CliEnv, p: AideProposal): number {
+  const msg = p.result?.message ?? "";
+  if (p.state === "done") {
+    c.io.out(clean(`p${p.id} done: ${msg}`));
+    return 0;
+  }
+  if (p.state === "confirmed") {
+    c.io.out(`p${p.id} still runs; see mesh proposals`);
+    return 1;
+  }
+  if (p.state === "rejected") {
+    c.io.out(`p${p.id} rejected`);
+    return 1;
+  }
+  c.io.out(clean(`p${p.id} ${p.state}${msg ? `: ${msg}` : ""}`));
+  return 1;
+}
+
+/** `mesh proposal confirm <id>` and `mesh proposal reject <id> [--reason R]` (REQ-PR-13). There is no `--yes`. */
+export async function proposalCommand(args: readonly string[], deps: AideDeps): Promise<number> {
+  const [sub, ...rest] = args;
+  if (sub === "reject") {
+    let reason: string | undefined;
+    let id: number | undefined;
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i] as string;
+      if (a === "--reason" && i + 1 < rest.length) reason = rest[++i];
+      else if (id === undefined && proposalId(a) !== undefined) id = proposalId(a);
+      else id = Number.NaN;
+    }
+    if (id === undefined || Number.isNaN(id)) {
+      deps.io.err(PROPOSAL_USAGE);
+      return 2;
+    }
+    try {
+      const r = await daemon(deps).proposalDecide(id, "reject", "cli", { pid: process.pid, ...(reason !== undefined ? { reason } : {}) });
+      return r.proposal.state === "rejected" ? (deps.io.out(`p${id} rejected`), 0) : outcome(deps, r.proposal);
+    } catch (e) {
+      deps.io.err(e instanceof DaemonHttpError ? e.message : failure(e));
+      return 1;
+    }
+  }
+  const id = rest.length === 1 ? proposalId(rest[0]) : undefined;
+  if (sub !== "confirm" || id === undefined) {
+    deps.io.err(PROPOSAL_USAGE);
+    return 2;
+  }
+  if (!(deps.isTTY ?? defaultTTY)()) {
+    deps.io.err("mesh proposal confirm asks you in a terminal");
+    return 2;
+  }
+  let client: DaemonClient;
+  let p: AideProposal | undefined;
+  try {
+    client = daemon(deps);
+    if ((await client.inSession(process.pid)).inSession) {
+      deps.io.err("mesh proposal confirm runs in your own terminal, not inside a session that mesh tracks; confirm it in mesh (T)");
+      return 1;
+    }
+    p = (await client.proposals("all")).proposals.find((x) => x.id === id);
+  } catch (e) {
+    deps.io.err(e instanceof DaemonHttpError ? e.message : failure(e));
+    return 1;
+  }
+  if (!p) {
+    deps.io.err(`no proposal p${id}`);
+    return 1;
+  }
+  if (p.state !== "open") {
+    deps.io.err(`p${id} is ${p.state}`);
+    return 1;
+  }
+  try {
+    await client.proposalHold(id);
+    deps.io.out(clean(confirmLine(p, Date.now())));
+    const answer = await ask(deps, `Confirm p${id}? [y/N]`);
+    if (answer === undefined || !/^(y|yes)$/i.test(answer.trim())) {
+      deps.io.out(`not done: p${id}`);
+      return 1;
+    }
+    try {
+      return outcome(deps, (await client.proposalDecide(id, "confirm", "cli", { pid: process.pid })).proposal);
+    } catch (e) {
+      if (!(e instanceof DaemonTimeout)) throw e;
+      // The decide goes on in the daemon: read the proposal again and show its state (REQ-TP-1).
+      const again = (await client.proposals("all")).proposals.find((x) => x.id === id);
+      if (!again) throw e;
+      return outcome(deps, again);
+    }
+  } catch (e) {
+    deps.io.err(e instanceof DaemonHttpError ? e.message : failure(e));
+    return 1;
+  } finally {
+    await client.proposalHold(id, true).catch(() => undefined);
+  }
+}
+
+/** The `proposals` and `proposal` rows of the command table. */
+export function proposalRows(c: CliEnv): Command[] {
+  return [
+    { name: "proposals", summary: "the aide's proposals that wait for you (--all: the decided ones too)", help: PROPOSALS_USAGE, run: (args) => proposalsCommand(args, c) },
+    { name: "proposal", summary: "confirm or reject a proposal of the aide", help: PROPOSAL_USAGE, run: (args) => proposalCommand(args, c) },
+  ];
 }
