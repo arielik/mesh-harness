@@ -153,6 +153,11 @@ export const Session = z.object({
   stateSince: z.number().optional(),
   /** RL-14: state time per step; local to the daemon (never synced in a session record, never stored by the hub). */
   stateTime: SessionStateTime.optional(),
+  /**
+   * RL-45 REQ-AS-10: the session is the aide's role session. Only the daemon sets it, at the binding;
+   * a hook or a sync never sets it. The hub's suggest ranking skips such a session.
+   */
+  role: z.enum(["aide"]).optional(),
 });
 export type Session = z.infer<typeof Session>;
 

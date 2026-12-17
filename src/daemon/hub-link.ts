@@ -130,6 +130,7 @@ export function sessionMetadata(s: Session): Session {
     seenByReconciler: s.seenByReconciler,
     ...(s.autopilot ? { autopilot: s.autopilot } : {}),
     ...(s.endedAt !== undefined ? { endedAt: s.endedAt } : {}),
+    ...(s.role ? { role: s.role } : {}),
   };
 }
 
