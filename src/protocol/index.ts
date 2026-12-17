@@ -20,3 +20,4 @@ export * from "./opencode.ts";
 export * from "./headless.ts";
 export * from "./update.ts";
 export * from "./aide-pack.ts";
+export * from "./aide.ts";
