@@ -29,7 +29,7 @@ lines. A closed release collapses to one queue line with its tag and landing SHA
 | H-0 | - | - | done (plan section 2) |
 | status-reads | LC-1 | RL-43 | done v0.1.64 `bc9030e`; lab hub live (DEPLOY-264) 2026-12-16 |
 | aide | LC-2, LC-3, spike s11 | RL-44 | done v0.1.65 `ca903d9`; release CI green; handed off 2026-12-17 |
-| aide-session | LC-4 | RL-45 | parked 2026-12-17: diff r6 open only AC-19 (manual tmux run needs a Claude login; auto mode refused copying the credentials). Owner asked. |
+| aide-session | LC-4 | RL-45 | done v0.1.66 `c1e88af`; CI green; handed off 2026-12-17; AC-19 moved after release (owner) |
 | aide-proposals | LC-5 | RL-46 | diff APPROVED r2 (`0016e00`) incl. red team; N3 red-team record on the merged build owed at release |
 | aide-digest | LC-6 | RL-47 | build in-flight on `feat/aide-digest` (stacked on proposals), wave 5 |
 | aide-pin | LC-8 | RL-48 | after RL-47 in wave 5 on `feat/aide-pin` (stacked on digest) |
@@ -79,6 +79,8 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
 
 ## Decisions and why
 
+- 2026-12-17 owner: RL-45 AC-19 moved to a check after the release (answered in the session).
+
 - 2026-12-17: RL-46 builds on `feat/aide-proposals` stacked on `feat/aide-session` before RL-45 is
   tagged: RL-45's only open item is a manual-run record, so the daemon line does not fork in code.
   RL-46's diff review reads `origin/feat/aide-session...HEAD`. Land RL-45 first, then merge main in.
@@ -101,6 +103,7 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
 - Stack: main `ca903d9`+ <- `feat/aide-session` (RL-45) <- `feat/aide-proposals` (RL-46) <-
   `feat/aide-digest` (RL-47) <- `feat/aide-pin` (RL-48). Worktrees `../mesh-harness-wt-aide-{session,proposals,digest,pin}`.
 - wave 5 run `wf_efb55885-473`: RL-46 minors; RL-47 build + review; then RL-48 build + review.
-- Blocked: RL-45 AC-19 needs the owner (allow a credentials copy, log in a scratch config, or waive).
-- Next once unblocked: land 0.1.66 (RL-45), 0.1.67 (RL-46; write `RL-46-redteam-r1.md` on the merged
+- Owed after release: RL-45 AC-19 manual tmux run with a logged-in Claude (owner decision 2026-12-17:
+  moved after release; ask the owner before using their login).
+- Next: merge main into `feat/aide-proposals`; land 0.1.67 (RL-46; write `RL-46-redteam-r1.md` on the merged
   build first), 0.1.68 (RL-47), 0.1.69 (RL-48); each hub first where the spec says; hand off each.
