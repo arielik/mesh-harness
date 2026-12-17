@@ -1547,6 +1547,8 @@ describe("RL-49 AC-1 to AC-3 the aide's own tmux session mesh-aide", { timeout: 
     expect(ns[ns.indexOf("-n") + 1]).toBe("aide");
     expect(ns[ns.indexOf("-c") + 1]).toBe("/srv/aide");
     expect(ns.slice(-ARGV49.length)).toEqual(ARGV49);
+    // RL-49-diff r1 N4: no environment on the tmux command line (the RL-45 AC-1 check).
+    expect(ns.slice(0, -ARGV49.length)).not.toContain("-e");
     // The target has the trailing `:` (r2 M1); a session option of mesh-aide only: no -g, no -s.
     expect(t.calls[2]).toEqual(["tmux", "set-option", "-t", "=mesh-aide:", "detach-on-destroy", "off"]);
     const dm = t.calls[3] as string[];
@@ -1872,6 +1874,19 @@ describe("RL-49 AC-6 mesh aide reaches the session of the pane", { timeout: 60_0
     expect(r.calls.some((c) => c.includes("=mesh") || c.some((x) => x.startsWith("=mesh:")))).toBe(false);
   });
   // Inside tmux on the same server: RL-45 AC-27 `test_AC27_inside_tmux_on_the_same_server_jumpToPane`, unchanged.
+
+  it("RL-49-diff r1 N2 inside tmux, no current client: mesh aide names tmux attach, not mesh aide", async () => {
+    s = await As.start();
+    const a = await s.running(34611);
+    const aideCommand = await need("src/cli/aide-commands.ts", "aideCommand");
+    const t = fakeTmux({ sessions: ["mesh-aide"] });
+    const runner = async (cmd: string, args: readonly string[], opts?: { timeoutMs?: number }) =>
+      args.includes("switch-client") && !args.includes("-c") ? { code: 1, stdout: "", stderr: "no current client" } : t.runner(cmd, args, opts);
+    const r = await withCli(s.p, { env: { TMUX: `${SOCK},123,0` }, runner }, (c: CliEnv) => aideCommand([], { ...c, isTTY: () => true, spawnClaude: async () => 0 }));
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`could not switch to ${a.win.pane}: no tmux client shows this list; attach first (tmux -S ${SOCK} attach), or run: tmux -S ${SOCK} attach -t ${a.win.pane}`);
+    expect(r.err).not.toContain("run: mesh aide");
+  });
 });
 
 describe("RL-49 AC-7 AC-8 mesh aide restart begins at once on an idle aide", { timeout: 120_000 }, () => {

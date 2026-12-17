@@ -417,8 +417,9 @@ async function showSupervised(c: AideDeps): Promise<number | undefined> {
   if (inside && socket !== undefined && inside.socketPath === socket) {
     const j = await jumpToPane(pane, { runner, socketPath: socket });
     if (j.ok) return 0;
-    // RL-49 REQ-TS-6: why the jump failed.
-    c.io.err(jumpFailText({ pane, tmuxSocket: socket, role: "aide" } as Session, j.error));
+    // RL-49 REQ-TS-6: why the jump failed. No role `aide` here (RL-49-diff r1 N2): the hint is then
+    // `tmux attach -t <pane>`, not `mesh aide`, the command that just failed.
+    c.io.err(jumpFailText({ pane, tmuxSocket: socket } as Session, j.error));
     return 1;
   }
   const sock = socket !== undefined ? ["-S", socket] : [];
