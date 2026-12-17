@@ -109,14 +109,27 @@ $ mesh aide status
 state stopped · 0 turns today · packs: none
 tmux ok · claude 2.1.351
 
-$ ls -l $SCR/state/aide      # the files are mode 0600
-aide.db  aide-session.db  charter.md  mcp.json  packs.json  settings.json (and the WAL files)
+$ cd $SCR/state/aide && stat -c '%a %n' *      # a second short run, 2026-12-17 01:22 UTC (see below)
+600 aide.db
+600 aide.db-shm
+600 aide.db-wal
+600 aide-session.db
+600 aide-session.db-shm
+600 aide-session.db-wal
+600 charter.md
+600 mcp.json
+600 packs.json
+600 settings.json
 
 $ cat $SCR/daemon.log
 mesh daemon listening on 127.0.0.1:31877
 aide: started launch 2f3a09ec-6bdb-4305-8755-e9c9b5c8d062 in pane %1 (ask)
 aide: ended launch 2f3a09ec-6bdb-4305-8755-e9c9b5c8d062 (stopped)
 ```
+
+The file modes come from a second short run with the same isolation (RL-45-diff r2 N2): `mesh
+setup` as above, `mesh up --no-solo`, `mesh aide ask` (the start on first use), `stat`, `mesh aide
+stop`, `tmux kill-server`, and the daemon stopped. Port 31877 was free before and after it.
 
 The `mesh ls` row of the window, before Claude starts, is the launching session (`working`), as
 REQ-AS-2 step 3 says: it has no role until the binding.
