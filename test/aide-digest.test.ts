@@ -1189,6 +1189,30 @@ describe("RL-47 AC-16 a daemon restart keeps the digest state", { timeout: 120_0
     for (const w of ["w2", "w3"]) expect(withSession(lines, w), w).toHaveLength(1);
     expect(lines).toContain("- budget sub=hour n=1");
   });
+
+  it("test_AC16_a_digest_ask_queued_at_a_restart_expires_and_its_items_carry_over", async () => {
+    // RL-47-diff r1 N2: the delivering state is memory only, so the queued ask ends `expired`.
+    await firstLook();
+    const x = d as Dg;
+    x.s.dep("paste", async () => false);
+    await x.set("w1", "needs_you");
+    await x.after(15 * MIN);
+    expect((await x.digestTurns())[0]?.state).toBe("queued");
+    await x.w.restart(x.p);
+    x.k.writeConfig();
+    await x.observe();
+    await x.tick();
+    const t = await x.digestTurns();
+    expect(t).toHaveLength(1);
+    expect(t[0]).toMatchObject({ state: "expired", reason: "the daemon restarted before the digest was delivered" });
+    expect(x.digestPastes()).toEqual([]);
+    expect(await x.digestRows("SELECT * FROM wake")).toEqual([]);
+    // The next check sends the items again, in a new digest turn.
+    await x.after(15 * MIN);
+    expect(x.digestPastes()).toHaveLength(1);
+    expect(withSession(x.lastDigest(), "w1")).toHaveLength(1);
+    expect(await x.digestTurns()).toHaveLength(2);
+  });
 });
 
 // =============================================================================================

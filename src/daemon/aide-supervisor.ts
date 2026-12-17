@@ -41,6 +41,8 @@ export const STOPPED_BY_PERSON = "stopped by mesh aide stop";
 export const TURNED_OFF = "the aide was turned off";
 /** RL-47 REQ-DG-5: a person ask drops a queued digest ask. */
 export const DIGEST_DROPPED_BY_PERSON = "a question from your person came first";
+/** RL-47: a digest ask queued at a daemon restart ends `expired` with this reason. */
+export const DIGEST_LOST_AT_RESTART = "the daemon restarted before the digest was delivered";
 /** RL-47 REQ-DG-5 send gate 3: a person turn ended this recently. */
 const PERSON_FIRST_MS = 2 * MIN;
 
@@ -742,6 +744,12 @@ export class AideSupervisor {
     if (!sess || !store) return;
     const now = this.deps.now();
     for (const a of sess.queuedAsks()) {
+      // RL-47: a queued digest ask with no wake in memory was opened before a daemon restart. The
+      // digest state of that time is gone, so it ends `expired` (no wake; its items carry over).
+      if (a.source === "digest" && !this.digestWakes.has(a.turn)) {
+        this.endDigest(a.turn, "expired", DIGEST_LOST_AT_RESTART);
+        continue;
+      }
       if (a.source === "restart" || a.source === "digest" || now - a.createdAt <= HOUR) continue;
       sess.setAskState(a.turn, "expired");
       store.endTurn(a.turn, "expired", now);
