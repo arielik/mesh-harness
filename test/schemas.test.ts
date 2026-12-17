@@ -872,3 +872,66 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
     expect([...HUB_FEATURES]).toEqual(after);
   });
 });
+
+// RL-48 AC-6 (the two pin routes, `aide-pin` in HUB_FEATURES, the OpenAPI document) and AC-7 (no
+// migration). Written from docs/specs/RL-48.md only. The tests above ("is up to date", "lists
+// exactly the routes the hub serves") cover "passes after `corepack pnpm schemas`".
+describe("RL-48 AC-6 AC-7 the aide pin routes, feature and migrations", () => {
+  const PIN_ROUTES = [
+    { method: "POST", path: "/v1/machines/:id/aide", rule: "member", tag: "daemon" },
+    { method: "POST", path: "/v1/machines/:id/aide/release", rule: "member", tag: "daemon" },
+  ];
+
+  it("test_AC6_route_list_has_the_two_routes_member_daemon", () => {
+    const svc = { config: { url: "http://127.0.0.1:1" } } as unknown as HubService;
+    const served = createApp(svc).routes.map((r) => `${r.method} ${r.path} ${r.rule}`);
+    for (const want of PIN_ROUTES) {
+      const row = HUB_API.find((x) => x.method === want.method && x.path === want.path) as { rule: string; scope?: string; tag: string } | undefined;
+      expect(row, `${want.method} ${want.path} in HUB_API`).toBeDefined();
+      expect({ rule: row?.rule, scope: row?.scope, tag: row?.tag }).toStrictEqual({ rule: want.rule, scope: undefined, tag: want.tag });
+      expect(served, `${want.method} ${want.path} served`).toContain(`${want.method} ${want.path} ${want.rule}`);
+    }
+    // After the line of /v1/machines/:id/labels.
+    const at = (p: string) => HUB_API.findIndex((x) => x.method === "POST" && x.path === p);
+    expect(at("/v1/machines/:id/aide")).toBe(at("/v1/machines/:id/labels") + 1);
+    expect(at("/v1/machines/:id/aide/release")).toBe(at("/v1/machines/:id/labels") + 2);
+  });
+
+  it("test_AC6_openapi_has_the_two_paths_with_strict_bodies", () => {
+    expect(`${JSON.stringify(hubOpenApi(), null, 2)}\n`).toBe(readFileSync(join(import.meta.dirname, "..", "schemas/hub-api.openapi.json"), "utf8"));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- JSON document
+    const doc = JSON.parse(readFileSync(join(import.meta.dirname, "..", "schemas/hub-api.openapi.json"), "utf8")) as any;
+    const pin = doc.paths["/v1/machines/{id}/aide"]?.post;
+    const rel = doc.paths["/v1/machines/{id}/aide/release"]?.post;
+    expect(pin, "POST /v1/machines/{id}/aide").toBeDefined();
+    expect(rel, "POST /v1/machines/{id}/aide/release").toBeDefined();
+    const pinBody = pin.requestBody.content["application/json"].schema;
+    expect(pinBody.properties.take).toMatchObject({ type: "boolean" });
+    expect(pinBody.required).toStrictEqual(["take"]);
+    expect(pinBody.additionalProperties).toBe(false);
+    const relBody = rel.requestBody.content["application/json"].schema;
+    expect(Object.keys(relBody.properties ?? {})).toStrictEqual([]);
+    expect(relBody.additionalProperties).toBe(false);
+  });
+
+  it("test_AC6_feature_aide_pin_sorted", async () => {
+    const { HUB_FEATURES } = (await import("../src/protocol/hub.ts")) as { HUB_FEATURES: readonly string[] };
+    expect(HUB_FEATURES).toContain("aide-pin");
+    expect([...HUB_FEATURES]).toStrictEqual([...HUB_FEATURES].sort());
+    const i = HUB_FEATURES.indexOf("aide-pin");
+    expect([HUB_FEATURES[i - 1], HUB_FEATURES[i + 1]]).toStrictEqual(["agent-runs", "alert-notify"]);
+  });
+
+  it("test_AC7_no_migration", async () => {
+    const { HUB_MIGRATIONS, HUB_MIGRATIONS_PG } = await import("../src/store/hub-store.ts");
+    const { DAEMON_MIGRATIONS } = await import("../src/store/daemon-store.ts");
+    const aideStore = (await import(/* @vite-ignore */ new URL("../src/store/aide-store.ts", import.meta.url).href)) as { AIDE_MIGRATIONS?: readonly string[]; AIDE_SESSION_MIGRATIONS?: readonly string[] };
+    expect(HUB_MIGRATIONS.length).toBe(15);
+    expect(HUB_MIGRATIONS_PG.length).toBe(15);
+    expect(HubStore.SCHEMA_VERSION).toBe(15);
+    expect(DAEMON_MIGRATIONS.length).toBe(4);
+    expect(aideStore.AIDE_MIGRATIONS?.length).toBe(1);
+    // RL-45 REQ-AS-14: `AIDE_SESSION_MIGRATIONS` has one entry; RL-48 adds none.
+    expect(aideStore.AIDE_SESSION_MIGRATIONS?.length, "AIDE_SESSION_MIGRATIONS (RL-45)").toBe(1);
+  });
+});
