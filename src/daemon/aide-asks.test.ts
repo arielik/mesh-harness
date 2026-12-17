@@ -139,3 +139,25 @@ describe("RL-47 AC-11 the digest envelope", () => {
     expect(env[0]).toBe("M");
   });
 });
+
+describe("RL-47 A1 the origin order (REQ-DG-7)", () => {
+  // RL-47-diff r1 N5: the nine pairs of the three origins, and an origin that is none of them.
+  const ORDER = ["agent", "digest", "person"];
+  it("test_A1_lowerOrigin_gives_the_lower_of_each_pair", async () => {
+    const { lowerOrigin } = await mod();
+    for (const a of ORDER) {
+      for (const b of ORDER) {
+        const low = ORDER[Math.min(ORDER.indexOf(a), ORDER.indexOf(b))];
+        expect(lowerOrigin(a, b), `${a} ${b}`).toBe(low);
+      }
+    }
+  });
+
+  it("test_A1_c_an_unknown_origin_counts_as_agent", async () => {
+    const { lowerOrigin } = await mod();
+    for (const o of [...ORDER, "later", ""]) {
+      expect(lowerOrigin("later", o), `later ${o}`).toBe("agent");
+      expect(lowerOrigin(o, "later"), `${o} later`).toBe("agent");
+    }
+  });
+});
