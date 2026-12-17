@@ -102,3 +102,12 @@ describe("RL-45 AC-18 every envelope starts with MESH:", () => {
     expect(r.startsWith("MESH: ")).toBe(true);
   });
 });
+
+describe("RL-45 REQ-AS-5 step 3 the limit of asks an hour", () => {
+  it("test_REQAS5_thirty_asks_an_hour", async () => {
+    const { askRateError } = await mod();
+    expect(askRateError({ queued: 0, lastHour: 29, agentLastHour: 0 }, "person")).toBeUndefined();
+    expect(askRateError({ queued: 0, lastHour: 30, agentLastHour: 0 }, "person")).toMatch(/limit 30/);
+    expect(askRateError({ queued: 0, lastHour: 30, agentLastHour: 0 }, "agent")).toMatch(/limit 30/);
+  });
+});
