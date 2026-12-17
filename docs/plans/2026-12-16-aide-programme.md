@@ -140,3 +140,6 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
   `mesh` (it broke the owner's own session `mesh`, prefix+L). RL-49 on `feat/aide-tmux`
   (`../mesh-harness-wt-aide-tmux`), run `wf_cb4f98e9-5fd`: spec, review, red tests, build, diff review.
   Also lab L1 and L4 if cheap. Then release 0.1.70 (no hub change) and hand off.
+- RL-49 diff APPROVED r1 (minors N1, N2, N4 fixed; N3 checked at the bump). v0.1.70 landed 98c97ec, CI and
+  release green, handed off. Open: RL-49 AC-14 manual check with a logged-in Claude (after release; ask
+  the owner first). Lab L2 (the pane's environment) stays a guide note.
