@@ -136,3 +136,7 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
     AC-19 run O1: say so in its output);
     L4 the 10-an-hour limit for asks from sessions should be in the `mesh aide ask` help.
     Proposals, digests and the pin are not yet checked in the lab.
+- Owner request 2026-12-17: fix AC-19 run O1-O3, and move the supervised aide out of the tmux session
+  `mesh` (it broke the owner's own session `mesh`, prefix+L). RL-49 on `feat/aide-tmux`
+  (`../mesh-harness-wt-aide-tmux`), run `wf_cb4f98e9-5fd`: spec, review, red tests, build, diff review.
+  Also lab L1 and L4 if cheap. Then release 0.1.70 (no hub change) and hand off.
