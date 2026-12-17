@@ -948,6 +948,8 @@ describe("RL-47 AC-18 the state line and a digest turn", () => {
     aideView({ wakes: { hour: 4, day: 24, usedHour: 2, usedDay: 2 }, ...({ digest: { every: 15, skip: reason ? 2 : 0, pending: false, ...(reason ? { reason } : {}) } } as object) } as Partial<AideView>);
   const digestTurn: AideTurn = { id: 5, at: NOW - 60_000, origin: "digest", source: "digest", question: "- needs_you session=svc sub=question", answer: "nothing for you in this digest", state: "answered", views: ["digest"], startedAt: NOW - 60_000, endedAt: NOW - 55_000 } as unknown as AideTurn;
 
+  // RL-47-diff r1 N4: this rule is RL-45's (the state line shows the wakes part for any `digest` that
+  // is not "off"), so this test passed before RL-47 was built. It stays as a guard of the rule.
   it("the wakes part shows when the reply has digest, and not when it has none", () => {
     expect(aideStateLine(withDigest(), undefined)).toContain("today: 3 turns, 2 of 24 digest wakes");
     expect(aideStateLine(aideView({ wakes: { hour: 4, day: 24, usedHour: 2, usedDay: 2 } }), undefined)).not.toContain("digest wakes");
