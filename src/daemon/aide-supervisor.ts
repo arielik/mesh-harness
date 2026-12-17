@@ -8,9 +8,10 @@ import { existsSync, mkdirSync, chmodSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { ancestors, aideWindowArgv, compareVersions, MIN_AIDE_CLAUDE_VERSION } from "../claude/index.ts";
 import { sessionLabel, type Rules } from "../core/index.ts";
-import { AideConfig, aideConfigReason, aideFolderInState, aideKeyText, durationMs, stopReply, type HookEvent, type HookKind, type MeshPaths, type Session } from "../protocol/index.ts";
+import { AideConfig, aideConfigReason, aideFolderInState, aideKeyText, durationMs, stopReply, type AidePin, type HookEvent, type HookKind, type MeshPaths, type Session } from "../protocol/index.ts";
 import type { AideAsk, AideSessionStore, AideStore, AideTurn, LaunchExt } from "../store/index.ts";
 import { askEnvelope, askRateError, checkAskText, lowerOrigin, type AskOrigin, type DigestWake } from "./aide-asks.ts";
+import { MOVE_HINT, type PinClaim } from "./aide-pin.ts";
 import { AIDE_BIND_MS, packList, type AideHost, type Launch } from "./aide.ts";
 import { planDelivery } from "./delivery.ts";
 import { HttpError } from "./http-error.ts";
@@ -45,6 +46,8 @@ export const DIGEST_DROPPED_BY_PERSON = "a question from your person came first"
 export const DIGEST_LOST_AT_RESTART = "the daemon restarted before the digest was delivered";
 /** RL-47 REQ-DG-5 send gate 3: a person turn ended this recently. */
 const PERSON_FIRST_MS = 2 * MIN;
+/** RL-48 REQ-PIN-8: a bound aide ends at the latest this long after the pin moved away. */
+const MOVE_END_MS = 2 * MIN;
 
 /** RL-47 REQ-DG-5 "Start": the idle stop of RL-45 REQ-AS-3, matched by its form, not by the current `idleStop`. */
 export const isIdleStop = (reason: string): boolean => reason.startsWith("stopped after ") && reason.endsWith(" unused");
@@ -53,6 +56,8 @@ export const isIdleStop = (reason: string): boolean => reason.startsWith("stoppe
 export type DigestGate = { kind: "deliver" } | { kind: "start" } | { kind: "wait"; reason: string };
 
 const hhmm = (t: number) => new Date(t).toISOString().slice(11, 16);
+/** RL-48 REQ-PIN-8: the end reason of a launch after the pin moved away. */
+const movedEnd = (p: AidePin): string => `moved to ${p.name} (${p.machine})`;
 
 /** The supervisor's view of the daemon. Each function reads the daemon's deps at the call (tests change them). */
 export interface SupervisorDeps {
@@ -86,6 +91,8 @@ export interface SupervisorDeps {
   untype(turn: number): void;
   /** RL-46 REQ-PR-8: a live hold of an open proposal (the person decides it now). */
   held?(): boolean;
+  /** RL-48 REQ-PIN-7: the claim of the aide pin before a start (check P); absent: go on. */
+  claimPin?(): Promise<PinClaim>;
 }
 
 /** The state of the supervised aide in `GET /local/aide` (REQ-AS-9). */
@@ -153,6 +160,13 @@ export class AideSupervisor {
   private notices: string[] = [];
   /** RL-47: the error of a refused start from a digest (shown by `GET /local/aide` only, never written). */
   private refused: string | undefined;
+  /** RL-48 REQ-PIN-8: the pin moved to another machine; the bound aide ends at its next idle moment. */
+  private moving: AidePin | undefined;
+  /** RL-48: counts the moves, so a start that runs during a move ends its launch once it is recorded. */
+  private moveEpoch = 0;
+  private lastMove: AidePin | undefined;
+  /** RL-48: one per wait for an idle moment after a move (the 2-minute timer belongs to one). */
+  private moveSeq = 0;
   /** RL-47: the daemon's digests hear when a digest ask's turn runs (the paste). */
   onDigestRunning: ((turn: number, at: number) => void) | undefined;
 
@@ -280,6 +294,11 @@ export class AideSupervisor {
           if (cause === "digest") this.refused = e.message;
           else this.stoppedReason = e.message;
         }
+        // RL-48 REQ-PIN-7: a refused claim clears the crash back-off.
+        if (e instanceof HttpError && e.code === "aide-elsewhere" && this.restartAt !== undefined) {
+          this.restartAt = undefined;
+          this.persist();
+        }
         throw e;
       })
       .finally(() => {
@@ -327,6 +346,10 @@ export class AideSupervisor {
     if (!isAbsolute(folder)) throw new HttpError(409, "the aide folder must be an absolute path", "aide-dir");
     if (aideFolderInState(folder, p)) throw new HttpError(409, `the aide folder ${folder} is inside the state or config folder`, "aide-dir-in-state");
     if (config.cwd !== undefined && !existsSync(config.cwd)) throw new HttpError(409, `the aide folder ${config.cwd} does not exist`, "aide-no-cwd");
+    // P. RL-48 REQ-PIN-7: the claim of the aide pin. A refusal makes no folder, no file and no window.
+    const claim = this.deps.claimPin ? await this.deps.claimPin() : { ok: true as const };
+    if (!claim.ok) throw new HttpError(409, claim.error, "aide-elsewhere");
+    const epoch = this.moveEpoch;
     // 7. A crash back-off runs: the start waits for it.
     if (this.restartAt !== undefined && cause !== "command" && cause !== "crash") return "waiting";
     // The checks waited: look again.
@@ -371,6 +394,13 @@ export class AideSupervisor {
     // Step 3: the placeholder (the trust dialog shows as needs_you until the first hook).
     const ph = await this.deps.placeholder({ pane: win.pane, ...(win.tmuxSocket ? { tmuxSocket: win.tmuxSocket } : {}), cwd: folder, name: "aide" });
     if (ph && this.host.launch(id)?.state === "pending") this.placeholders.set(id, ph.sid);
+    // RL-48 REQ-PIN-8: the pin moved away while this start ran: its launch ends once it is recorded.
+    const moved = this.lastMove;
+    if (this.moveEpoch !== epoch && moved) {
+      const l = this.host.launch(id);
+      if (l && (l.state === "pending" || l.state === "bound")) await this.end(l, movedEnd(moved));
+      this.moveDone(moved);
+    }
     return "started";
   }
 
@@ -594,6 +624,10 @@ export class AideSupervisor {
   private async tick(): Promise<void> {
     if (this.host.role()) await this.deps.reconcile();
     await this.sweep();
+    if (this.moving) {
+      await this.endMoved(false);
+      return;
+    }
     const config = this.config();
     if (!config?.enabled) {
       if (this.running().length > 0) await this.stopRunning();
@@ -790,7 +824,7 @@ export class AideSupervisor {
 
   /** Try to deliver the next ask by a paste (REQ-AS-6). */
   async deliver(): Promise<void> {
-    if (this.delivering || this.closed) return;
+    if (this.delivering || this.closed || this.moving) return;
     this.delivering = true;
     try {
       this.expireAsks();
@@ -843,6 +877,13 @@ export class AideSupervisor {
     if (!l || !this.supervised(l.id)) return undefined;
     if (kind !== "Stop") {
       void this.deliver().catch(() => undefined);
+      return undefined;
+    }
+    // RL-48 REQ-PIN-8: the pin moved away: no further ask; End at this idle moment.
+    if (this.moving) {
+      void Promise.resolve()
+        .then(() => this.endMoved(false))
+        .catch((e) => this.deps.log(`aide: ${e instanceof Error ? e.message : String(e)}`));
       return undefined;
     }
     this.later(250, () => this.deliver());
@@ -964,6 +1005,77 @@ export class AideSupervisor {
     this.host.setText(turn, { reason });
   }
 
+  // ---------- the aide pin (RL-48 REQ-PIN-8, REQ-PIN-9) ----------
+
+  /** A launch of this daemon (any mode) is pending, or bound with a live session. */
+  liveLaunch(): boolean {
+    return this.host.allLaunches().some((l) => l.state === "pending" || (l.state === "bound" && this.liveSession(l.sid) !== undefined));
+  }
+
+  /**
+   * RL-48 REQ-PIN-9 `POST /local/aide/release` check 1: the error when an aide of this daemon is
+   * live or a supervised start runs; else undefined.
+   */
+  liveForRelease(): string | undefined {
+    for (const l of this.host.allLaunches()) {
+      if (l.state !== "pending" && !(l.state === "bound" && this.liveSession(l.sid) !== undefined)) continue;
+      return this.supervised(l.id) ? "stop the aide first: mesh aide stop" : "exit the aide in its terminal first";
+    }
+    return this.starting ? "stop the aide first: mesh aide stop" : undefined;
+  }
+
+  /**
+   * RL-48 REQ-PIN-8: the pin is on another machine now. A pending supervised launch ends now; a
+   * bound one gets no further ask and ends at its first idle moment, at the latest 2 minutes from
+   * now. A terminal aide is never stopped. With no supervised aide, no start and no back-off,
+   * nothing changes.
+   */
+  async movedTo(pin: AidePin): Promise<void> {
+    const running = this.running();
+    if (running.length === 0 && !this.starting && this.restartAt === undefined && !this.moving) return;
+    this.moveEpoch++;
+    this.lastMove = pin;
+    this.restartAt = undefined;
+    this.restart = undefined;
+    this.wantRestart = false;
+    for (const l of running) if (l.state === "pending") await this.end(l, movedEnd(pin));
+    if (this.running().length === 0) {
+      this.moving = undefined;
+      this.moveDone(pin);
+      return;
+    }
+    const first = this.moving === undefined;
+    this.moving = pin;
+    this.persist();
+    if (first) {
+      const seq = ++this.moveSeq;
+      this.later(MOVE_END_MS, async () => {
+        if (this.moving && this.moveSeq === seq) await this.endMoved(true);
+      });
+    }
+    await this.endMoved(false);
+  }
+
+  /** End the bound aide after a move: at an idle moment, or with `force` (the 2 minutes passed). */
+  private async endMoved(force: boolean): Promise<void> {
+    const pin = this.moving;
+    if (!pin) return;
+    const role = this.host.role();
+    if (!force && role && this.supervised(role.launch.id) && !(role.session.state === "idle" && role.session.suspended !== true && !this.host.aideStore?.openTurnOf(role.launch.id))) return;
+    this.moving = undefined;
+    for (const l of this.running()) await this.end(l, movedEnd(pin));
+    this.moveDone(pin);
+  }
+
+  /** After the end of a move: queued asks dropped, no back-off, the state `stopped` with the move reason. */
+  private moveDone(pin: AidePin): void {
+    this.dropQueued(`the aide moved to ${pin.name}`);
+    this.restartAt = undefined;
+    this.refused = undefined;
+    this.stoppedReason = `the aide runs on your machine ${pin.name} (${pin.machine}) now${MOVE_HINT}`;
+    this.persist();
+  }
+
   // ---------- routes (REQ-AS-9) ----------
 
   async startRoute(): Promise<{ state: AideStateName }> {
@@ -1021,8 +1133,9 @@ export class AideSupervisor {
         const s = role.session;
         const e = this.ext(role.launch.id);
         out.mode = "supervised";
-        out.state = s.suspended ? "suspended" : s.state === "working" || this.restart ? "working" : "idle";
+        out.state = s.suspended ? "suspended" : s.state === "working" || this.restart || this.moving ? "working" : "idle";
         if (this.restart) reason = `restarting: ${this.restart.reason}`;
+        if (this.moving) reason = `the aide moved to ${this.moving.name}; it stops after this turn`;
         if (e?.tmuxSocket) out.tmuxSocket = e.tmuxSocket;
         if (!out.pane && e?.pane) out.pane = e.pane;
       } else out.mode = "terminal";

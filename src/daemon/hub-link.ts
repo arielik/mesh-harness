@@ -7,7 +7,7 @@
 // is used (Solo).
 
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { type AgentReport, Credentials, type FleetPause, IDEMPOTENCY_HEADER, type InboxMessage, type Repo, type Session, type ShareLevel, type SyncEvent, type SyncResponse } from "../protocol/index.ts";
+import { type AgentReport, type AidePin, Credentials, type FleetPause, IDEMPOTENCY_HEADER, type InboxMessage, type Repo, type Session, type ShareLevel, type SyncEvent, type SyncResponse } from "../protocol/index.ts";
 import type { DaemonStore, PendingCall } from "../store/index.ts";
 import { selectStateTime, type SentMark } from "../core/state-time.ts";
 
@@ -75,6 +75,10 @@ export interface HubLinkDeps {
   onNotHeld?(sids: readonly string[], notHeld: readonly { sid: string; step: string }[]): void;
   /** RL-24: the fleet pause of a sync reply (null: not paused); not called when the hub sent none (an older hub). */
   onPaused?(paused: FleetPause | null): void;
+  /** RL-48 REQ-PIN-8: the aide pin of a sync reply (null: no holder); not called when the hub sent none (an older hub). */
+  onAidePin?(pin: AidePin | null): void;
+  /** RL-48 REQ-PIN-8: the credentials name another hub or machine; the cached pin is of the old one. */
+  onPinForget?(): void;
   /** A call queued while offline was sent (or refused) once the hub came back. */
   onReplayed?(call: PendingCall, result: unknown): void;
   onRejected?(call: PendingCall, error: HubRpcError): void;
@@ -360,6 +364,7 @@ export class HubLink {
     this.stateTimeSent.clear();
     // RL-14: marks set by another hub no longer apply; the new hub's first reply sets them again.
     // (Not at the first sync of this process: marks saved before a restart stay.)
+    if (switched) this.deps.onPinForget?.();
     if (switched) this.deps.onNotHeld?.(this.deps.sessions().filter((s) => s.step !== undefined).map((s) => s.sid), []);
   }
 
@@ -408,6 +413,7 @@ export class HubLink {
           stateTime = undefined;
         }
         if (reply && Object.hasOwn(reply, "paused")) this.deps.onPaused?.(reply.paused ?? null);
+        if (reply && Object.hasOwn(reply, "aide")) this.deps.onAidePin?.(reply.aide ?? null);
         if (sendRepos) this.sentRepos = reposJson;
         if (sendAgents) this.sentAgents = agentsJson;
         this.confirmed = reply?.share !== undefined;

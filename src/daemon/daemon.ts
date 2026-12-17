@@ -127,6 +127,7 @@ import { writePending, writeTrail } from "./trail.ts";
 import type { PendingCall } from "../store/index.ts";
 import { AideHost, NOT_FOR_AIDE } from "./aide.ts";
 import { AideSupervisor, inSession } from "./aide-supervisor.ts";
+import { AidePinClient } from "./aide-pin.ts";
 import { HttpError } from "./http-error.ts";
 import { AideProposals, NextReadError, OfflineBeforeSend } from "./aide-proposals.ts";
 import { AideDigests } from "./aide-digest.ts";
@@ -225,6 +226,8 @@ export interface DaemonDeps {
   killAideWindow?(pane: string, socket: string | undefined): Promise<boolean>;
   /** RL-45 REQ-AS-3: how long End waits for the aide's session to end after SIGTERM (default 5 000). */
   aideEndGraceMs?: number;
+  /** RL-48 REQ-PIN-7: how long a start waits for the claim of the aide pin (default 3 000). */
+  aidePinWaitMs?: number;
 }
 
 /** `kill -0`: EPERM means the process exists but belongs to someone else. */
@@ -487,6 +490,8 @@ export class Daemon {
   readonly supervisor: AideSupervisor | undefined;
   /** RL-47: the digests (with the aide). */
   readonly digests: AideDigests | undefined;
+  /** RL-48: the aide pin (with the aide). */
+  readonly aidePin: AidePinClient | undefined;
   /**
    * RL-1: a headless run's session: no messages reach it (no Stop reply, paste, nudge or escalation).
    * RL-44 REQ-AD-9: nor an aide session.
@@ -582,6 +587,8 @@ export class Daemon {
         onRejected: (call, e) => this.rejected(call, e),
         onNotHeld: (sids, notHeld) => this.applyNotHeld(sids, notHeld),
         onPaused: (p) => this.applyFleetPause(p),
+        onAidePin: (p) => this.aidePin?.onSync(p),
+        onPinForget: () => this.aidePin?.forget(),
       });
     }
     const runner = this.deps.headless;
@@ -660,6 +667,7 @@ export class Daemon {
           readView: (view, q) => this.readView(view, q),
           log: (l) => this.deps.log(l),
           setRole: (sid, role) => this.setRole(sid, role),
+          claimPin: () => this.aidePin?.claim() ?? Promise.resolve({ ok: true as const }),
         })
       : undefined;
     this.supervisor =
@@ -690,12 +698,22 @@ export class Daemon {
             reconcile: () => this.reconcile(),
             typed: (text, turn) => this.typed.push({ text, at: this.deps.now(), turn }),
             held: () => this.proposals?.held() ?? false,
+            claimPin: () => this.aidePin?.claim() ?? Promise.resolve({ ok: true as const }),
             untype: (turn) => {
               this.typed = this.typed.filter((t) => t.turn !== turn);
             },
           })
         : undefined;
     const sup = this.supervisor;
+    this.aidePin = sup
+      ? new AidePinClient({
+          link: () => this.link,
+          log: (l) => this.deps.log(l),
+          waitMs: () => this.deps.aidePinWaitMs,
+          live: () => sup.liveLaunch(),
+          moved: (pin) => void sup.movedTo(pin).catch((e: unknown) => this.deps.log(`aide: ${e instanceof Error ? e.message : String(e)}`)),
+        })
+      : undefined;
     this.digests =
       this.aide && sup && paths
         ? new AideDigests({
@@ -2768,7 +2786,19 @@ export class Daemon {
     if (req.method === "GET" && path === "/local/aide") {
       const st = await sup.status();
       this.digests?.decorate(st);
+      if (this.aidePin) st.pin = this.aidePin.view();
       return send(res, 200, st);
+    }
+    // RL-48 REQ-PIN-9: move or release the aide pin.
+    if (req.method === "POST" && (path === "/local/aide/move" || path === "/local/aide/release")) {
+      const pin = this.aidePin;
+      if (!pin) throw new HttpError(404, "this daemon has no aide");
+      const body = await readJson(req);
+      if (body !== undefined && body !== null && (typeof body !== "object" || Array.isArray(body) || Object.keys(body).length > 0)) throw new HttpError(400, "expected {}", "pin-args");
+      if (path === "/local/aide/move") return send(res, 200, await pin.move());
+      const live = sup.liveForRelease();
+      if (live !== undefined) throw new HttpError(409, live, "aide-live");
+      return send(res, 200, await pin.release());
     }
     if (req.method === "POST" && path === "/local/aide/ask") return send(res, 202, await sup.ask(await readJson(req)));
     if (req.method === "GET" && path === "/local/aide/turns") return send(res, 200, sup.turns(q));

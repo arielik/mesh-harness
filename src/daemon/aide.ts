@@ -83,6 +83,8 @@ export interface AideHostDeps {
   setRole?(sid: string, role: "aide" | undefined): void;
   /** RL-46: the proposals (`aide_propose`, `aide_proposals`). */
   proposals?(): AideProposals | undefined;
+  /** RL-48 REQ-PIN-7: the claim of the aide pin (the ticket route's check 6); absent: go on. */
+  claimPin?(): Promise<{ ok: true } | { ok: false; error: string }>;
 }
 
 /** RL-45: what the supervisor hears of the launches (in the synchronous step of a commit). */
@@ -645,6 +647,9 @@ export class AideHost {
     // RL-45 REQ-AS-2: nor while a supervised start runs or a supervised launch is pending.
     const block = this.events?.ticketBlock();
     if (block !== undefined) throw new HttpError(409, block, "aide-live");
+    // 6. RL-48 REQ-PIN-7: the claim of the aide pin. A refusal makes no folder and no launch.
+    const claim = this.deps.claimPin ? await this.deps.claimPin() : { ok: true as const };
+    if (!claim.ok) throw new HttpError(409, claim.error, "aide-elsewhere");
     if (given === undefined && !existsSync(folder)) {
       mkdirSync(folder, { recursive: true, mode: 0o700 });
       chmodSync(folder, 0o700);
