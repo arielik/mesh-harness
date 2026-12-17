@@ -367,6 +367,8 @@ export class AideDigests {
     const before = this.st.skip;
     store.transaction(() => {
       const rows = store.uncounted();
+      // No write at each tick when there is nothing new to count.
+      if (rows.length === 0) return;
       const next = backoffStep({ run: this.st.run, skip: this.st.skip }, rows.map((r) => ({ id: r.id, state: r.state, unprompted: r.unprompted, decided: r.decided, closedAt: r.seenAt })));
       this.st.run = next.run;
       this.st.skip = next.skip;
