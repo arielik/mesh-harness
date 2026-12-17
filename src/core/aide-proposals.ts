@@ -307,6 +307,7 @@ export function checkProposal(action: ProposalAction, args: Record<string, unkno
       if ("fail" in r) return r.fail;
       const parsed = parseLabels(args.labels as string[]);
       if ("error" in parsed) return fail("bad-args", parsed.error);
+      if (parsed.labels.length === 0) return fail("bad-args", "labels: give at least one label that is not blank");
       const mode = (args.mode as string | undefined) ?? "add";
       const next = mergedLabels(r.s.labels ?? [], parsed.labels, mode);
       if (next.length > MAX_LABELS) return fail("too-many-labels", `${labelOf(r.s)} would have ${next.length} labels; at most ${MAX_LABELS}`);

@@ -217,6 +217,8 @@ describe("RL-46 AC-1 bad arguments and the reasons of REQ-PR-3", { timeout: 120_
       ["nudge", { session: "busy" }, "not-idle"],
       ["label", { session: "web", labels: ["x1", "x2", "x3"] }, "too-many-labels"],
       ["label", { session: "web", labels: ["Bad!"] }, "bad-args"],
+      ["label", { session: "web", labels: [" "], mode: "set" }, "bad-args"],
+      ["label", { session: "web", labels: ["", " "] }, "bad-args"],
       ["autopilot", { session: "nope", level: "off" }, "session-unknown"],
       ["next", { session: "work" }, "has-step"],
       ["next", { session: "busy" }, "has-step"],
