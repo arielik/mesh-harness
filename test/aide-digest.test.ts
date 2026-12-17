@@ -521,6 +521,9 @@ describe("RL-47 AC-5 the back-off after unread expiries", { timeout: 180_000 }, 
     const [p1] = await digestWithProposals(x, "w1", ["w2"]);
     await x.clock.advance(31 * MIN);
     await x.tick();
+    // The check of this tick sends the proposal-expired item (REQ-DG-3); the aide answers it, so it is
+    // idle for the next digest.
+    await x.answerDigest();
     await x.tick();
     expect((await x.state()).run).toBe(1);
     // The person deletes aide-proposals.db: the next proposal gets the id p1 again.
