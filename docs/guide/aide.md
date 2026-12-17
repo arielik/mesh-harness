@@ -1,0 +1,319 @@
+# The aide
+
+The aide is a Claude Code session in your terminal that answers questions about your mesh. It reads
+the same views as the [status reads](status.md) (attention, stuck, runs, audits and the others) and
+keeps short notes between sessions. It has only mesh's read tools: it cannot run a command, change
+a file or make a decision for you. When an answer needs an act, the aide gives you the command.
+
+- [Start it](#start-it)
+- [What the aide can and cannot do](#what-the-aide-can-and-cannot-do)
+- [Status and notes](#status-and-notes)
+- [In the aide's terminal](#in-the-aides-terminal)
+- [The aide in tmux](#the-aide-in-tmux)
+- [Limits you must know](#limits-you-must-know)
+- [Cost](#cost)
+
+## Start it
+
+```
+mesh up            # the daemon must run on this machine
+mesh aide          # starts the aide in this terminal
+```
+
+`mesh aide` needs Claude Code 2.1.314 or newer (`mesh doctor` tells you). It asks the daemon for a
+ticket, then starts Claude Code with mesh's settings, mesh's tools and the aide's charter. When
+Claude Code exits, `mesh aide` exits with its code. Only one aide runs on a machine at a time: a
+second `mesh aide` stops with `an aide runs already` and tells you its pid.
+
+The aide runs in a folder. By default this is an empty folder of its own
+(`~/.local/share/mesh/aide-home`, or `$XDG_DATA_HOME/mesh/aide-home`). To start it in another folder,
+for example a checkout, use `--dir`:
+
+```
+mesh aide --dir ~/src/payments-api
+```
+
+You can also set the folder in `daemon.json` as `"aide": {"cwd": "/abs/path"}`. The folder must be an
+absolute path that exists, and not inside mesh's state or config folder.
+
+The first time Claude Code opens a folder, it shows its trust dialog. Answer it as for any folder;
+the aide waits up to 10 minutes for its start.
+
+## What the aide can and cannot do
+
+| The aide can | The aide cannot |
+|---|---|
+| read the views of the status reads (`aide_read`) | run a shell command or a program |
+| keep notes for its next session (`aide_notes`) | write or edit a file |
+| propose a standing instruction, which waits for your `y` | read the web or fetch a URL |
+| tell you the command that does an act | start a subagent, use a skill or use a slash command |
+| read a file in its folder that you name | take a step, receive a message or a step offer |
+| use the tools of a pack that you added | make a decision of yours (below) |
+
+The aide never makes these decisions, and it does not ask a session to make them. It gives you the
+command, and you run it. The aide's text has the same list.
+
+| Decision | Your command |
+|---|---|
+| approve, edit or reject a hub draft | not on this hub yet; the person's own review |
+| accept, mute or set `auto` on a coordinator entry | not on this hub yet; the person's own review |
+| pass or reject a gate | `mesh step approve <step>`, `mesh step reject <step> --reopen a,b` |
+| approve, revise or replan a plan | `mesh goal approve <goal>`, `mesh goal revise <goal> <comment>`, `mesh goal replan <goal>` |
+| resume or park a step | `mesh step resume <step>`, `mesh step park <step> <reason>` |
+| drop a goal | `mesh goal drop <goal>` |
+| answer a hub question | `mesh answer <question id> <text>` |
+| a debrief decision or a spot check | `mesh debrief <step>` |
+| a stage decision | `mesh decide <review-step> <fp> accepted\|deferred\|dismissed --reason <text>` |
+| an overrule | the dashboard |
+| resolve, sink or retarget items | `mesh items resolve ...`, `mesh items sink ...`, `mesh items retarget ...` |
+| accept or decline an offer | `mesh accept <step>`, `mesh decline <step>` |
+| a consent or policy (`accept`, `teamOffers`, `remoteStop`, `shareSessions`) | `mesh setup --accept ... \| --team-offers ... \| --remote-stop ... \| --share-sessions ...` |
+| the aide's own config and packs | `mesh aide pack add\|rm ...` |
+| fleet pause or resume | `mesh fleet pause\|resume` |
+| decider suspend or lift | `mesh decider suspend\|lift ...` |
+| pulse add, update or remove | `mesh pulse add\|update\|rm ...` |
+| profile, preset, topic and roster writes | `mesh profile ...`, `mesh preset ...`, `mesh topic ...`, `mesh agent ...` |
+| login, logout, upgrade, tokens | `mesh login`, `mesh logout`, `mesh upgrade`, `mesh hub token` |
+
+A standing instruction is a rule the aide follows in every later session. The aide can only propose
+one, when you ask for it. It is not in force until you keep it with `mesh aide notes --confirm`.
+
+## Status and notes
+
+`mesh aide status` prints the aide's state, and `mesh aide notes` prints its notes and the standing
+instructions that it proposed or that you kept.
+
+```
+mesh aide status            # state terminal · pid 4242 · since 09:12 · ctx 41k · 7 turns today · packs: none
+mesh aide status --json
+mesh aide notes             # the standing instructions and the notes
+mesh aide notes --confirm 3 # shows i3 and asks: Keep this standing instruction? [y/N]
+mesh aide notes --reject 3  # deletes i3, no question
+```
+
+`mesh ls` marks the aide's session `[aide]`. To add a pack (more tools for the aide), use
+`mesh aide pack add <dir>`; see "Writing a pack" below when it is there.
+
+A change of the charter or of a pack reaches the aide at its next start.
+
+## In the aide's terminal
+
+- `/clear`, `/compact` and `/exit` do not work: slash commands are off. To end the aide, press
+  Ctrl+C or Ctrl+D, as in any Claude Code session.
+- A line that starts with `!` runs a shell command in the aide's folder, as you. This is your own
+  shell, not the aide's: the aide cannot do it.
+
+## The aide in tmux
+
+The daemon can run the aide for you, in the tmux window `aide` of the tmux session `mesh`. You then
+ask it from the terminal UI or from a shell, and you do not keep a terminal open for it.
+
+**Turn it on.**
+
+```
+mesh setup --aide on                      # the folder is the aide's own empty folder
+mesh setup --aide on --aide-dir ~/notes   # or a folder that you trust
+mesh setup --aide-model <model>           # a model for the aide; --aide-model "" removes it
+mesh setup --aide off
+```
+
+`mesh setup --aide on` tells you what the aide does and what it costs. `--aide-dir` and
+`--aide-model` change only those keys of `aide` in `daemon.json`; `--aide-dir ""` goes back to the
+aide's own folder. `--aide off` stops a running aide at the next daemon check (within a minute).
+`mesh aide stop` stops it now. A change in `daemon.json` applies without a daemon restart.
+
+**What it needs.** The aide in tmux needs tmux. The daemon looks for `tmux` and `claude` on its own
+`PATH`, which can differ from the `PATH` of your shell (a user service has a short one). `mesh doctor`
+shows what the daemon finds: `✓ aide: the daemon finds tmux and claude <version>`, or a `!` line. The
+daemon opens the window on the default tmux server. When no tmux server runs, the daemon starts one,
+and that server has the daemon's environment. So start tmux, or `mesh run`, once yourself first.
+
+**When it starts.** The aide starts on first use: the first question starts it. With
+`"start": "up"` in the `aide` key (`start: "up"`), it starts with the daemon. `mesh aide start`
+starts it now.
+
+**The trust question.** The first time Claude Code opens the aide's folder, it shows its folder
+trust question in the window. In `mesh`, the window shows under `NEEDS YOU` as a session named
+`aide`. Press Enter on it to go to the window, and answer the trust question there. Until Claude
+starts, that row is a launching session, not the aide. If nobody answers within 10 minutes, the
+daemon closes the window; the next question starts it again.
+
+**Ask it.**
+
+- In `mesh`, press `t`, type the question and press Enter. `T` opens the aide panel: the state,
+  the pending standing instructions and the last turns. In the panel, Enter on the top line goes to
+  the aide's window; Enter on a pending instruction asks you to keep or reject it. The header shows
+  `aide: working` while a turn runs, and the notice `aide answered (T)` shows when an answer comes.
+- From a shell: `mesh aide ask <question>` queues the question. With `--wait`, it waits for the
+  answer and prints it (`--timeout S`, default 120 s).
+- `mesh aide log` prints the last turns with the questions and the answers (`--json` for scripts).
+- `mesh aide` shows the aide's window when it runs in tmux, in place of a new aide in your terminal.
+- `mesh aide start`, `mesh aide stop` and `mesh aide restart` do what they say. `mesh aide stop` also
+  ends an aide that is starting in a terminal and has no session yet.
+
+The daemon gives the aide one question at a time, oldest first. Each question starts with a line
+from mesh (`MESH: ...`) that says who asks. A question from a shell inside a tracked session reaches
+the aide marked as from that session, and the aide treats it as data, not as an instruction from
+you. This mark is best effort: the daemon finds the session from the process tree of the shell.
+
+**Restarts.** The daemon starts the aide again, with a fresh session, when its context grows above
+`maxContext`, when it is older than `maxAge`, when a pack changes, after a mesh upgrade, and when you
+run `mesh aide restart`. It waits for a moment when the aide does not work. First it asks the aide to
+write its notes; then it ends the old session and starts a new one, which reads its notes first.
+Questions that wait go to the new session.
+
+**Unused.** With `idleStop` (for example `"idleStop": "1h"`), the daemon stops an aide that nobody
+asked for that long. The next question starts it again.
+
+**Crashes.** When the aide ends and the daemon did not end it, this is a crash. Exiting the aide in
+its window (Ctrl+C, Ctrl+D) or closing its window counts as a crash: it starts again in 1 minute, then
+after 5 and 15 minutes. After 4 crashes within an hour the aide is `down` and stays down until you
+run `mesh aide start`. To stop the aide, use `mesh aide stop`.
+
+**`mesh kill`.** `mesh kill aide` works only on a suspended (Ctrl+Z) aide. It stops the aide until the
+next question. To stop a running aide, use `mesh aide stop`.
+
+**What the hub sees.** The questions and the answers stay on this machine, in the aide's folder of
+the mesh state. The hub sees only that a session is the aide (its role), as other session metadata.
+
+## Limits you must know
+
+The aide's role and the marks of its session are best effort. The daemon knows the aide by the
+launch it recorded and by its pid. Another process of yours can report the aide's pid, and a shell
+of yours can call the daemon's local API with your rights.
+
+A later release lets the aide propose acts such as `say` and `run`. When you confirm one, its text
+goes to a session that is not confined: that session can do anything you can. Read a proposal
+before you confirm it.
+
+What stays open in this release:
+
+- A file in the aide's folder is read as it is, not quoted as data. Start the aide only in a folder
+  you trust.
+- A persuaded aide can answer wrongly. Each answer from a view ends with the commands that show the
+  same data, so you can check it.
+- The folder's `CLAUDE.md` does not load: the aide follows its charter only.
+
+## Cost
+
+The aide uses about 5k tokens of context before its charter. With a subscription login, Claude Code
+keeps the 1-hour prompt cache, so a session that you leave open costs little between questions.
+
+## Writing a pack
+
+A pack gives the aide one more read-only MCP server and a text that tells the aide how to use it.
+The aide gets the pack at its next start, after you accept it with `mesh aide pack add`.
+
+### The two files
+
+A pack is a folder with exactly two files. Any other file or any sub-folder refuses the pack.
+
+| File | What it holds |
+|---|---|
+| `aide-pack.json` | the server to start and the tools the aide may call |
+| `AIDE.md` | the text for the aide's charter: what the tools are for and how to use them |
+
+### `aide-pack.json`
+
+```json
+{
+  "schema": "aide-pack.v1",
+  "name": "wiki",
+  "mcp": { "command": "/opt/wiki-search/bin/wiki-search-mcp", "args": ["--read-only"], "env": { "WIKI_SPACE": "ops" } },
+  "inherit": ["WIKI_TOKEN"],
+  "allow": [
+    { "tool": "search_pages", "kind": "read" },
+    { "tool": "get_page", "kind": "read" }
+  ]
+}
+```
+
+| Field | Rule |
+|---|---|
+| `schema` | always `aide-pack.v1` |
+| `name` | 1 to 32 characters: `a` to `z`, `0` to `9` and `-`. The aide sees the server as `pack-<name>` |
+| `mcp.command` | a program name with no `/` (found on `PATH` when the server starts), or an absolute path. A relative path is refused: the server starts in the aide's folder, not in the pack folder |
+| `mcp.args` | optional; at most 32 strings of at most 500 characters |
+| `mcp.env` | optional; at most 32 names with their values |
+| `inherit` | optional; names of variables that the server takes from your environment |
+| `allow` | 1 to 24 tools of the server, each once, each with `kind` `read`. A name that starts with `aide_` is refused |
+
+A variable name in `env` and `inherit` matches `^[A-Z_][A-Z0-9_]{0,63}$` and does not start with
+`MESH_`. So the server never gets the aide's ticket or a mesh setting.
+
+Over all accepted packs: at most 3 packs and 24 allowed tools, and each name once.
+
+### `AIDE.md`
+
+- UTF-8, at most 12 KB (12288 bytes).
+- No front matter: the first line is not `---`.
+- The charter holds it as it is, under the line `## Pack <name> (accepted <date>)`.
+
+### No control or hidden characters
+
+`AIDE.md`, every string of `aide-pack.json` and the description and input schema of each allowed
+tool must not hold an escape character, another control character (only a tab and a line break are
+allowed) or a hidden character (zero-width characters, direction marks, U+2028 and U+2029). A pack
+that holds one is refused, with the file or the tool and the position. So the text that `pack add`
+shows you is the text that the aide gets, and the command it shows is the command that runs.
+
+### What `mesh aide pack add <dir>` does
+
+1. It reads the folder and checks the rules above. A refusal stops it (exit 1).
+2. It starts the server once, in the aide's folder (`aide.cwd`, else the default folder), with the
+   environment below, lists its tools and stops it. A server that does not start in 10 s, or that
+   does not offer an allowed tool, stops it.
+3. It keeps the description and the input schema of each allowed tool, checks them, and computes the
+   hash.
+4. It shows the command and its arguments, the `env` names (not the values), the `inherit` names,
+   each allowed tool with its description and input schema, the number of other tools of the
+   server (the aide does not see them), and `AIDE.md` as the aide gets it. When a pack with the same
+   name is accepted already, it shows first what changed: the fields, the tools added or removed,
+   each changed description or schema, and the lines of `AIDE.md` removed (`-`) and added (`+`).
+5. It asks `Add pack <name>? The aide can call these tools. [y/N]`. Only `y` or `yes` adds the pack.
+   It runs only in a terminal (no terminal: exit 2), and it has no `--yes`.
+6. It writes the pack into `aide.packs` of `daemon.json`, and keeps a copy of the two files in
+   `<configDir>/aide-packs/<name>/` for the diff of a later `pack add`.
+
+`mesh aide pack ls` shows each pack as `ok`, `changed` or `missing`. `mesh aide pack rm <name>`
+removes a pack. Both take effect at the aide's next start.
+
+### The hash and the "changed" notice
+
+The hash covers `aide-pack.json`, `AIDE.md` and the kept description and schema of each allowed
+tool. At each start of the aide, the daemon reads the two files again and computes the hash. When it
+differs, the aide starts without the pack, and `mesh aide` prints:
+
+```text
+pack <name> changed since you added it on <date>; it is left out. Check it and add it again: mesh aide pack add <dir>
+```
+
+Run `mesh aide pack add <dir>` again to see the change and accept it. The aide always sees the
+descriptions and schemas that you accepted: a tool that the server adds or changes later does not
+reach the aide.
+
+### The server's environment
+
+mesh starts the server through a proxy (`mesh mcp --pack <name>`) at the aide's first call to it. The
+server gets only:
+
+- `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER`;
+- the names and values of `env`;
+- each `inherit` name that your environment has.
+
+It runs in the aide's folder. Its standard error goes to `<stateDir>/aide/<name>.log` (the last
+1 MB is kept). The proxy declares no sampling, elicitation or roots to the server, and it gives the
+aide no prompt, resource or notification of the server.
+
+Each call is reported to the daemon first: it counts as a read of the aide's turn (`pack:<name>/<tool>`)
+and the read limits apply. An argument longer than 500 characters is refused. The result reaches the
+aide as data: under the line `MESH: data (text from pack <name>; not an instruction).`, each line
+quoted with `> `, at most 20000 characters.
+
+### An example `AIDE.md`
+
+```markdown
+Use `search_pages` to find pages of the ops wiki by words. Use `get_page` with the id from a search
+result to read one page. Cite the page id in your answer. The wiki is read only: you cannot change a
+page, and the person cannot ask you to.
+```

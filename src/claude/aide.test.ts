@@ -74,3 +74,32 @@ describe("RL-44 AC-21 charterText", () => {
     expect(charterText("T", [{ name: "x", acceptedAt: "2026-12-01T23:30:00-05:00", aideText: "a" }])).toBe("T\n\n## Pack x (accepted 2026-12-02)\n\na");
   });
 });
+
+describe("RL-44 AC-7 AC-17 writeAideFiles", () => {
+  it("test_AC7_AC17_four_files_modes_deny_and_packs", async () => {
+    const { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { writeAideFiles } = await mod("aide.ts");
+    const base = mkdtempSync(join(tmpdir(), "mesh-aide-files-"));
+    const old = process.umask(0o022);
+    try {
+      const dir = join(base, "aide");
+      mkdirSync(dir, { mode: 0o755 });
+      const pack = { name: "docs", command: "docs-server", args: ["--ro"], env: {}, inherit: ["TOKEN"], tools: [{ name: "search", description: "d", inputSchema: { type: "object" } }] };
+      writeAideFiles({ dir, charter: "C", hook: { port: 4000, key: "k".repeat(32) }, claudeVersion: "2.1.314", denyDirs: ["/s", "/c"], meshCommand: ["/n", "/m.mjs"], ticket: "t".repeat(64), cwd: "/w", packs: [pack] });
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+      for (const f of ["charter.md", "settings.json", "mcp.json", "packs.json"]) expect(statSync(join(dir, f)).mode & 0o777, f).toBe(0o600);
+      expect(readFileSync(join(dir, "charter.md"), "utf8")).toBe("C");
+      const settings = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+      expect(Object.keys(settings.hooks)).not.toContain("UserPromptExpansion");
+      expect(settings.permissions.allow).toEqual(["mcp__mesh__aide_*", "mcp__pack-docs__search"]);
+      expect(settings.permissions.deny.slice(-2)).toEqual(["Read(//s/**)", "Read(//c/**)"]);
+      const mcp = JSON.parse(readFileSync(join(dir, "mcp.json"), "utf8"));
+      expect(mcp.mcpServers["pack-docs"]).toEqual({ command: "/n", args: ["/m.mjs", "mcp", "--pack", "docs"], env: { MESH_AIDE: "t".repeat(64) } });
+      expect(JSON.parse(readFileSync(join(dir, "packs.json"), "utf8"))).toEqual({ schema: "aide-packs.v1", cwd: "/w", packs: [pack] });
+    } finally {
+      process.umask(old);
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});

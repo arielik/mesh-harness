@@ -9,6 +9,7 @@
 // spawnClaude}`. The other aide commands run through `meshCommands` as `mesh aide ...`.
 
 import { spawn } from "node:child_process";
+import { createServer } from "node:net";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +31,21 @@ afterEach(async () => {
   k = undefined;
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
+
+/**
+ * A valid port (daemon.json takes 1024 to 65535) where nothing listens: the port of a server that
+ * was closed. Port 1 makes daemon.json fail its schema, so the CLI would print that error, not the
+ * no-daemon text.
+ */
+const closedPort = () =>
+  new Promise<number>((resolve, reject) => {
+    const srv = createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const a = srv.address();
+      srv.close(() => resolve(typeof a === "object" && a ? a.port : 0));
+    });
+  });
 
 const tmp = () => {
   const d = mkdtempSync(join(tmpdir(), "mesh-aide-cli-"));
@@ -221,7 +237,7 @@ describe("RL-44 AC-1 mesh aide", { timeout: 30_000 }, () => {
   it("test_AC1_no_daemon", async () => {
     const root = tmp();
     mkdirSync(join(root, "state"));
-    writeFileSync(join(root, "daemon.json"), JSON.stringify({ port: 1, key: "k".repeat(32) }));
+    writeFileSync(join(root, "daemon.json"), JSON.stringify({ port: await closedPort(), key: "k".repeat(32) }));
     const bin = fakeClaude(root, "2.1.349");
     const r = await aide(undefined, [], { root, env: { MESH_CLAUDE_BIN: bin } });
     expect([r.code, r.err]).toEqual([1, "mesh is not running here: mesh up"]);
@@ -322,19 +338,15 @@ describe("RL-44 AC-14 mesh aide status", { timeout: 30_000 }, () => {
 
   it("test_AC14_no_daemon", async () => {
     const root = tmp();
-    writeFileSync(join(root, "daemon.json"), JSON.stringify({ port: 1, key: "k".repeat(32) }));
+    writeFileSync(join(root, "daemon.json"), JSON.stringify({ port: await closedPort(), key: "k".repeat(32) }));
     const r = await mesh(undefined, ["aide", "status"], { root });
     expect([r.code, r.err]).toEqual([1, "mesh is not running here: mesh up"]);
   });
 });
 
+// The reserved rows `ask`, `start`, `stop`, `restart` and `log` are RL-45's commands now: their test
+// is RL-45 AC-7 in test/aide-session.test.ts (docs/specs/RL-45.md "Tests").
 describe("RL-44 AC-19 reserved rows", () => {
-  it.each(["ask", "start", "stop", "restart", "log"])("test_AC19_mesh_aide_%s_comes_later", async (sub) => {
-    const root = tmp();
-    const r = await mesh(undefined, ["aide", sub], { root });
-    expect([r.code, r.err]).toEqual([2, `mesh aide ${sub} comes with a later release`]);
-  });
-
   it("test_AC19_aide_is_a_command_with_help", async () => {
     const root = tmp();
     const c = { io: { out: () => undefined, err: () => undefined }, paths: resolvePaths({ MESH_CONFIG_DIR: root }, root), env: {}, cwd: root, self: ["mesh"], version: "0.0.0" } satisfies CliEnv;
@@ -426,5 +438,14 @@ describe("RL-44 AC-11 a bad aide key in doctor and setup", { timeout: 30_000 }, 
     expect(JSON.parse(readFileSync(file, "utf8")).aide).toStrictEqual(key);
     const warn = r.err.split("\n").filter((l) => l.startsWith("! aide: aide key in daemon.json is not valid: "));
     expect(warn).toHaveLength(bad ? 1 : 0);
+  });
+});
+
+describe("RL-44 AC-20 mesh skill --aide", () => {
+  it("test_AC20_skill_aide_prints_MESH_AIDE_TEXT", async () => {
+    const { MESH_AIDE_TEXT } = await load("src/core/aide-text.ts");
+    const r = await mesh(undefined, ["skill", "--aide"], { root: tmp() });
+    expect(r.code).toBe(0);
+    expect(r.out).toBe((MESH_AIDE_TEXT as string).trimEnd());
   });
 });

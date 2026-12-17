@@ -5,6 +5,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { AIDE_FORBIDDEN } from "../src/core/aide-text.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -24,6 +25,12 @@ describe("RL-44 AC-13 docs", () => {
     expect(sayRun, "a paragraph that names `say` and `run`").toBeDefined();
     expect(sayRun).toMatch(/not confined/);
     expect(g).toContain("CLAUDE.md");
+  });
+
+  it("test_AC13_the_forbidden_list_with_the_commands", () => {
+    // REQ-AD-17: "never decides: the forbidden list of 5.3 with the person's commands" (review lc2 r1 N4).
+    const g = read("docs/guide/aide.md");
+    for (const f of AIDE_FORBIDDEN) expect(g, f.decision).toContain(`| ${f.decision} | ${f.command} |`);
   });
 
   it("test_AC13_readme_and_status_guide", () => {

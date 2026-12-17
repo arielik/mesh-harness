@@ -153,6 +153,11 @@ export const Session = z.object({
   stateSince: z.number().optional(),
   /** RL-14: state time per step; local to the daemon (never synced in a session record, never stored by the hub). */
   stateTime: SessionStateTime.optional(),
+  /**
+   * RL-45 REQ-AS-10: the session is the aide's role session. Only the daemon sets it, at the binding;
+   * a hook or a sync never sets it. The hub's suggest ranking skips such a session.
+   */
+  role: z.enum(["aide"]).optional(),
 });
 export type Session = z.infer<typeof Session>;
 
@@ -175,8 +180,8 @@ export const Message = z.object({
 });
 export type Message = z.infer<typeof Message>;
 
-/** GET /local/sessions */
-export const SessionsResponse = z.object({ sessions: z.array(Session), messages: z.array(Message) });
+/** GET /local/sessions. RL-44: `aide`, the sids of the live role sessions (`mesh ls` marks them). */
+export const SessionsResponse = z.object({ sessions: z.array(Session), messages: z.array(Message), aide: z.array(z.string()).optional() });
 export type SessionsResponse = z.infer<typeof SessionsResponse>;
 
 /** Reply of `POST /local/labels` (MM-2). `unknown`: labels that are not defined topics; absent when no hub could be asked. */

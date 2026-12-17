@@ -27,12 +27,12 @@ lines. A closed release collapses to one queue line with its tag and landing SHA
 | Release | WPs | Spec | State |
 |---|---|---|---|
 | H-0 | - | - | done (plan section 2) |
-| status-reads | LC-1 | RL-43 | in-flight (wave 1 workflow wf_6309b7f4-0b8) |
-| aide | LC-2, LC-3, spike s11 | RL-44 | spike + spec in-flight on spec/aide |
-| aide-session | LC-4 | RL-45 | spec in-flight on spec/aide |
-| aide-proposals | LC-5 | next free | not-started |
-| aide-digest | LC-6 | next free | not-started |
-| aide-pin | LC-8 | next free | not-started |
+| status-reads | LC-1 | RL-43 | done v0.1.64 `bc9030e`; lab hub live (DEPLOY-264) 2026-12-16 |
+| aide | LC-2, LC-3, spike s11 | RL-44 | spec approved (r4); build in-flight on `feat/aide` (wave 2 `wf_4bf5800f-1d8`) |
+| aide-session | LC-4 | RL-45 | spec approved (r3); H5 TUI in-flight on `tui/aide-session` |
+| aide-proposals | LC-5 | RL-46 | spec in-flight on `spec/rl46` |
+| aide-digest | LC-6 | RL-47 | spec in-flight on `spec/rl47` |
+| aide-pin | LC-8 | RL-48 | spec in-flight on `spec/rl48` |
 
 ## Workspace recipe
 
@@ -58,10 +58,15 @@ lines. A closed release collapses to one queue line with its tag and landing SHA
   runs a shell command even under `--restricted`. S-m: Claude Code passes its whole environment to
   MCP servers (the pack proxy must set the pack server's environment itself).
 - Spec review, wave 1 (cap 3): RL-43 majors 2, 1, 2; RL-44 majors 5, 1, 1. Both CHANGES_REQUESTED at r3.
+- Spec review r4: RL-43 APPROVED (`83d3ab1`), RL-44 APPROVED (`b2d54b2`); RL-45 APPROVED r3 (`04b4a46`).
+- RL-43 diff r2 APPROVED (`e530f13`); release check at `bc9030e`: 214 files, 3608 passed, 122 skipped.
+  Release run and main CI green 2026-12-16. Main CI at `6fe4b99` (records only) failed in docker
+  build and Postgres container start: runner fault, next run green.
 
 ## Ids reserved
 
-RL-43 status-reads, RL-44 aide (LC-2 + LC-3), RL-45 aide-session. Spike `s11`. Re-check before landing.
+RL-43 status-reads (landed), RL-44 aide (LC-2 + LC-3), RL-45 aide-session, RL-46 aide-proposals,
+RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
 
 ## Decisions and why
 
@@ -80,5 +85,7 @@ RL-43 status-reads, RL-44 aide (LC-2 + LC-3), RL-45 aide-session. Spike `s11`. R
 
 - worktrees: `../mesh-harness-wt-status-reads` (`feat/status-reads`), `../mesh-harness-wt-aide-spec`
   (`spec/aide`: spike s11, RL-44, RL-45 specs; merged into `feat/aide` when it is cut).
-- wave 1 run: RL-43 spec to approved diff; spike, judge, RL-44 and RL-45 specs. Next: land
-  status-reads (merge, bump, tag, hand-off), cut `feat/aide` from main, build RL-44.
+- `feat/aide` = main `bc9030e` + `spec/aide` (merge `e7a46e6`; world.ts conflict: both seams kept).
+- wave 2 run `wf_4bf5800f-1d8`: RL-44 LC-2 then LC-3 on `feat/aide` (`../mesh-harness-wt-aide`);
+  RL-46/47/48 specs in `../mesh-harness-wt-spec-rl4{6,7,8}`; RL-45 TUI in `../mesh-harness-wt-aide-session-tui`.
+- Next: land `aide` (0.1.65), hand off; cut `feat/aide-session` from main, merge `tui/aide-session`, build RL-45.

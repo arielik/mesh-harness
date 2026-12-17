@@ -687,7 +687,7 @@ describe("RL-6 AC-16 checks, schema, routes", () => {
 
   it("test_AC16_version", () => {
     // RL-12 AC-12: the release is v0.1.31 (was v0.1.30).
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.64");
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.65");
   });
 
   it("test_AC07_route_table", () => {
@@ -783,7 +783,7 @@ describe("RL-9 AC-18/AC-19 routes and schema", () => {
   });
 
   it("test_AC19_version", () => {
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.64"); // RL-12 AC-12 (was 0.1.30)
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.65"); // RL-12 AC-12 (was 0.1.30)
   });
 
   it("test_AC19_schema_version", () => {
@@ -822,10 +822,50 @@ describe("RL-10 AC-12/AC-13 routes and schema", () => {
   });
 
   it("test_AC13_version", () => {
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.64"); // RL-12 AC-12 (was 0.1.30)
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.65"); // RL-12 AC-12 (was 0.1.30)
   });
 
   it("test_AC13_schema_version", () => {
     expect(HubStore.SCHEMA_VERSION).toBe(15);
+  });
+});
+
+// RL-45 AC-25 (docs/specs/RL-45.md REQ-AS-10): `pnpm schemas` changes the hub API document only by
+// the `role` property of `Session`; `HUB_FEATURES` does not change; the route list test above
+// ("lists exactly the routes the hub serves") passes unchanged, so no hub route is added.
+describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
+  // The SHA-256 of `JSON.stringify` of schemas/hub-api.openapi.json at 0.1.65 (before RL-45).
+  const BEFORE = "eba85e0fc82af32b16d72d90038b1dc4708c525deaeba3ad62377b342cd25052";
+  const FEATURES_0165 = ["agent-compare", "agent-runs", "alert-notify", "changes", "commits", "debrief-auto-close", "debrief-sla", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "pulse-runs", "questions-list", "review-decisions", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
+
+  /** Every schema object of the document that is a `Session` (it has `claudeSessionIds`). */
+  function sessions(v: unknown, out: Record<string, unknown>[] = []): Record<string, unknown>[] {
+    if (v && typeof v === "object") {
+      const o = v as Record<string, unknown>;
+      const props = o.properties as Record<string, unknown> | undefined;
+      if (props && "claudeSessionIds" in props) out.push(o);
+      for (const x of Object.values(o)) sessions(x, out);
+    }
+    return out;
+  }
+
+  it("test_AC25_role_is_the_only_change", async () => {
+    const doc = JSON.parse(read("schemas/hub-api.openapi.json")) as unknown;
+    const found = sessions(doc);
+    expect(found.length).toBeGreaterThan(0);
+    for (const s of found) {
+      const role = (s.properties as Record<string, { enum?: unknown }>).role;
+      expect(role, "Session.role").toBeDefined();
+      expect(role?.enum).toEqual(["aide"]);
+      expect((s.required as string[] | undefined) ?? []).not.toContain("role");
+      delete (s.properties as Record<string, unknown>).role;
+    }
+    const { createHash } = await import("node:crypto");
+    expect(createHash("sha256").update(JSON.stringify(doc)).digest("hex")).toBe(BEFORE);
+  });
+
+  it("test_AC25_HUB_FEATURES_unchanged", async () => {
+    const { HUB_FEATURES } = await import("../src/protocol/index.ts");
+    expect([...HUB_FEATURES]).toEqual(FEATURES_0165);
   });
 });

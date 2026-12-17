@@ -1,0 +1,424 @@
+// RL-44 REQ-AD-3 (docs/specs/RL-44.md): `mesh aide`, `mesh aide status`, `mesh aide notes` and the
+// `pack` row (src/cli/aide-pack-commands.ts). `mesh aide` asks the daemon for a ticket and runs
+// Claude Code in the person's terminal, with mesh's tools only. RL-45 REQ-AS-12 (docs/specs/RL-45.md):
+// `ask`, `start`, `stop`, `restart`, `log`, and `mesh aide` shows a supervised aide that runs.
+
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { createInterface } from "node:readline/promises";
+import { isAbsolute, resolve } from "node:path";
+import { AIDE_ENV_UNSET, claudeVersion, compareVersions, MIN_AIDE_CLAUDE_VERSION, run as runProgram } from "../claude/index.ts";
+import { age, jsonSafe } from "../core/index.ts";
+import { jumpToPane, serverFromEnv } from "../mux/index.ts";
+import { stripUnsafe } from "../protocol/index.ts";
+import { packCommand } from "./aide-pack-commands.ts";
+import { DaemonClient, DaemonHttpError, DaemonUnreachable, type AideTurn } from "./client.ts";
+import type { Command } from "./commands.ts";
+import { loadConfig, NotSetUp, type CliEnv } from "./context.ts";
+import { NOT_RUNNING } from "./status-commands.ts";
+
+export const AIDE_USAGE = [
+  "usage: mesh aide [--dir DIR]     run the aide (Claude Code with mesh's read tools) in this terminal",
+  "       mesh aide status [--json]     the aide's state",
+  "       mesh aide ask [--wait [--timeout S]] <text...>     ask the supervised aide (in tmux)",
+  "       mesh aide start | stop | restart     start, stop or restart the supervised aide",
+  "       mesh aide log [--limit N] [--json]     the aide's last turns",
+  "       mesh aide notes [--confirm <id> | --reject <id>]     the aide's notes and standing instructions",
+  "       mesh aide pack add <dir> | ls | rm <name>     the aide's packs",
+].join("\n");
+
+export interface AideDeps extends CliEnv {
+  /** stdin and stdout are a terminal (default: both `isTTY`). */
+  isTTY?: () => boolean;
+  /** Run Claude Code; resolves to its exit code (default: spawn with stdio inherited). */
+  spawnClaude?: (bin: string, argv: string[], o: { cwd: string; env: Record<string, string | undefined> }) => Promise<number>;
+}
+
+const defaultTTY = () => process.stdin.isTTY === true && process.stdout.isTTY === true;
+
+const defaultSpawn: NonNullable<AideDeps["spawnClaude"]> = (bin, argv, o) =>
+  new Promise((done) => {
+    const child = spawn(bin, argv, { cwd: o.cwd, env: o.env as NodeJS.ProcessEnv, stdio: "inherit" });
+    child.on("error", (e) => {
+      process.stderr.write(`mesh aide: ${e.message}\n`);
+      done(1);
+    });
+    child.on("exit", (code, signal) => done(code ?? (signal === "SIGINT" ? 130 : 1)));
+  });
+
+/** The text of a failed daemon call. */
+function failure(e: unknown): string {
+  if (e instanceof DaemonUnreachable || e instanceof NotSetUp) return NOT_RUNNING;
+  return e instanceof Error ? e.message : String(e);
+}
+
+function daemon(c: CliEnv): DaemonClient {
+  return new DaemonClient(loadConfig(c.paths));
+}
+
+/** `mesh aide ...` (REQ-AD-3). */
+export async function aideCommand(args: readonly string[], deps: AideDeps): Promise<number> {
+  const sub = args[0];
+  if (sub === "ask") return await askSub(args.slice(1), deps);
+  if (sub === "start" || sub === "stop" || sub === "restart") return await stateSub(sub, args.slice(1), deps);
+  if (sub === "log") return await logSub(args.slice(1), deps);
+  if (sub === "status") return await statusSub(args.slice(1), deps);
+  if (sub === "notes") return await notesSub(args.slice(1), deps);
+  if (sub === "pack") return await packCommand(args.slice(1), deps);
+  return await launch(args, deps);
+}
+
+/** `mesh aide [--dir DIR]`. */
+async function launch(args: readonly string[], c: AideDeps): Promise<number> {
+  let dir: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string;
+    if (a === "--dir" && i + 1 < args.length && args[i + 1] !== "") dir = args[++i];
+    else if (a.startsWith("--dir=") && a.length > "--dir=".length) dir = a.slice("--dir=".length);
+    else {
+      c.io.err(AIDE_USAGE);
+      return 2;
+    }
+  }
+  if (!(c.isTTY ?? defaultTTY)()) {
+    c.io.err("mesh aide runs in a terminal");
+    return 2;
+  }
+
+  const bin = c.env.MESH_CLAUDE_BIN || "claude";
+  // A Claude path that is no file: refused before any call to the daemon (RL-44 REQ-AD-3).
+  if (bin.includes("/") && !existsSync(bin)) {
+    c.io.err("claude not found on PATH");
+    return 1;
+  }
+  // RL-45 REQ-AS-12: a supervised aide that runs is shown, not started again in this terminal.
+  if (dir === undefined) {
+    const shown = await showSupervised(c);
+    if (shown !== undefined) return shown;
+  }
+  const v = await claudeVersion(c.runner ?? runProgram, bin);
+  if (!v) {
+    c.io.err("claude not found on PATH");
+    return 1;
+  }
+  if (compareVersions(v, MIN_AIDE_CLAUDE_VERSION) < 0) {
+    c.io.err(`claude ${v} is older than ${MIN_AIDE_CLAUDE_VERSION}, which the aide needs; run: claude update`);
+    return 1;
+  }
+  let reply: Awaited<ReturnType<DaemonClient["aideTicket"]>>;
+  try {
+    reply = await daemon(c).aideTicket({
+      ...(dir !== undefined ? { cwd: isAbsolute(dir) ? dir : resolve(c.cwd, dir) } : {}),
+      claudeVersion: v,
+      claudeConfigDir: c.paths.claudeConfigDir,
+      aideHome: c.paths.aideHome,
+    });
+  } catch (e) {
+    c.io.err(failure(e));
+    return 1;
+  }
+  for (const n of reply.notices) c.io.err(n);
+  const env: Record<string, string | undefined> = { ...process.env, ...c.env };
+  for (const n of AIDE_ENV_UNSET) delete env[n];
+  Object.assign(env, reply.env);
+  // Ctrl+C and Ctrl+\ are for Claude Code: `mesh aide` waits for it and exits with its code.
+  const ignore = () => undefined;
+  process.on("SIGINT", ignore);
+  process.on("SIGQUIT", ignore);
+  try {
+    return await (c.spawnClaude ?? defaultSpawn)(bin, reply.argv.slice(1), { cwd: reply.cwd, env });
+  } finally {
+    process.off("SIGINT", ignore);
+    process.off("SIGQUIT", ignore);
+  }
+}
+
+/** `mesh aide status [--json]` (REQ-AD-15). */
+async function statusSub(args: readonly string[], c: CliEnv): Promise<number> {
+  if (args.some((a) => a !== "--json")) {
+    c.io.err(AIDE_USAGE);
+    return 2;
+  }
+  let s: Record<string, unknown>;
+  try {
+    s = await daemon(c).aideStatus();
+  } catch (e) {
+    c.io.err(failure(e));
+    return 1;
+  }
+  if (args.includes("--json")) {
+    c.io.out(JSON.stringify(s, null, 2));
+    return 0;
+  }
+  const parts = [`state ${String(s.state)}`];
+  if (typeof s.pid === "number") parts.push(`pid ${s.pid}`);
+  if (typeof s.startedAt === "number") parts.push(`since ${new Date(s.startedAt).toISOString().slice(11, 16)}`);
+  if (typeof s.ctxTokens === "number") parts.push(`ctx ${Math.round(s.ctxTokens / 1000)}k`);
+  parts.push(`${String(s.turnsToday ?? 0)} turn${s.turnsToday === 1 ? "" : "s"} today`);
+  const packs = Array.isArray(s.packs) ? (s.packs as string[]) : [];
+  parts.push(`packs: ${packs.length ? packs.join(", ") : "none"}`);
+  // RL-45 REQ-AS-12: the supervised aide's fields, when set.
+  if (typeof s.mode === "string") parts.push(`mode ${s.mode}`);
+  if (typeof s.pane === "string") parts.push(`pane ${s.pane}`);
+  if (typeof s.queued === "number" && s.queued > 0) parts.push(`${s.queued} queued`);
+  if (typeof s.restartAt === "number") parts.push(`starts again at ${hhmm(s.restartAt)} UTC`);
+  c.io.out(parts.join(" · "));
+  const pf = s.preflight as { tmux?: unknown; claude?: unknown } | undefined;
+  if (pf && typeof pf === "object") c.io.out(`tmux ${pf.tmux === true ? "ok" : "missing"} · claude ${typeof pf.claude === "string" ? clean(pf.claude) : "missing"}`);
+  if (typeof s.reason === "string") c.io.out(`! aide: ${clean(s.reason)}`);
+  return 0;
+}
+
+/** A text for the terminal: line by line through `stripUnsafe` (REQ-AS-12). */
+function clean(text: string): string {
+  return text
+    .split("\n")
+    .map((l) => stripUnsafe(l))
+    .join("\n");
+}
+
+/** A text with every line after the first indented by three spaces. */
+function block(label: string, text: string): string {
+  return clean(text)
+    .split("\n")
+    .map((l, i) => (i === 0 ? `${label}${l}` : `   ${l}`))
+    .join("\n");
+}
+
+const FINAL = new Set(["answered", "failed", "expired", "dropped"]);
+
+/** `mesh aide ask [--wait [--timeout S]] <text...>` (REQ-AS-12). */
+async function askSub(args: readonly string[], c: CliEnv): Promise<number> {
+  let wait = false;
+  let timeout: number | undefined;
+  let i = 0;
+  for (; i < args.length; i++) {
+    const a = args[i] as string;
+    if (a === "--wait") wait = true;
+    else if (a === "--timeout" || a.startsWith("--timeout=")) {
+      const v = a === "--timeout" ? args[++i] : a.slice("--timeout=".length);
+      timeout = v !== undefined && /^\d+$/.test(v) ? Number(v) : Number.NaN;
+    } else if (a === "--") {
+      i++;
+      break;
+    } else break;
+  }
+  const text = args.slice(i).join(" ");
+  const len = [...text].length;
+  if (len === 0 || len > 4000 || (timeout !== undefined && (!wait || !Number.isInteger(timeout) || timeout < 1 || timeout > 3600))) {
+    c.io.err(AIDE_USAGE);
+    return 2;
+  }
+  const limit = timeout ?? 120;
+  try {
+    const client = daemon(c);
+    const r = await client.aideAsk(text, "cli", process.pid);
+    if (!wait) {
+      c.io.out(`asked the aide (turn ${r.turn}, ${r.queued ? "queued" : "delivered"}, origin ${r.origin})`);
+      return 0;
+    }
+    const end = Date.now() + limit * 1000;
+    for (;;) {
+      const { turn } = await client.aideTurn(r.turn);
+      if (FINAL.has(turn.state)) {
+        if (turn.state === "answered") {
+          c.io.out(clean(turn.answer ?? ""));
+          return 0;
+        }
+        c.io.err(`the aide did not answer: ${clean(turn.reason ?? turn.state)}`);
+        return 1;
+      }
+      const left = end - Date.now();
+      if (left <= 0) break;
+      await new Promise((done) => setTimeout(done, Math.min(1000, left)));
+    }
+    c.io.err(`no answer within ${limit} s; the turn goes on: mesh aide log`);
+    return 3;
+  } catch (e) {
+    c.io.err(failure(e));
+    return 1;
+  }
+}
+
+/** `mesh aide start`, `stop`, `restart` (REQ-AS-12). */
+async function stateSub(sub: "start" | "stop" | "restart", args: readonly string[], c: CliEnv): Promise<number> {
+  if (args.length > 0) {
+    c.io.err(AIDE_USAGE);
+    return 2;
+  }
+  try {
+    const client = daemon(c);
+    const r = sub === "start" ? await client.aideStart() : sub === "stop" ? await client.aideStop() : await client.aideRestart();
+    const st = await client.aideStatus().catch(() => undefined);
+    const reason = st && st.state === r.state && typeof st.reason === "string" ? `: ${clean(st.reason)}` : "";
+    c.io.out(`aide ${r.state}${reason}`);
+    return 0;
+  } catch (e) {
+    c.io.err(failure(e));
+    return 1;
+  }
+}
+
+/** One turn of `mesh aide log`. */
+function turnLines(t: AideTurn): string[] {
+  const views = t.views.length ? ` · read: ${clean(t.views.join(", "))}` : "";
+  const out = [`#${t.id} ${hhmm(t.at)} ${t.origin} ${t.source ?? "pane"} ${t.state}${views}`];
+  if (typeof t.question === "string") out.push(block("Q: ", t.question));
+  if (typeof t.answer === "string") out.push(block("A: ", t.answer));
+  if (t.reason !== undefined && t.state !== "answered") out.push(block("   ", t.reason));
+  return out;
+}
+
+/** `mesh aide log [--limit N] [--json]` (REQ-AS-12). */
+async function logSub(args: readonly string[], c: CliEnv): Promise<number> {
+  let json = false;
+  let limit = 10;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string;
+    if (a === "--json") json = true;
+    else if (a === "--limit" || a.startsWith("--limit=")) {
+      const v = a === "--limit" ? args[++i] : a.slice("--limit=".length);
+      limit = v !== undefined && /^\d+$/.test(v) ? Number(v) : Number.NaN;
+      if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+        c.io.err(AIDE_USAGE);
+        return 2;
+      }
+    } else {
+      c.io.err(AIDE_USAGE);
+      return 2;
+    }
+  }
+  try {
+    const r = await daemon(c).aideTurns({ limit });
+    if (json) {
+      c.io.out(jsonSafe(JSON.stringify(r, null, 2)));
+      return 0;
+    }
+    if (r.turns.length === 0) {
+      c.io.out("No turns.");
+      return 0;
+    }
+    c.io.out(r.turns.flatMap(turnLines).join("\n"));
+    return 0;
+  } catch (e) {
+    c.io.err(failure(e));
+    return 1;
+  }
+}
+
+/**
+ * `mesh aide` with a supervised aide that runs: show its pane (REQ-AS-12). Undefined: no supervised
+ * aide runs (or no daemon answers), so RL-44's behaviour follows.
+ */
+async function showSupervised(c: AideDeps): Promise<number | undefined> {
+  let s: Record<string, unknown>;
+  try {
+    s = await daemon(c).aideStatus();
+  } catch {
+    return undefined;
+  }
+  if (s.mode !== "supervised" || s.state === "off" || s.state === "stopped" || s.state === "down" || typeof s.pane !== "string") return undefined;
+  const pane = s.pane;
+  const socket = typeof s.tmuxSocket === "string" ? s.tmuxSocket : undefined;
+  const runner = c.runner ?? runProgram;
+  const inside = serverFromEnv(c.env.TMUX || undefined);
+  if (inside && socket !== undefined && inside.socketPath === socket) {
+    return (await jumpToPane(pane, { runner, socketPath: socket })) ? 0 : 1;
+  }
+  const sock = socket !== undefined ? ["-S", socket] : [];
+  await runner("tmux", [...sock, "select-window", "-t", pane], { timeoutMs: 5_000 });
+  const attach = [...sock, "attach-session", "-t", "=mesh"];
+  if (c.runner) return (await c.runner("tmux", attach, {})).code;
+  return await new Promise<number>((done) => {
+    const child = spawn("tmux", attach, { stdio: "inherit" });
+    child.on("error", (e) => {
+      c.io.err(`mesh aide: ${e.message}`);
+      done(1);
+    });
+    child.on("exit", (code) => done(code ?? 1));
+  });
+}
+
+const hhmm = (t: unknown) => (typeof t === "number" ? new Date(t).toISOString().slice(11, 16) : "--:--");
+
+function entryLine(i: Record<string, unknown>): string {
+  const op = i.op === "forget" ? `forget i${String(i.target)}` : "instruct";
+  return `i${String(i.id)}  ${String(i.state).padEnd(7)}  ${op}  ${hhmm(i.at)} UTC  from ${String(i.from)}  ${String(i.text)}`;
+}
+
+async function ask(c: CliEnv, prompt: string): Promise<string | undefined> {
+  if (c.readLine) return await c.readLine(prompt, new AbortController().signal);
+  if (!process.stdin.isTTY) return undefined;
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await rl.question(prompt);
+  } catch {
+    return "";
+  } finally {
+    rl.close();
+  }
+}
+
+/** `mesh aide notes [--confirm <id> | --reject <id>]` (REQ-AD-13). */
+async function notesSub(args: readonly string[], c: CliEnv): Promise<number> {
+  const flag = args[0];
+  const idArg = args[1];
+  const decide = flag === "--confirm" || flag === "--reject";
+  const id = decide && idArg !== undefined && /^i?\d+$/.test(idArg) ? Number(idArg.replace(/^i/, "")) : undefined;
+  if ((args.length > 0 && (!decide || id === undefined)) || args.length > 2) {
+    c.io.err(AIDE_USAGE);
+    return 2;
+  }
+  if (flag === "--confirm" && !c.readLine && !process.stdin.isTTY) {
+    c.io.err("mesh aide notes --confirm asks a question: run it in a terminal");
+    return 2;
+  }
+  try {
+    const client = daemon(c);
+    const data = await client.aideNotes();
+    if (id === undefined) {
+      const now = Date.now();
+      c.io.out("standing instructions:");
+      if (data.instructions.length === 0) c.io.out("  (none)");
+      for (const i of data.instructions) c.io.out(`  ${entryLine(i)}`);
+      c.io.out("notes:");
+      if (data.notes.length === 0) c.io.out("  (none)");
+      for (const n of data.notes) c.io.out(`  n${String(n.id)}  ${typeof n.at === "number" ? age(now - n.at) : "-"}  ${String(n.origin)}  ${String(n.text)}`);
+      return 0;
+    }
+    if (flag === "--reject") {
+      await client.instructionDecide(id, "reject");
+      c.io.out(`rejected i${id}`);
+      return 0;
+    }
+    const entry = data.instructions.find((i) => i.id === id);
+    if (!entry) {
+      c.io.err(`no instruction i${id}`);
+      return 1;
+    }
+    c.io.out(entryLine(entry));
+    if (entry.state !== "pending") {
+      c.io.err(`instruction i${id} is decided already`);
+      return 1;
+    }
+    const answer = await ask(c, "Keep this standing instruction? [y/N] ");
+    if (answer === undefined) return 2;
+    if (!/^(y|yes)$/i.test(answer.trim())) return 1;
+    const r = await client.instructionDecide(id, "keep");
+    c.io.out(r.result === "forgotten" ? `forgot i${String(entry.target)}` : `kept i${id}`);
+    return 0;
+  } catch (e) {
+    c.io.err(e instanceof DaemonHttpError ? e.message : failure(e));
+    return 1;
+  }
+}
+
+/** The `aide` row of the command table. */
+export function aideRow(c: CliEnv): Command {
+  return {
+    name: "aide",
+    summary: "run the aide: Claude Code in this terminal with mesh's read tools (status, notes)",
+    help: AIDE_USAGE,
+    run: (args) => aideCommand(args, c),
+  };
+}

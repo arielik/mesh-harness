@@ -279,7 +279,22 @@ export class SqliteDb implements Db {
  * `migrations[i]` brings the schema from version i to i+1. Use ":memory:" for tests.
  */
 export async function openSyncDb(path: string, migrations: readonly string[]): Promise<SyncDb> {
-  const { DatabaseSync } = (await import("node:sqlite")) as unknown as { DatabaseSync: new (path: string) => DatabaseSync };
+  return openSyncDbNow(await loadSqlite(), path, migrations);
+}
+
+/** The constructor of `node:sqlite` (RL-45: loaded once, so a later open can be synchronous). */
+export type SqliteCtor = new (path: string) => DatabaseSync;
+
+let sqliteCtor: SqliteCtor | undefined;
+
+/** Load `node:sqlite` once. */
+export async function loadSqlite(): Promise<SqliteCtor> {
+  sqliteCtor ??= ((await import("node:sqlite")) as unknown as { DatabaseSync: SqliteCtor }).DatabaseSync;
+  return sqliteCtor;
+}
+
+/** As `openSyncDb`, with the constructor of `loadSqlite` (synchronous). */
+export function openSyncDbNow(DatabaseSync: SqliteCtor, path: string, migrations: readonly string[]): SyncDb {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new SyncDb(new DatabaseSync(path));
   if (path !== ":memory:") db.exec("PRAGMA journal_mode = WAL");

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { secondsText } from "../core/aide-views.ts";
 import { KEY_HEADER, SayResponse, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult } from "../protocol/index.ts";
 
@@ -83,6 +84,19 @@ export class DaemonClient {
   async read(view: string, args: Record<string, string>, format: "text" | "json"): Promise<ReadReply> {
     const q = new URLSearchParams({ ...args, ...(format === "json" ? { format } : {}) }).toString();
     return (await this.call("GET", `/local/read/${encodeURIComponent(view)}${q ? `?${q}` : ""}`, undefined, this.readTimeoutMs)) as ReadReply;
+  }
+
+  /** RL-44 REQ-AD-6: a ticket for one aide launch. */
+  async aideTicket(body: { cwd?: string; claudeVersion: string; claudeConfigDir: string; aideHome: string }): Promise<{ ticket: string; sessionId: string; argv: string[]; env: Record<string, string>; cwd: string; notices: string[] }> {
+    return (await this.call("POST", "/local/aide/ticket", body)) as { ticket: string; sessionId: string; argv: string[]; env: Record<string, string>; cwd: string; notices: string[] };
+  }
+
+  /**
+   * RL-44 REQ-AD-15: the reply of `GET /local/aide` as the daemon sends it, with no field removed
+   * (`mesh aide status --json` prints it). `aide()` gives the same reply, checked.
+   */
+  async aideStatus(): Promise<Record<string, unknown>> {
+    return (await this.call("GET", "/local/aide")) as Record<string, unknown>;
   }
 
   async health(): Promise<{ ok: boolean; sessions: number }> {
@@ -196,7 +210,153 @@ export class DaemonClient {
   async runs(): Promise<RunFile[]> {
     return ((await this.call("GET", "/local/runs")) as { runs?: RunFile[] }).runs ?? [];
   }
+
+  // ----- RL-45 begin (docs/specs/RL-45.md REQ-TU-1): the aide routes. -----
+  // `aide`, `aideNotes` and `instructionDecide` are RL-44 routes (REQ-AD-13, REQ-AD-15), checked with
+  // the schemas of this block. `mesh aide notes` uses them too (RL-45-diff-tui r3 M1).
+
+  /** Parse a reply with `schema`; a reply that does not parse is a 502 (REQ-TU-1). */
+  private parsed<T>(schema: z.ZodType<T>, body: unknown, path: string): T {
+    const r = schema.safeParse(body);
+    if (!r.success) throw new DaemonHttpError(502, `the daemon's reply to ${path} does not parse`, { error: r.error.message });
+    return r.data;
+  }
+
+  /** RL-44 REQ-AD-15 and RL-45 REQ-AS-9: `GET /local/aide`. */
+  async aide(): Promise<AideView> {
+    return this.parsed(AideView, await this.aideStatus(), "/local/aide");
+  }
+
+  /** RL-44 REQ-AD-13: `GET /local/aide/notes`. */
+  async aideNotes(): Promise<AideNotes> {
+    return this.parsed(AideNotes, await this.call("GET", "/local/aide/notes"), "/local/aide/notes");
+  }
+
+  /** RL-44 REQ-AD-13: keep or reject a pending standing instruction. */
+  async instructionDecide(id: number, decision: "keep" | "reject"): Promise<AideDecision> {
+    return this.parsed(AideDecision, await this.call("POST", "/local/aide/instruction-decide", { id, decision }), "/local/aide/instruction-decide");
+  }
+
+  /** REQ-AS-5: ask the aide. `pid`: the asking process, for the origin (C-7). */
+  async aideAsk(text: string, source: "tui" | "cli", pid?: number): Promise<AideAskReply> {
+    return this.parsed(AideAskReply, await this.call("POST", "/local/aide/ask", { text, source, ...(pid !== undefined ? { pid } : {}) }), "/local/aide/ask");
+  }
+
+  /** REQ-AS-9: the turns with `id > since`, the newest `limit` of them, oldest first. */
+  async aideTurns(o: { since?: number; limit?: number } = {}): Promise<{ turns: AideTurn[] }> {
+    const q = new URLSearchParams({ ...(o.since !== undefined ? { since: String(o.since) } : {}), ...(o.limit !== undefined ? { limit: String(o.limit) } : {}) }).toString();
+    return this.parsed(AideTurns, await this.call("GET", `/local/aide/turns${q ? `?${q}` : ""}`), "/local/aide/turns");
+  }
+
+  /** REQ-AS-9: one turn; 404 `turn-unknown`. */
+  async aideTurn(id: number): Promise<{ turn: AideTurn }> {
+    return this.parsed(AideTurnReply, await this.call("GET", `/local/aide/turns/${id}`), "/local/aide/turns/:id");
+  }
+
+  /** REQ-AS-9: start the supervised aide. */
+  async aideStart(): Promise<{ state: AideState }> {
+    return this.parsed(AideStateReply, await this.call("POST", "/local/aide/start"), "/local/aide/start");
+  }
+
+  /** REQ-AS-9: stop the supervised aide. */
+  async aideStop(): Promise<{ state: AideState }> {
+    return this.parsed(AideStateReply, await this.call("POST", "/local/aide/stop"), "/local/aide/stop");
+  }
+
+  /** REQ-AS-9: restart the supervised aide at its next idle moment. */
+  async aideRestart(): Promise<{ state: AideState }> {
+    return this.parsed(AideStateReply, await this.call("POST", "/local/aide/restart"), "/local/aide/restart");
+  }
+
+  /** REQ-AS-8: is `pid` (or one of its ancestors) a live session of this daemon. */
+  async inSession(pid: number): Promise<{ inSession: boolean; sid?: string | undefined }> {
+    return this.parsed(InSessionReply, await this.call("GET", `/local/in-session?pid=${encodeURIComponent(String(pid))}`), "/local/in-session");
+  }
 }
+
+/** RL-45 REQ-TU-1: the state names of `GET /local/aide` (REQ-AS-9). */
+export const AideState = z.enum(["off", "stopped", "starting", "idle", "working", "suspended", "terminal", "down"]);
+export type AideState = z.infer<typeof AideState>;
+
+/** RL-45 REQ-AS-9: a turn of the aide. `question` and `answer` are null when retention removed them. */
+export const AideTurn = z.object({
+  id: z.number().int(),
+  at: z.number(),
+  origin: z.enum(["person", "agent"]),
+  source: z.enum(["tui", "cli", "restart"]).optional(),
+  question: z.string().nullish(),
+  answer: z.string().nullish(),
+  state: z.enum(["queued", "running", "answered", "failed", "expired", "dropped"]),
+  views: z.array(z.string()),
+  startedAt: z.number().optional(),
+  endedAt: z.number().optional(),
+  reason: z.string().optional(),
+  askedFrom: z.string().optional(),
+});
+export type AideTurn = z.infer<typeof AideTurn>;
+
+/**
+ * RL-44 REQ-AD-15 `GET /local/aide`, with the additions of RL-45 REQ-AS-9 (all optional, so the reply
+ * of an RL-44 daemon parses). `maxContext` and `digest` are read when a daemon gives them.
+ */
+export const AideView = z.object({
+  enabled: z.boolean(),
+  state: AideState,
+  reason: z.string().optional(),
+  sid: z.string().optional(),
+  pane: z.string().optional(),
+  cwd: z.string().optional(),
+  ctxTokens: z.number().optional(),
+  startedAt: z.number().optional(),
+  turnsToday: z.number(),
+  wakes: z.object({ hour: z.number(), day: z.number(), usedHour: z.number(), usedDay: z.number() }).optional(),
+  packs: z.array(z.string()),
+  openProposals: z.number(),
+  maxContext: z.number().optional(),
+  digest: z.string().optional(),
+  mode: z.enum(["terminal", "supervised"]).optional(),
+  tmuxSocket: z.string().optional(),
+  queued: z.number().optional(),
+  turn: z.object({ id: z.number(), startedAt: z.number() }).optional(),
+  lastTurn: z.object({ id: z.number(), state: AideTurn.shape.state, endedAt: z.number().optional() }).optional(),
+  restartAt: z.number().optional(),
+  notices: z.array(z.string()).optional(),
+  preflight: z.object({ tmux: z.boolean(), claude: z.string().optional(), claudeOk: z.boolean() }).optional(),
+});
+export type AideView = z.infer<typeof AideView>;
+
+/** RL-44 REQ-AD-13: a standing instruction (pending or kept). */
+export const AideInstruction = z.object({
+  id: z.number().int(),
+  op: z.enum(["instruct", "forget"]),
+  text: z.string(),
+  target: z.number().int().optional(),
+  at: z.number(),
+  from: z.enum(["person", "agent"]),
+  state: z.enum(["pending", "kept"]),
+});
+export type AideInstruction = z.infer<typeof AideInstruction>;
+
+/** RL-44 REQ-AD-13 `GET /local/aide/notes`. */
+export const AideNotes = z.object({
+  instructions: z.array(AideInstruction),
+  notes: z.array(z.object({ id: z.number().int(), text: z.string(), origin: z.enum(["person", "agent"]), after: z.array(z.string()), at: z.number() })),
+});
+export type AideNotes = z.infer<typeof AideNotes>;
+
+/** RL-44 REQ-AD-13: the reply of `POST /local/aide/instruction-decide`. */
+export const AideDecision = z.object({ instruction: AideInstruction, result: z.enum(["kept", "forgotten", "rejected"]).optional() });
+export type AideDecision = z.infer<typeof AideDecision>;
+
+/** RL-45 REQ-AS-5: the reply of `POST /local/aide/ask`. */
+export const AideAskReply = z.object({ turn: z.number().int(), origin: z.enum(["person", "agent"]), queued: z.boolean() });
+export type AideAskReply = z.infer<typeof AideAskReply>;
+
+const AideTurns = z.object({ turns: z.array(AideTurn) });
+const AideTurnReply = z.object({ turn: AideTurn });
+const AideStateReply = z.object({ state: AideState });
+const InSessionReply = z.object({ inSession: z.boolean(), sid: z.string().optional() });
+// ----- RL-45 end -----
 
 /** RL-33: the `reason` of a 409 from `POST /local/update-check`, when it is one. */
 export function updateCheckOffReason(e: unknown): UpdateCheckOffReason | undefined {

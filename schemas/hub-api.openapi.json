@@ -1078,6 +1078,12 @@
                             "since",
                             "steps"
                           ]
+                        },
+                        "role": {
+                          "type": "string",
+                          "enum": [
+                            "aide"
+                          ]
                         }
                       },
                       "required": [

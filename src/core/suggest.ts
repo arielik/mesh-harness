@@ -111,7 +111,7 @@ export function suggest(input: SuggestInput): Suggestion[] {
     if (!repo && !input.any) continue;
     const idleSessions = visible
       .map((v) => v.session)
-      .filter((s) => s.state === "idle" && !s.step && !s.launching && (repos.length === 0 || (s.repo !== undefined && repos.some((r) => repoMatches(s.repo as Repo, r)))));
+      .filter((s) => s.state === "idle" && !s.step && !s.launching && s.role !== "aide" && (repos.length === 0 || (s.repo !== undefined && repos.some((r) => repoMatches(s.repo as Repo, r)))));
     idleSessions.sort((a, b) => inW(b.labels).length - inW(a.labels).length || b.lastEventAt - a.lastEventAt || cmp(a.sid, b.sid));
     const best = idleSessions[0];
     const base = {
