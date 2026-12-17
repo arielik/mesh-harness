@@ -2,6 +2,7 @@
 export { listAgents } from "./agents.ts";
 export { isToolShell, toolShells } from "./shells.ts";
 export { procState, stoppedPids } from "./proc-state.ts";
+export { ancestors, parsePsTable, type AncestryDeps } from "./proc-ancestry.ts";
 export { attachCommand, stopBackground, wakeBackground, type WakeResult } from "./background.ts";
 export { run, type RunOptions, type RunResult, type Runner } from "./exec.ts";
 export {
