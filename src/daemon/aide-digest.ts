@@ -472,7 +472,17 @@ export class AideDigests {
       }
     }
     const wake: DigestWake = { usedHour: use.usedHour, hour: cfg.wakes.hour, usedDay: use.usedDay, day: cfg.wakes.day };
-    const turn = await sup.openDigest(d2.text, wake);
+    let turn: number;
+    try {
+      turn = await sup.openDigest(d2.text, wake);
+    } catch (e) {
+      // The turn or the ask did not open (a store error): back to pending, as a refused start.
+      if (!this.live(d)) return;
+      this.delivering = undefined;
+      this.pending = p;
+      this.gateReason = `the digest turn did not open: ${errText(e)}`;
+      return;
+    }
     if (!this.live(d)) {
       // A gate held while the turn and the ask were opened: the ask ends `dropped` with its reason.
       sup.endDigest(turn, "dropped", d.dropped ?? DIGESTS_OFF);

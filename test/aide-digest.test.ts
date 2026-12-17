@@ -32,18 +32,23 @@ afterEach(async () => {
 const kinds = (lines: string[]) => lines.map((l) => l.split(" ")[1]);
 
 type Fn = (...a: unknown[]) => Promise<unknown>;
+/** The daemon's aide supervisor, found as in `Dg.spyStarts`. */
+const supOf = (x: Dg) => Object.values(x.p.daemon as unknown as Record<string, unknown>).find((v) => v !== null && typeof v === "object" && typeof (v as Record<string, unknown>).startSupervised === "function") as Record<string, Fn>;
 /**
  * RL-47-diff r1 M1: hold the supervisor's `name` (`startSupervised` or `openDigest`) until the test
- * calls `release()`; then the real method runs. The supervisor is found as in `Dg.spyStarts`.
+ * calls `release()`; then the real method runs. With `after`, the real method runs first and its
+ * result is held (RL-47-diff r2 N2). The supervisor is found as in `Dg.spyStarts`.
  */
-function holdSup(x: Dg, name: "startSupervised" | "openDigest"): { release: () => void; calls: unknown[][] } {
-  const sup = Object.values(x.p.daemon as unknown as Record<string, unknown>).find((v) => v !== null && typeof v === "object" && typeof (v as Record<string, unknown>).startSupervised === "function") as Record<string, Fn>;
+function holdSup(x: Dg, name: "startSupervised" | "openDigest", after = false): { release: () => void; calls: unknown[][] } {
+  const sup = supOf(x);
   const real = (sup[name] as Fn).bind(sup);
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
   const spy = vi.spyOn(sup, name).mockImplementation(async (...a: unknown[]) => {
-    await held;
-    return real(...a);
+    if (!after) await held;
+    const r = await real(...a);
+    if (after) await held;
+    return r;
   });
   return { release, calls: spy.mock.calls };
 }
@@ -280,6 +285,25 @@ describe("RL-47 AC-2 no digest while a gate holds", { timeout: 120_000 }, () => 
     expect((await x.digest()).pending).toBe(false);
     await x.after(15_000);
     expect(x.digestPastes()).toEqual([]);
+  });
+
+  it("test_AC2_a_throw_while_the_digest_turn_opens_puts_the_digest_back_to_pending", async () => {
+    // RL-47-diff r2 N1: the open fails once (a store error); the digest is pending with the reason,
+    // and the next tick delivers it.
+    await firstLook();
+    const x = d as Dg;
+    const spy = vi.spyOn(supOf(x), "openDigest").mockRejectedValueOnce(new Error("disk I/O error"));
+    await x.set("w1", "needs_you");
+    await x.after(15 * MIN);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(x.digestPastes()).toEqual([]);
+    expect(await x.digestTurns()).toEqual([]);
+    expect((await x.digest()).pending).toBe(true);
+    expect(await x.reason()).toBe("the digest turn did not open: disk I/O error");
+    await x.after(15_000);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(x.digestPastes()).toHaveLength(1);
+    expect(withSession(x.lastDigest(), "w1")).toHaveLength(1);
   });
 });
 
@@ -816,6 +840,32 @@ describe("RL-47 AC-11 the digest is pasted, never a Stop reply", { timeout: 120_
     expect(await x.digestRows("SELECT * FROM wake")).toEqual([]);
   });
 
+  it("test_AC11_a_queued_digest_ask_is_not_pasted_within_2_minutes_after_a_person_turn", async () => {
+    // RL-47-diff r2 N2: the delivery passes a digest ask over while send gate 3 holds. The person
+    // types a prompt in the aide's pane while the digest ask waits: no person's ask is queued, so
+    // only the ask choice of the delivery holds the digest back.
+    const deps = (d0: Dg) => d0.p.daemon.deps as unknown as Record<string, unknown>;
+    await firstLook();
+    const x = d as Dg;
+    const paste = deps(x).paste;
+    x.s.dep("paste", async () => false);
+    await x.set("w1", "needs_you");
+    await x.after(15 * MIN);
+    expect((await x.digestTurns())[0].state).toBe("queued");
+    const a = x.a as NonNullable<Dg["a"]>;
+    await x.aide("busy");
+    await x.s.prompt(a, "hello");
+    await x.s.stopHook(a, "hi");
+    x.s.dep("paste", paste);
+    await x.idle();
+    await x.after(15_000);
+    expect(x.digestPastes()).toEqual([]);
+    expect((await x.digestTurns())[0].state).toBe("queued");
+    await x.after(2 * MIN);
+    expect(x.digestPastes()).toEqual([]);
+    expect((await x.digestTurns())[0]).toMatchObject({ state: "expired", reason: NOT_DELIVERED });
+  });
+
   it("test_AC11_an_agent_ask_behind_a_waiting_digest_ask_is_the_next_Stop_reply", async () => {
     const x = await waiting();
     const a = x.a as NonNullable<Dg["a"]>;
@@ -1130,6 +1180,26 @@ describe("RL-47 AC-13 a digest starts the aide only after a first use or an idle
     await x.tick();
     expect(x.digestPastes()).toHaveLength(1);
     expect(withSession(x.lastDigest(), "w1")).toHaveLength(1);
+  });
+
+  it("test_AC13_a_person_ask_queued_when_the_start_ends_opens_no_digest_turn", async () => {
+    // RL-47-diff r2 N2: send gate 3 runs again just after the start. The start has opened the
+    // window, so the person's ask does not join it and is queued at once; when the start ends, the
+    // digest goes back to pending and no digest turn is opened.
+    const x = await idleStopped();
+    const h = holdSup(x, "startSupervised", true);
+    const opens = vi.spyOn(supOf(x), "openDigest");
+    await x.set("w1", "needs_you");
+    await x.after(15 * MIN);
+    const asked = x.s.asked("what is on me");
+    await sleep(50);
+    h.release();
+    expect((await asked).origin).toBe("person");
+    await sleep(100);
+    expect(opens).not.toHaveBeenCalled();
+    expect(await x.digestTurns()).toEqual([]);
+    expect(await x.reason()).toBe(PERSON_FIRST);
+    expect((await x.digest()).pending).toBe(true);
   });
 
   it("test_AC13_a_terminal_aide_live_gets_no_digest_and_no_window_opens", async () => {
