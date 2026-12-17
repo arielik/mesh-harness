@@ -243,8 +243,12 @@ export class HubLink {
     this.deps.store.outboxAdd(e.id, e.at, value);
   }
 
+  /** RL-46: how many times the link went offline (a check sees whether it went offline while it ran). */
+  offlineMarks = 0;
+
   private markOffline(c: Credentials, e: unknown): HubRpcError {
     const now = this.deps.now();
+    this.offlineMarks++;
     if (this.status !== "offline") {
       this.offlineSince = now;
       this.probeBackoff = PROBE_MIN_MS;
@@ -265,7 +269,7 @@ export class HubLink {
    * One call to the hub. While offline it fails at once unless `probe` is set and a probe is due
    * (the background flush probes; tool calls never wait on a dead hub).
    */
-  async rpc<T>(method: "GET" | "POST", path: string, body?: unknown, idemKey?: string, opts: { probe?: boolean; force?: boolean; strictJson?: boolean } = {}): Promise<T> {
+  async rpc<T>(method: "GET" | "POST", path: string, body?: unknown, idemKey?: string, opts: { probe?: boolean; force?: boolean; strictJson?: boolean; headers?: Record<string, string> } = {}): Promise<T> {
     const c = this.credentials();
     if (!c) throw new HubRpcError(401, "not logged in to a hub; run: mesh login");
     if (this.status === "offline" && !opts.force && !(opts.probe && this.deps.now() >= this.nextProbeAt)) throw this.offlineError(c);
@@ -273,7 +277,8 @@ export class HubLink {
     try {
       res = await this.fetch(c.hub + path, {
         method,
-        headers: { authorization: `Bearer ${c.token}`, "content-type": "application/json", ...(idemKey ? { [IDEMPOTENCY_HEADER]: idemKey } : {}) },
+        // RL-46 REQ-PR-10: `headers` adds request headers (the aide's mark `x-mesh-proposed-by`).
+        headers: { ...opts.headers, authorization: `Bearer ${c.token}`, "content-type": "application/json", ...(idemKey ? { [IDEMPOTENCY_HEADER]: idemKey } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         signal: AbortSignal.timeout(this.deps.timeoutMs ?? 10_000),
       });

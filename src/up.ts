@@ -153,6 +153,17 @@ export function upCommand(deps: UpDeps): Command {
           },
           // MM-3: an auto offer with no idle session under `assignments: launch` starts one.
           launchStep: (repo, step) => spawnDetached(self[0] as string, [self[1] as string, "run", repo, "--step", step, "--no-tui"]),
+          // RL-46 REQ-PR-9: a confirmed `run` proposal: `mesh run <checkout folder> ... --no-tui`, detached.
+          launchRun: (r) =>
+            spawnDetached(self[0] as string, [
+              self[1] as string,
+              "run",
+              r.repo,
+              ...(r.step !== undefined ? ["--step", r.step] : []),
+              ...(r.prompt !== undefined ? ["--prompt", r.prompt] : []),
+              ...(r.label !== undefined ? ["--label", r.label] : []),
+              "--no-tui",
+            ]),
           // RL-1: headless steps run as `claude -p` under <stateDir>/runs.
           headless: processRunner,
           runsDir: `${p.stateDir}/runs`,

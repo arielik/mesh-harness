@@ -176,6 +176,12 @@ export interface DaemonDeps {
    */
   launchStep?(repo: string, step: string): Promise<{ ok: boolean; error?: string }>;
   /**
+   * RL-46 REQ-PR-9: start a new session for a confirmed `run` proposal: `mesh run <repo> [--step S]
+   * [--prompt P] [--label L] --no-tui`, detached. `repo` is the checkout folder. Without it a `run`
+   * is not proposable (`no-launcher`).
+   */
+  launchRun?(r: { repo: string; step?: string | undefined; prompt?: string | undefined; label?: string | undefined }): Promise<{ ok: boolean; error?: string }>;
+  /**
    * RL-33: shut down as on SIGTERM and re-execute this process on the installed mesh
    * (`POST /local/restart`). Given by the daemon wiring (src/up.ts); without it the route is 501.
    */
