@@ -218,12 +218,24 @@ export class Pk {
     return win.argv[i + 1] as string;
   }
 
-  /** Bind the newest window of the box: its Claude sends `SessionStart` with the launch's uuid from the pane. */
+  /**
+   * Bind the newest window of the box: its Claude sends `SessionStart` with the launch's uuid from the
+   * pane. Then the reconciler sees the role session idle (`claude agents --json`): RL-45 pastes an ask
+   * only into a pane whose prompt a fresh observation shows free (`promptIsFree`), as the RL-45 kit
+   * does (test/helpers/aide-session-kit.ts `idle`).
+   */
   async bind(b: Box, pid: number): Promise<void> {
     const win = b.windows.at(-1);
     expect(win, "a window").toBeDefined();
     const w = win as Window;
     await this.w.hook(b.p, "SessionStart", pid, { session_id: this.sessionId(w), cwd: w.cwd, source: "startup" }, { tmuxPane: w.pane });
+    await this.observeIdle(b, pid, w);
+  }
+
+  /** A fresh observation: the role session `pid` of the window `w` is idle; then a reconcile (it delivers). */
+  async observeIdle(b: Box, pid: number, w: Window = b.windows.at(-1) as Window): Promise<void> {
+    b.p.agents = [{ kind: "interactive", pid, cwd: w.cwd, sessionId: this.sessionId(w), status: "idle", name: "aide" }] as unknown as typeof b.p.agents;
+    await b.p.daemon.reconcile();
     await this.settle();
   }
 
@@ -254,6 +266,28 @@ export class Pk {
     await this.stopHook(b, pid);
     await this.until(async () => (await this.state(b)).state === "idle", "the aide idle");
     return a.json.turn as number;
+  }
+
+  /**
+   * The hub as a hub of `aide-digest` answers this box (a hub older than RL-48): a claim, a move
+   * and a release answer 404 with no code (the request is recorded, the hub never sees it), and a
+   * sync reply has no `aide` key. For every request from now on.
+   */
+  olderHub(b: Box): void {
+    const link = b.p.daemon.link as unknown as { deps: { fetch?: typeof fetch } };
+    const inner = link.deps.fetch ?? fetch;
+    link.deps.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (PIN_PATH.test(path)) {
+        b.p.requests.push({ method: init?.method ?? "GET", path, key: null });
+        return new Response(JSON.stringify({ error: "not found" }), { status: 404, headers: { "content-type": "application/json" } });
+      }
+      const res = await inner(url, init);
+      if (path !== "/v1/sync" || !res.ok) return res;
+      const body = (await res.json()) as Json;
+      delete body.aide;
+      return new Response(JSON.stringify(body), { status: res.status, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
   }
 
   /** The box's link offline (its requests fail) and known offline by the link. */

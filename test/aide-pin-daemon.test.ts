@@ -268,16 +268,15 @@ describe("RL-48 AC-4 daemon: the local rule", { timeout: 30_000 }, () => {
     k = await Pk.start();
     const A = await k.box("desk");
     const B = await k.box("lap");
-    A.p.failOnce(/^\/v1\/machines\/[^/]+\/aide$/, 404);
+    // The hub is older than RL-48 for this machine: every claim is 404 with no code, and no sync
+    // reply has the `aide` key (also the syncs of the reconciles while the aide starts).
+    k.olderHub(A);
     await k.idleAide(A, 4203);
     expect(A.windows).toHaveLength(1);
     expect((await k.state(A)).pin).toStrictEqual({ state: "local", reason: "the hub has no aide pin" });
     // The other machine holds the pin on the hub, but the hub's sync replies have no `aide` key.
     expect((await k.hubClaim(B)).status).toBe(200);
-    for (let i = 0; i < 3; i++) {
-      A.p.rawReplyOnce(/^\/v1\/sync$/, 200, JSON.stringify({ accepted: 0, share: "all" }));
-      await k.sync(A);
-    }
+    for (let i = 0; i < 3; i++) await k.sync(A);
     await k.settle(300);
     expect(A.p.signals).toStrictEqual([]);
     expect(A.killed).toStrictEqual([]);
@@ -538,16 +537,18 @@ describe("RL-48 AC-10 the claim runs for every start", { timeout: 60_000 }, () =
   });
 
   it("test_AC10_cause_restart_on_the_holder_one_claim_no_event", async () => {
-    k = await Pk.start();
+    k = await Pk.start({ fakeTimers: true });
     const A = await k.box("desk");
     await k.idleAide(A, 4501);
     const events = (await k.pinnedEvents()).length;
     const n0 = A.p.requests.length;
     expect((await k.local(A, "POST", "/local/aide/restart", {})).status).toBe(200);
-    // The notes turn, then End, then the new start.
+    // The notes turn (at the supervisor's minute check, RL-45 REQ-AS-3), then End, then the new start.
+    await k.advance(MIN);
     await k.until(() => A.p.pastes.some((x) => x.text.startsWith("MESH: from mesh")), "the notes ask");
     expect(k.pinCalls(A, n0)).toStrictEqual([]);
     await k.stopHook(A, 4501, "ready");
+    await k.advance(1_000);
     await k.until(() => A.windows.length === 2, "the new window");
     expect(k.pinCalls(A, n0)).toStrictEqual([k.claimPath(A)]);
     expect(await k.pinnedEvents()).toHaveLength(events);
