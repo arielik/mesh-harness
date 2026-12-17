@@ -586,3 +586,39 @@ describe("RL-37: suspended processes and duplicate records", () => {
     expect(applyObservation(sessions, [entry({ pid: 500, sessionId: undefined })], ctx(3)).sessions.filter((s) => s.agent === "opencode" && s.state !== "ended")).toHaveLength(2);
   });
 });
+
+// RL-45 AC-21 (docs/specs/RL-45.md REQ-AS-10, REQ-AS-7): `findSession("aide")` and the `Stop` rule of
+// a session with `role: "aide"`. The role is set on a copy here (only the daemon sets it).
+describe("RL-45 AC-21 the role session", () => {
+  const withRole = (s: Session): Session => ({ ...s, role: "aide" }) as Session;
+
+  it("test_AC21_findSession_aide_returns_the_role_session_first", () => {
+    counter = 0;
+    let sessions: Session[] = [];
+    for (const [pid, id, cwd] of [
+      [101, "c-named", "/work/one"],
+      [102, "c-repo", "/work/aide"],
+      [103, "c-role", "/srv/aide-home"],
+    ] as const) {
+      sessions = applyHook(sessions, hook("SessionStart", pid, { pid, claudeSessionId: id, cwd }), ctx(pid)).sessions;
+    }
+    const [named, inRepo, role] = sessions as [Session, Session, Session];
+    sessions = [{ ...named, name: "aide" }, { ...inRepo, repo: { id: "git.example.com/org/aide", name: "aide" } }, withRole(role)];
+    expect(findSession(sessions, "aide")?.sid).toBe(role.sid);
+    expect(findSession(sessions, "AIDE")?.sid).toBe(role.sid);
+    // Control: with no live role session the selector matches as before.
+    const noRole = sessions.map((s) => (s.sid === role.sid ? { ...s, state: "ended" as const } : s));
+    expect(findSession(noRole, "aide")?.sid).not.toBe(role.sid);
+  });
+
+  it("test_AC21_stop_with_a_question_leaves_the_aide_idle", () => {
+    counter = 0;
+    let sessions = applyHook([], hook("SessionStart", 1, { source: "startup" }), ctx(1)).sessions;
+    sessions = applyHook(sessions, hook("UserPromptSubmit", 2), ctx(2)).sessions;
+    const control = applyHook(sessions, hook("Stop", 3, { lastAssistantMessage: "Red or blue?" }), ctx(3)).sessions;
+    expect(only(control)).toMatchObject({ state: "needs_you", needs: "question" });
+    const aide = applyHook(sessions.map(withRole), hook("Stop", 3, { lastAssistantMessage: "Red or blue?" }), ctx(3)).sessions;
+    expect(only(aide).state).toBe("idle");
+    expect((only(aide) as Session & { role?: string }).role).toBe("aide");
+  });
+});

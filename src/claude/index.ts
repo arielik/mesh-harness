@@ -2,6 +2,7 @@
 export { listAgents } from "./agents.ts";
 export { isToolShell, toolShells } from "./shells.ts";
 export { procState, stoppedPids } from "./proc-state.ts";
+export { ancestors, parsePsTable, type AncestryDeps } from "./proc-ancestry.ts";
 export { attachCommand, stopBackground, wakeBackground, type WakeResult } from "./background.ts";
 export { run, type RunOptions, type RunResult, type Runner } from "./exec.ts";
 export {
@@ -21,7 +22,7 @@ export {
   type HookTarget,
 } from "./installer.ts";
 export { claudeVersion, compareVersions, MIN_AIDE_CLAUDE_VERSION, MIN_CLAUDE_VERSION, parseVersion } from "./version.ts";
-export { AIDE_ENV_UNSET, aideArgv, aideDenyRules, charterText, writeAideFiles, type AideFilesInput, type AideLaunchPack } from "./aide.ts";
+export { AIDE_ENV_UNSET, aideArgv, aideDenyRules, aideWindowArgv, charterText, writeAideFiles, type AideFilesInput, type AideLaunchPack } from "./aide.ts";
 export { installSkill, skillStatus, uninstallSkill, type SkillStatus } from "./skill.ts";
 export { claudeMdInstalled, installClaudeMd, installMcp, MCP_NAME, mcpInstalled, uninstallClaudeMd, uninstallMcp } from "./extras.ts";
 export { computeHarness } from "./harness.ts";

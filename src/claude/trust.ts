@@ -12,8 +12,10 @@ export function claudeStatePath(env: Record<string, string | undefined> = proces
 }
 
 /**
- * Has the person accepted the trust prompt for this folder? Trust is recorded per folder (a trusted
- * parent does not count). `undefined` when Claude's state can't be read.
+ * Has the person accepted the trust prompt for this folder? It reads the record of this folder only.
+ * Claude Code 2.1.314 to 2.1.350 does not ask about a new folder under a trusted parent (RL-45 spike
+ * S-f), so this function can answer `false` for a folder that Claude does not ask about. `undefined`
+ * when Claude's state can't be read.
  */
 export function folderTrusted(dir: string, statePath = claudeStatePath()): boolean | undefined {
   if (!existsSync(statePath)) return undefined;

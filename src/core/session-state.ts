@@ -243,7 +243,8 @@ export function applyHook(sessions: Session[], ev: HookEvent, ctx: Ctx): Result 
       const msg = preview(ev.lastAssistantMessage);
       if (msg !== undefined) s.lastMessage = msg;
       if (ev.shells !== undefined) setShells(s, ev.shells);
-      if (s.asked || endsWithQuestion(ev.lastAssistantMessage)) setNeeds(s, "question");
+      // RL-45 REQ-AS-7: the aide's question in its answer does not need the person.
+      if (s.role !== "aide" && (s.asked || endsWithQuestion(ev.lastAssistantMessage))) setNeeds(s, "question");
       // The turn ended with a command still running (sent to the background): still at work.
       else if (runsShells(s)) setWorking(s);
       else setIdle(s);
@@ -629,6 +630,11 @@ export function findSession(sessions: Session[], selector: string): Session | un
   const q = selector.toLowerCase();
   // RL-37: a suspended session loses to a running one of the same name (names are often reused).
   const live = sessions.filter((s) => s.state !== "ended").sort((a, b) => Number(a.suspended === true) - Number(b.suspended === true));
+  // RL-45 REQ-AS-10: `aide` names the live role session before any other match.
+  if (q === "aide") {
+    const role = live.find((s) => s.role === "aide");
+    if (role) return role;
+  }
   const exact = (s: Session) =>
     s.sid === selector ||
     s.bgId === selector ||

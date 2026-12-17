@@ -79,6 +79,10 @@ export interface AkOptions {
   users?: string[];
   /** The daemon's `meshCommand` (default `MESH_CMD`). The opt-in run of AC-7 gives the built `dist/main.mjs`. */
   meshCommand?: string[];
+  /** RL-45: more daemon deps (the fakes of the supervised aide), over the kit's own. */
+  deps?: Record<string, unknown>;
+  /** RL-45: run on the World before the daemon starts (e.g. to set `w.after`). */
+  beforeDaemon?: (w: Relay["w"]) => void;
 }
 
 export class Ak {
@@ -99,6 +103,7 @@ export class Ak {
   static async start(o: AkOptions = {}): Promise<Ak> {
     const k = new Ak();
     k.r = await Relay.start(["ann", ...(o.users ?? [])]);
+    o.beforeDaemon?.(k.r.w);
     // The daemon's paths are made before World.person starts the daemon.
     const base = mkdtempSync(join(tmpdir(), "mesh-aide-"));
     const paths: AidePaths = {
@@ -118,7 +123,7 @@ export class Ak {
       shareSessions: "all",
       daemonExtra: {
         options: { paths: { ...resolvePaths({ MESH_CONFIG_DIR: paths.configDir, MESH_STATE_DIR: paths.stateDir, CLAUDE_CONFIG_DIR: paths.claudeConfigDir }, base), ...paths } },
-        deps: { readAideConfig: () => k.rawAide(), meshCommand: o.meshCommand ?? MESH_CMD },
+        deps: { readAideConfig: () => k.rawAide(), meshCommand: o.meshCommand ?? MESH_CMD, ...(o.deps ?? {}) },
       },
     });
     k.writeConfig();

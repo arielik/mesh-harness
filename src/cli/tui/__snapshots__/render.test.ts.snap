@@ -1,5 +1,145 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
+exports[`RL-45 AC-9 renderAide > no turn at 80 columns (snapshot) 1`] = `
+"mesh 0.0.0 · ariel
+
+› AIDE idle · ctx 41k of 150k · today: 3 turns · packs: none
+TURNS
+  No questions yet. Press t to ask.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+t ask · ↑↓ select · j/k scroll · ⏎ jump or decide · T back"
+`;
+
+exports[`RL-45 AC-9 renderAide > no turn at 120 columns (snapshot) 1`] = `
+"mesh 0.0.0 · ariel
+
+› AIDE idle · ctx 41k of 150k · today: 3 turns · packs: none
+TURNS
+  No questions yet. Press t to ask.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+t ask · ↑↓ select · j/k scroll · ⏎ jump or decide · T back"
+`;
+
+exports[`RL-45 AC-9 renderAide > three turns with a long answer and a pending instruction at 80 columns (snapshot) 1`] = `
+"mesh 0.0.0 · ariel
+
+› AIDE idle · ctx 41k of 150k · today: 3 turns · notes 1.2k · packs: none
+PENDING INSTRUCTIONS (1)
+  i4 instruct Answer in short lines and name the step id first.
+TURNS
+  #1 02:36 person tui answered · read: read:attention, read:stuck
+    Q: what is on me
+    You have two reviews waiting. The first is the routing change in proto-defs,
+    open since Monday. The second is the documentation change in vpc-node-agent.
+    Step G4.api is stalled: its session stopped with the step open. Nothing else
+    needs you now.
+
+    I read the attention and stuck views for this.
+
+  #2 02:41 agent cli answered · read: read:goal:G4
+    Q: status of G4?
+    G4.api is stalled.
+
+  #3 02:46 person tui running
+    Q: and the hub?
+    (working 5s)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+t ask · ↑↓ select · j/k scroll · ⏎ jump or decide · T back"
+`;
+
+exports[`RL-45 AC-9 renderAide > three turns with a long answer and a pending instruction at 120 columns (snapshot) 1`] = `
+"mesh 0.0.0 · ariel
+
+› AIDE idle · ctx 41k of 150k · today: 3 turns · notes 1.2k · packs: none
+PENDING INSTRUCTIONS (1)
+  i4 instruct Answer in short lines and name the step id first.
+TURNS
+  #1 02:36 person tui answered · read: read:attention, read:stuck
+    Q: what is on me
+    You have two reviews waiting. The first is the routing change in proto-defs, open since Monday. The second is the
+    documentation change in vpc-node-agent. Step G4.api is stalled: its session stopped with the step open. Nothing else
+    needs you now.
+
+    I read the attention and stuck views for this.
+
+  #2 02:41 agent cli answered · read: read:goal:G4
+    Q: status of G4?
+    G4.api is stalled.
+
+  #3 02:46 person tui running
+    Q: and the hub?
+    (working 5s)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+t ask · ↑↓ select · j/k scroll · ⏎ jump or decide · T back"
+`;
+
 exports[`render > renders the list (snapshot) 1`] = `
 "mesh 0.0.0 · ariel  ·  2 need you                                                                   
 
