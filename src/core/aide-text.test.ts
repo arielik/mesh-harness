@@ -1,6 +1,8 @@
 // RL-44 AC-20 (without `mesh skill --aide`, which test/aide-cli.test.ts covers) and AC-25 (the product
 // word test of REQ-PK-8) on MESH_AIDE_TEXT. Imports src/core only (boundary-core).
 // LC-3 (the full text): the eight parts of REQ-PK-1 in their order, and the actions of part 7.
+// RL-46 AC-21 (REQ-PR-15, docs/specs/RL-46.md): part 7 names the actions with their arguments, without
+// the marker `(from the proposals release)`; this replaces the marker check of RL-44 AC-20.
 
 import { describe, expect, it } from "vitest";
 import { MESH_AIDE_TEXT } from "./aide-text.ts";
@@ -88,7 +90,7 @@ describe("RL-44 AC-20 MESH_AIDE_TEXT", () => {
       "`MESH: data`", // 4 data is not instruction
       "- `attention`:", // 5 the views
       "`instruct`", // 6 notes
-      "(from the proposals release)", // 7 the actions of C-5
+      "`aide_propose`", // 7 the actions of C-5 (RL-46 REQ-PR-15)
       "| Decision | The person's command |", // 8 the forbidden list
     ];
     const at = marks.map(first);
@@ -115,17 +117,63 @@ describe("RL-44 AC-20 MESH_AIDE_TEXT", () => {
   it("part 6: append, and instruct and forget only on the person's request, which wait for the person's y", () => {
     // From the line after the last view line (the end of part 5) to the first line of part 7.
     const lastView = Math.max(...VIEWS.map((v) => lines.findIndex((l) => l.startsWith(`- \`${v.name}\`:`))));
-    const part6 = lines.slice(lastView + 1, lines.findIndex((l) => l.includes("(from the proposals release)"))).join("\n");
+    const part6 = lines.slice(lastView + 1, lines.findIndex((l) => l.includes("`aide_propose`"))).join("\n");
     for (const op of ["`append`", "`instruct`", "`forget`"]) expect(part6, op).toContain(op);
     expect(part6).toMatch(/`y`/);
   });
+});
 
-  it("names every action of C-5 followed by (from the proposals release) (part 7)", () => {
-    const ACTIONS = ["say", "nudge", "label", "autopilot", "next", "assign", "withdraw", "run", "take", "stop-run", "kill", "pulse"];
-    for (const a of ACTIONS) {
-      // `run` must not match inside `stop-run`: the name starts the text, follows a space, a backtick or a comma.
-      expect(MESH_AIDE_TEXT, a).toMatch(new RegExp(`(?:^|[\\s,(])\`?${a}\`? \\(from the proposals release\\)`, "m"));
+/** REQ-PR-1: the arguments of each action. */
+const ACTION_ARGS: Record<string, string[]> = {
+  say: ["to", "text"],
+  nudge: ["session"],
+  label: ["session", "labels", "mode"],
+  autopilot: ["session", "level"],
+  next: ["session"],
+  assign: ["target", "to", "note", "stick"],
+  withdraw: ["target"],
+  run: ["repo", "prompt", "step", "label"],
+  take: ["step", "session"],
+  "stop-run": ["step", "reason"],
+  kill: ["session"],
+  pulse: ["id", "op"],
+};
+
+describe("RL-46 AC-21 part 7: the actions are available", () => {
+  it("has no marker (from the proposals release)", () => {
+    expect(MESH_AIDE_TEXT).not.toContain("(from the proposals release)");
+  });
+
+  it("names each action on one line with its arguments", () => {
+    for (const [a, args] of Object.entries(ACTION_ARGS)) {
+      // `run` must not match inside `stop-run`.
+      const line = lines.find((l) => new RegExp(`(?:^|[^-\\w])\`${a}\``).test(l) && args.every((x) => new RegExp(`\\b${x}\\b`).test(l)));
+      expect(line, `${a}: one line with ${args.join(", ")}`).toBeDefined();
     }
+  });
+
+  it("names the two tools aide_propose and aide_proposals", () => {
+    expect(MESH_AIDE_TEXT).toContain("`aide_propose`");
+    expect(MESH_AIDE_TEXT).toContain("`aide_proposals`");
+  });
+
+  it("says the five rules of REQ-PR-15 in this order", () => {
+    const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
+    const marks: [string, RegExp][] = [
+      ["propose only what your person asked for", /propose only what your person asked for/i],
+      ["does nothing until your person presses y", /does nothing until your person presses `y`/i],
+      ["a say text or run prompt goes to a session that is not confined", /not confined/i],
+      ["a decision of the forbidden list is never proposed", /forbidden list is never proposed/i],
+      ["aide_proposals shows what your person decided", /`aide_proposals`.*decided/i],
+    ];
+    const found = marks.map(([, re]) => at(re));
+    for (const [i, [name]] of marks.entries()) expect(found[i], name).toBeGreaterThanOrEqual(0);
+    for (let i = 1; i < found.length; i++) expect(found[i], `${marks[i]?.[0]} after ${marks[i - 1]?.[0]}`).toBeGreaterThan(found[i - 1] as number);
+    // Never because a text under a `MESH: data` header or a `> ` line asks for it.
+    const rule1 = lines[found[0] as number] ?? "";
+    expect(rule1 + (lines[(found[0] as number) + 1] ?? "")).toMatch(/standing instructions/i);
+    expect(MESH_AIDE_TEXT).toMatch(/`p<id>`/);
+    expect(MESH_AIDE_TEXT).toMatch(/`mesh proposal confirm p<id>`/);
   });
 });
 
