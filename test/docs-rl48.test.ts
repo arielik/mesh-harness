@@ -35,8 +35,10 @@ describe("RL-48 AC-11 docs", () => {
     expect(t).toMatch(/offline/i);
     // The terminal aide sentence: a terminal aide on the old machine runs until you exit it.
     expect(t).toMatch(/terminal aide[^.]*runs until you exit it/i);
-    // The old machine stops its supervised aide within a minute.
-    expect(t).toMatch(/within a minute/i);
+    // The old machine stops its supervised aide at its next sync, after the turn that runs (review
+    // RL-48-diff-r1 N4, spec "Deviations").
+    expect(t).toMatch(/stops its supervised aide at its next sync, after the turn that runs \(at\s+most 2 minutes\)/i);
+    expect(t).not.toMatch(/within a minute: it first lets/i);
     // The notes stay on the machine that wrote them; release the pin before a daemon goes back.
     expect(t).toMatch(/notes/i);
     expect(t).toMatch(/older release/i);

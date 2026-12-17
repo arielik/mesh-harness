@@ -97,7 +97,7 @@ describe("RL-48 AC-2 daemon: mesh aide move --here", { timeout: 30_000 }, () => 
     expect((await k.state(B)).pin).toMatchObject({ state: "elsewhere", machine: A.machine });
     const r = await mesh(B.p.dir, ["aide", "move", "--here"]);
     expect(r.code, r.err).toBe(0);
-    expect(r.out).toBe(["the aide is pinned to this machine (lap) now.", "desk stops its aide within a minute.", "It starts here at the next question (t, mesh aide ask) or with: mesh aide start."].join("\n"));
+    expect(r.out).toBe(["the aide is pinned to this machine (lap) now.", "desk stops its supervised aide at its next sync, after the turn that runs (at most 2 minutes).", "It starts here at the next question (t, mesh aide ask) or with: mesh aide start."].join("\n"));
     expect(r.requests).toContain("POST /local/aide/move");
     // The hub: the pin on the second, one event `take` from the first.
     expect((await k.extra(B)).aide).toBeDefined();

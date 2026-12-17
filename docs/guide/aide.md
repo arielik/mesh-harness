@@ -314,8 +314,9 @@ the aide runs on your machine desk (m-0000000a) since 2026-12-16 09:30 UTC; move
 ```
 
 **Move the aide.** Run `mesh aide move --here` on the machine where you want the aide. The pin moves
-at once. The old machine stops its supervised aide within a minute: it first lets a running turn
-end, at most 2 minutes. Its queued questions are dropped.
+at once. The old machine stops its supervised aide at its next sync, after the turn that runs (at
+most 2 minutes). An old machine that is offline stops its aide when it is back. Its queued questions
+are dropped.
 A terminal aide on the old machine runs until you exit it. The move starts nothing on the new machine: the next question (`t`, `mesh aide
 ask`), `mesh aide start` or `mesh aide` starts the aide there.
 

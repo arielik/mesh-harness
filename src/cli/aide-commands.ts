@@ -200,7 +200,7 @@ async function moveSub(args: readonly string[], c: CliEnv): Promise<number> {
   try {
     const r = await daemon(c).aideMove();
     c.io.out(clean(`the aide is pinned to this machine (${r.pin.name ?? r.pin.machine ?? "?"}) now.`));
-    if (r.previous) c.io.out(clean(`${r.previous.name} stops its aide within a minute.`));
+    if (r.previous) c.io.out(clean(`${r.previous.name} stops its supervised aide at its next sync, after the turn that runs (at most 2 minutes).`));
     c.io.out("It starts here at the next question (t, mesh aide ask) or with: mesh aide start.");
     return 0;
   } catch (e) {
