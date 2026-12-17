@@ -1,0 +1,133 @@
+Author-role: developer (H3)
+
+# RL-45: the manual tmux run (plan LC-4 Tests)
+
+The run starts the supervised aide on a Linux box with tmux 3.4 and Claude Code 2.1.351, from the
+branch `feat/aide-session` (mesh 0.1.65 source, `node src/main.ts`). Everything runs in a scratch
+folder `$SCR`. The run did not touch the box's running daemon, its config, or the user's Claude
+Code files.
+
+## Result
+
+- **Pass:** `mesh setup --aide on`, `mesh doctor`, `mesh aide status` (with the preflight line),
+  the start on first use (`mesh aide ask`), the tmux session `mesh` with the windows `mesh` (the
+  TUI) and `aide`, the `--wait --timeout` exit 3, `mesh aide log`, and `mesh aide stop` (the window
+  `aide` is killed, the queued asks become `dropped`).
+- **Not done: an answer.** The scratch `CLAUDE_CONFIG_DIR` has no Claude login. So Claude Code in the
+  window stops at its first-run screens (the theme, then the login method). The aide never binds,
+  and no question gets an answer. An answer needs a run with a logged-in Claude config. The rule of
+  this run (no user or global Claude Code files) does not allow that on this box. A reviewer with a
+  scratch Claude config that has a login can run the same commands and add the answer here.
+
+## Isolation
+
+```sh
+SCR=<scratch folder>
+export MESH_CONFIG_DIR=$SCR/config MESH_STATE_DIR=$SCR/state CLAUDE_CONFIG_DIR=$SCR/claude \
+  TMUX_TMPDIR=$SCR/tmux XDG_DATA_HOME=$SCR/data MESH_AIDE_HOME=$SCR/data/aide-home \
+  MESH_BACKFILL=off MESH_UPDATE_CHECK=off
+unset TMUX TMUX_PANE CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_CODE_ENTRYPOINT
+mesh() { node "$PWD/src/main.ts" "$@"; }
+```
+
+- `TMUX_TMPDIR` gives the daemon its own default tmux server (`$SCR/tmux/tmux-<uid>/default`). The
+  daemon uses the default server (REQ-AS-11), so without this it would add the session `mesh` to
+  the person's own tmux server.
+- Port 31877 (free before the run), no Solo hub (`--no-solo`), notifications off.
+
+## Commands and output
+
+```text
+$ mesh setup --port 31877 --no-mcp
+Config: $SCR/config/daemon.json (daemon port 31877)
+Installed 9 hooks (v3) into $SCR/claude/settings.json.
+Skipped the MCP server and the skill (--no-mcp).
+
+$ mesh setup --aide on
+The aide is on: on first use (t in mesh, mesh aide ask) mesh starts one confined Claude Code session in tmux (window aide of session mesh) in $SCR/data/aide-home. It reads your mesh state through mesh and answers; it has no shell, no write and no web tool, and it never decides. Each question uses model tokens of your Claude login.
+
+$ mesh setup --notify off
+$ mesh up --no-solo > $SCR/daemon.log 2>&1 &      # in the background
+
+$ mesh aide status
+state stopped · 0 turns today · packs: none
+tmux ok · claude 2.1.351
+
+$ mesh doctor | grep -i 'aide\|daemon'
+✓ config $SCR/config/daemon.json
+✓ aide: claude 2.1.351 can run the aide
+✓ daemon running on 127.0.0.1:31877 (0 live sessions)
+✓ aide: the daemon finds tmux and claude 2.1.351
+
+$ mesh aide ask "which sessions need me now?"
+asked the aide (turn 1, queued, origin person)
+
+$ mesh aide status
+state starting · since 00:49 · 0 turns today · packs: none · mode supervised · pane %1 · 1 queued
+tmux ok · claude 2.1.351
+
+$ tmux ls
+mesh: 2 windows (created Thu Dec 17 00:49:07 2026)
+$ tmux list-windows -t mesh -F '#{window_index} #{window_name} #{pane_id} #{pane_current_command}'
+0 mesh %0 node
+1 aide %1 claude
+
+$ tmux capture-pane -p -t %1      # trimmed
+Welcome to Claude Code v2.1.351
+ Let's get started.
+ Choose the text style that looks best with your terminal
+ ❯ ✔ Auto (match terminal)
+$ tmux send-keys -t %1 Enter      # the theme; the next screen is the login
+ Select login method:
+ ❯ 1. Claude account with subscription · Individual, Team, or Enterprise
+
+$ mesh ls
+aide                     -              working     7s  %1  working
+
+$ mesh aide ask --wait --timeout 5 "which sessions need me now?"
+no answer within 5 s; the turn goes on: mesh aide log
+(exit 3)
+
+$ mesh aide log
+#1 00:49 person cli queued
+Q: which sessions need me now?
+#2 00:49 person cli queued
+Q: which sessions need me now?
+
+$ mesh aide stop
+aide stopped
+$ tmux list-windows -t mesh -F '#{window_index} #{window_name} #{pane_id}'
+0 mesh %0
+$ mesh aide log
+#1 00:49 person cli dropped
+Q: which sessions need me now?
+   the aide was stopped
+#2 00:49 person cli dropped
+Q: which sessions need me now?
+   the aide was stopped
+$ mesh aide status
+state stopped · 0 turns today · packs: none
+tmux ok · claude 2.1.351
+
+$ ls -l $SCR/state/aide      # the files are mode 0600
+aide.db  aide-session.db  charter.md  mcp.json  packs.json  settings.json (and the WAL files)
+
+$ cat $SCR/daemon.log
+mesh daemon listening on 127.0.0.1:31877
+aide: started launch 2f3a09ec-6bdb-4305-8755-e9c9b5c8d062 in pane %1 (ask)
+aide: ended launch 2f3a09ec-6bdb-4305-8755-e9c9b5c8d062 (stopped)
+```
+
+The `mesh ls` row of the window, before Claude starts, is the launching session (`working`), as
+REQ-AS-2 step 3 says: it has no role until the binding.
+
+## Stopped after the run
+
+```text
+$ tmux kill-server          # the scratch server only (TMUX_TMPDIR is set)
+$ kill <pid of "node src/main.ts up --no-solo" on port 31877>
+$ ss -ltn | grep -c ':31877 '
+0
+```
+
+No process of the run is left.
