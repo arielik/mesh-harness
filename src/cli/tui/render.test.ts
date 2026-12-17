@@ -866,3 +866,38 @@ describe("RL-45 AC-10 header, hints and notice", () => {
     expect(promptLine("ask aide: ", "hi", 80)).toBe("ask aide: hi▌");
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// RL-47 AC-18 (docs/specs/RL-47.md REQ-DT-2): the state line with the `digest` field of
+// `GET /local/aide`, the reason of the digests, and a turn of origin `digest`. The content is checked
+// before each snapshot, so no snapshot is written while the content is wrong.
+
+describe("RL-47 AC-18 the state line and a digest turn", () => {
+  const SKIP = "skipped: 3 unprompted proposals expired unread in a row (2 more to skip)";
+  const withDigest = (reason?: string): AideView =>
+    aideView({ wakes: { hour: 4, day: 24, usedHour: 2, usedDay: 2 }, ...({ digest: { every: 15, skip: reason ? 2 : 0, pending: false, ...(reason ? { reason } : {}) } } as object) } as Partial<AideView>);
+  const digestTurn: AideTurn = { id: 5, at: NOW - 60_000, origin: "digest", source: "digest", question: "- needs_you session=svc sub=question", answer: "nothing for you in this digest", state: "answered", views: ["digest"], startedAt: NOW - 60_000, endedAt: NOW - 55_000 } as unknown as AideTurn;
+
+  it("the wakes part shows when the reply has digest, and not when it has none", () => {
+    expect(aideStateLine(withDigest(), undefined)).toContain("today: 3 turns, 2 of 24 digest wakes");
+    expect(aideStateLine(aideView({ wakes: { hour: 4, day: 24, usedHour: 2, usedDay: 2 } }), undefined)).not.toContain("digest wakes");
+  });
+
+  it("the line ends with the reason of the digests", () => {
+    const line = aideStateLine(withDigest(SKIP), undefined);
+    expect(line.endsWith(` · digests: ${SKIP}`)).toBe(true);
+    expect(aideStateLine(withDigest(), undefined)).not.toContain("digests:");
+  });
+
+  for (const width of [80, 120]) {
+    it(`a digest turn is listed with its origin; the state line fits at ${width} columns (snapshot)`, () => {
+      const lines = renderAide(frame(width, { aide: withDigest(SKIP), turns: [...aideTurns.slice(0, 2), digestTurn], height: 40 }));
+      const text = lines.join("\n");
+      expect(text).toMatch(/#5 \d\d:\d\d digest digest answered/);
+      expect(text).toContain("2 of 24 digest wakes");
+      expect(text).toContain("digests: ");
+      expect(lines.every((l) => textWidth(l) <= width)).toBe(true);
+      expect(text).toMatchSnapshot();
+    });
+  }
+});
