@@ -262,7 +262,13 @@ export class AideProposals {
       this.host.log(`proposal p${p.id} ${p.action} open (${surface}): ${code}`);
       throw new HttpError(status, message, code);
     };
-    const check = await this.check(p.action, p.args);
+    let check: CheckResult;
+    try {
+      check = await this.check(p.action, p.args);
+    } catch (e) {
+      // Nothing was sent: the proposal is open again.
+      return back(500, "proposal-check", `the checks failed: ${messageOf(e)}`);
+    }
     if (!check.ok) {
       if (check.reason === "hub-offline") back(503, "hub-unreachable", check.message);
       if (check.reason === "not-logged-in") back(409, "not-logged-in", check.message);
