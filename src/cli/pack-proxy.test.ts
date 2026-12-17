@@ -216,7 +216,8 @@ describe("RL-44 AC-24 the pack proxy", { timeout: 60_000 }, () => {
     // The server's start: the folder of packs.json; the SDK default names, the env names and the inherit names the proxy has.
     const start = starts(px)[0];
     expect(start.cwd).toBe(px.cwd);
-    const names = start.env as string[];
+    // macOS adds __CF_USER_TEXT_ENCODING to every child's environment by itself.
+    const names = (start.env as string[]).filter((n) => !(process.platform === "darwin" && n === "__CF_USER_TEXT_ENCODING"));
     for (const n of names) expect([...SDK_DEFAULT, "DOCS_MODE", "DOCS_TOKEN"], n).toContain(n);
     expect(names).toContain("DOCS_MODE");
     expect(names).toContain("DOCS_TOKEN");
@@ -387,7 +388,8 @@ describe("RL-44 AC-24 the pack proxy with the daemon", { timeout: 60_000 }, () =
     const c = await proxy(px, daemon);
     const r = await call(c, "t1", { q: "x" });
     expect(r.isError, textOf(r)).toBeFalsy();
-    expect(starts(px)[0].cwd).toBe(t.cwd);
+    // The server reports its working folder as the OS resolves it (macOS: /var is /private/var).
+    expect(realpathSync(starts(px)[0].cwd as string)).toBe(realpathSync(t.cwd));
     expect((await k.tool("aide_notes", pid, { op: "append", text: "read the docs" }, t.ticket)).isError).toBeFalsy();
     const notes = await k.local("GET", "/local/aide/notes");
     expect(notes.json.notes[0].after).toContain("pack:docs/t1");

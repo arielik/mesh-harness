@@ -1190,9 +1190,10 @@ describe("RL-45 AC-23 a daemon restart", { timeout: 120_000 }, () => {
   }
 
   /** A bound supervised aide, then a daemon restart with the launch's pid changed: `lost`. */
-  async function lost(pid: number, up = false): Promise<Sup> {
+  async function lost(pid: number, up = false, before?: (a: Sup) => Promise<void>): Promise<Sup> {
     s = await As.start();
     const a = await s.running(pid);
+    if (before) await before(a);
     await s.w.restart(s.p, {}, {}, async () => {
       await setPid(s as As, a.uuid, 99_999);
       if (up) (s as As).setAide({ start: "up" });
@@ -1238,13 +1239,24 @@ describe("RL-45 AC-23 a daemon restart", { timeout: 120_000 }, () => {
   });
 
   it("test_AC23_lost_then_stop_kills_the_window_sends_no_signal", async () => {
-    const a = await lost(32341);
+    // RL-45-diff r4 N1: an ask queued before the daemon restart. A `down` aide refuses new asks
+    // (409 aide-down), so the ask is queued while the aide is busy, before the restart.
+    let queued = 0;
+    const a = await lost(32341, false, async (x) => {
+      await s!.asked("first");
+      await s!.prompt(x, "first");
+      const r2 = await s!.asked("second");
+      expect(r2.queued).toBe(true);
+      queued = r2.turn;
+    });
+    expect((await s!.turn(queued)).state).toBe("queued");
     const n = s!.p.signals.length;
     const r = await s!.local("POST", "/local/aide/stop");
     expect(r.status, JSON.stringify(r.json)).toBe(200);
     expect(s!.kills.map((k) => k.pane)).toContain(a.win.pane);
     expect(s!.p.signals.slice(n)).toEqual([]);
     expect(await s!.status()).toMatchObject({ state: "down", reason: "the aide was stopped after it lost its binding; run: mesh aide start" });
+    expect(await s!.turn(queued)).toMatchObject({ state: "dropped", reason: "the aide was stopped" });
     expect((await s!.local("POST", "/local/aide/start")).status).toBe(200);
     expect(s!.windows).toHaveLength(2);
   });

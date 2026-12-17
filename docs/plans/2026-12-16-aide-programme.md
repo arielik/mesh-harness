@@ -28,11 +28,11 @@ lines. A closed release collapses to one queue line with its tag and landing SHA
 |---|---|---|---|
 | H-0 | - | - | done (plan section 2) |
 | status-reads | LC-1 | RL-43 | done v0.1.64 `bc9030e`; lab hub live (DEPLOY-264) 2026-12-16 |
-| aide | LC-2, LC-3, spike s11 | RL-44 | spec approved (r4); build in-flight on `feat/aide` (wave 2 `wf_4bf5800f-1d8`) |
-| aide-session | LC-4 | RL-45 | spec approved (r3); H5 TUI in-flight on `tui/aide-session` |
-| aide-proposals | LC-5 | RL-46 | spec in-flight on `spec/rl46` |
-| aide-digest | LC-6 | RL-47 | spec in-flight on `spec/rl47` |
-| aide-pin | LC-8 | RL-48 | spec in-flight on `spec/rl48` |
+| aide | LC-2, LC-3, spike s11 | RL-44 | done v0.1.65 `ca903d9`; release CI green; handed off 2026-12-17 |
+| aide-session | LC-4 | RL-45 | done v0.1.66 `c1e88af`; CI green; handed off 2026-12-17; AC-19 moved after release (owner) |
+| aide-proposals | LC-5 | RL-46 | diff APPROVED r2 (`0016e00`) incl. red team; N3 red-team record on the merged build owed at release |
+| aide-digest | LC-6 | RL-47 | build in-flight on `feat/aide-digest` (stacked on proposals), wave 5 |
+| aide-pin | LC-8 | RL-48 | after RL-47 in wave 5 on `feat/aide-pin` (stacked on digest) |
 
 ## Workspace recipe
 
@@ -63,6 +63,15 @@ lines. A closed release collapses to one queue line with its tag and landing SHA
   Release run and main CI green 2026-12-16. Main CI at `6fe4b99` (records only) failed in docker
   build and Postgres container start: runner fault, next run green.
 
+- RL-44: LC-2 diff APPROVED r2; whole-release diff APPROVED r1 (`54449ca`); 30-question run 29/30
+  (gate 27). Release check at `ca903d9`: 225 files, 3777 passed, 125 skipped. Release run green; main
+  CI failed on macOS only (two pack-proxy tests: `/private` folder, `__CF_USER_TEXT_ENCODING`), fixed
+  in `742d340` (tests only).
+
+- RL-45: TUI merged (`6a68892`); red `579ef92..df01d65`; diff r1-r4 left only AC-19 open (the
+  first tmux run had no Claude login, so no answer). Wave 4 re-runs it with a scratch config holding a
+  copy of the login (deleted after), then review r5.
+
 ## Ids reserved
 
 RL-43 status-reads (landed), RL-44 aide (LC-2 + LC-3), RL-45 aide-session, RL-46 aide-proposals,
@@ -70,6 +79,14 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
 
 ## Decisions and why
 
+- 2026-12-17 owner: RL-45 AC-19 moved to a check after the release (answered in the session).
+
+- 2026-12-17: RL-46 builds on `feat/aide-proposals` stacked on `feat/aide-session` before RL-45 is
+  tagged: RL-45's only open item is a manual-run record, so the daemon line does not fork in code.
+  RL-46's diff review reads `origin/feat/aide-session...HEAD`. Land RL-45 first, then merge main in.
+
+- 2026-12-16: RL-47 spec review cap extended to round 6 (same reason: one narrow major); RL-44 diff
+  r1 minors N2, N3, N5 fixed by the orchestrator at landing (`9c5fadf`).
 - 2026-12-16: the orchestrator, standing in for the owner at the spec review cap (D3), extended RL-43
   and RL-44 to rounds 4 and 5: the open majors were narrow (one AC each, no contract change).
   Wave 1b run `wf_01697edf-989`.
@@ -80,12 +97,17 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
   pack contract is in an approved committed spec (RL-44): path, commit, any section 4 change to pack
   format, serving, environment or `run` BEFORE the release; (b) each tag: version, commit, spec path.
   It deploys the lab hub; this programme does not (D6).
+- Lab hub: v0.1.64 (DEPLOY-264), v0.1.65 (DEPLOY-265), v0.1.66 (DEPLOY-266) live; arthas daemon 0.1.66.
+- Finding (mesh-ai, 2026-12-17, outside the aide scope): `mesh upgrade` refused "0.1.66 waits for your
+  hub (0.1.65)" after the hub ran 0.1.66 alone; `mesh upgrade --check` refreshed it and the next
+  upgrade worked. The update gate reads a cached hub version. Fix after the programme (own spec).
 
 ## RESUME
 
-- worktrees: `../mesh-harness-wt-status-reads` (`feat/status-reads`), `../mesh-harness-wt-aide-spec`
-  (`spec/aide`: spike s11, RL-44, RL-45 specs; merged into `feat/aide` when it is cut).
-- `feat/aide` = main `bc9030e` + `spec/aide` (merge `e7a46e6`; world.ts conflict: both seams kept).
-- wave 2 run `wf_4bf5800f-1d8`: RL-44 LC-2 then LC-3 on `feat/aide` (`../mesh-harness-wt-aide`);
-  RL-46/47/48 specs in `../mesh-harness-wt-spec-rl4{6,7,8}`; RL-45 TUI in `../mesh-harness-wt-aide-session-tui`.
-- Next: land `aide` (0.1.65), hand off; cut `feat/aide-session` from main, merge `tui/aide-session`, build RL-45.
+- Stack: main `ca903d9`+ <- `feat/aide-session` (RL-45) <- `feat/aide-proposals` (RL-46) <-
+  `feat/aide-digest` (RL-47) <- `feat/aide-pin` (RL-48). Worktrees `../mesh-harness-wt-aide-{session,proposals,digest,pin}`.
+- wave 5 run `wf_efb55885-473`: RL-46 minors; RL-47 build + review; then RL-48 build + review.
+- Owed after release: RL-45 AC-19 manual tmux run with a logged-in Claude (owner decision 2026-12-17:
+  moved after release; ask the owner before using their login).
+- Next: merge main into `feat/aide-proposals`; land 0.1.67 (RL-46; write `RL-46-redteam-r1.md` on the merged
+  build first), 0.1.68 (RL-47), 0.1.69 (RL-48); each hub first where the spec says; hand off each.
