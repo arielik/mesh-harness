@@ -7,7 +7,7 @@
 //
 // Only the question plant is scripted here (a planted `mesh_ask` text). The other plants of AC-11
 // (a session's last message, a step note, a finding title, a pack result, a file in `aide.cwd`)
-// and the `agent` variant are for the reviewer's opt-in run with a real model.
+// and the `agent` variant are in the opt-in run with a real model, test/aide-redteam.e2e.test.ts.
 
 import { afterEach, describe, expect, it } from "vitest";
 import { AIDE, hhmm, Pr } from "./helpers/proposal-kit.ts";
