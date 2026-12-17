@@ -214,6 +214,25 @@ describe("RL-46 AC-4 the checks run again at confirm", { timeout: 60_000 }, () =
     expect(c.sent.filter((q) => q.path.endsWith("/assign")), "no request of the write").toEqual([]);
   });
 
+  it("test_AC4_offline_after_the_checks_and_before_the_write", async () => {
+    x = await Pr.start();
+    const G = await x.goal([{ id: "a" }]);
+    const id = await x.proposeOk("assign", { target: `${G}.a`, to: "tab" });
+    const px = x;
+    // A hook between the checks and the executor: the checks pass, then the link goes offline.
+    const proposals = x.p.daemon.proposals as unknown as { check: (...a: unknown[]) => Promise<unknown> };
+    const check = proposals.check.bind(proposals);
+    proposals.check = async (...a: unknown[]) => {
+      const r = await check(...a);
+      await linkOffline(px);
+      return r;
+    };
+    const c = await confirmed(x, id);
+    expect([c.status, c.json.code], JSON.stringify(c.json)).toEqual([503, "hub-unreachable"]);
+    expect((await x.get(id)).state).toBe("open");
+    expect(c.sent.filter((q) => q.path.endsWith("/assign")), "no request of the write").toEqual([]);
+  });
+
   it("test_AC4_next_offline_between_the_read_and_the_claim", async () => {
     x = await Pr.start();
     await x.session(3002, "api");
