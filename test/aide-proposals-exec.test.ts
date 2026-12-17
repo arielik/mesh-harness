@@ -246,6 +246,23 @@ describe("RL-46 AC-4 the checks run again at confirm", { timeout: 60_000 }, () =
     expect(c.sent.filter((q) => q.method === "POST" && q.path.endsWith("/claim"))).toEqual([]);
   });
 
+  it("test_AC4_run_in_another_checkout_at_confirm_is_stale_changed", async () => {
+    x = await Pr.start();
+    const id = await x.proposeOk("run", { repo: "svc" });
+    expect((await x.get(id)).args.folder, "the folder is part of the arguments").toBe(x.p.repoDir);
+    // A new clone of svc comes first under the workspace roots.
+    x.checkoutOf = (repo) => (repo === "svc" ? `${x!.p.dir}/clone-2/svc` : undefined);
+    const c = await x.confirm(id);
+    expect([c.state, c.result?.code]).toEqual(["stale", "changed"]);
+    expect(x.runs, "no launchRun").toEqual([]);
+    // The same folder at confirm starts the run there.
+    x.checkoutOf = undefined;
+    await x.newTurn();
+    const id2 = await x.proposeOk("run", { repo: "svc" });
+    expect((await x.confirm(id2)).state).toBe("done");
+    expect(x.runs).toEqual([expect.objectContaining({ repo: x.p.repoDir })]);
+  });
+
   it("test_AC4_label_count_at_propose_and_at_confirm", async () => {
     x = await Pr.start();
     await x.session(3001, "web");

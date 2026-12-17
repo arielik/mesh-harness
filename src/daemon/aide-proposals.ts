@@ -109,6 +109,7 @@ interface StoredArgs {
   target: string;
   note?: string;
   repo: string;
+  folder?: string;
   step: string;
   prompt?: string;
   label?: string;
@@ -515,7 +516,8 @@ export class AideProposals {
           return { state: "done", message: `Withdrew the offers of ${a.target}: ${r.withdrawn.length ? r.withdrawn.join(", ") : "none"}; later steps are no longer offered.` };
         }
         case "run": {
-          const folder = h.findCheckout(a.repo);
+          // The folder that the person confirmed (the check at confirm found the same one).
+          const folder = a.folder;
           const launch = h.launcher();
           if (!folder || !launch) return { state: "failed", code: "no-launcher", message: "this daemon cannot start the session" };
           const r = await launch({ repo: folder, ...(typeof a.step === "string" ? { step: a.step } : {}), ...(typeof a.prompt === "string" ? { prompt: a.prompt } : {}), ...(typeof a.label === "string" ? { label: a.label } : {}) });

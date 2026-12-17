@@ -55,6 +55,8 @@ export class Pr {
   /** Every `launchRun` call of ann's daemon. */
   runs: Json[] = [];
   runResult: { ok: boolean; error?: string } = { ok: true };
+  /** Replaces the `findCheckout` of ann's daemon while set. */
+  checkoutOf: ((repo: string) => string | undefined) | undefined;
   tab!: Bare;
   bob!: Person;
   /** The fake timer queue of ann's daemon (with the option `clock`). */
@@ -73,7 +75,7 @@ export class Pr {
     const x = new Pr();
     const k = await Ak.start({ users: ["bob"] });
     x.k = k;
-    const findCheckout = (repo: string) => (repo === "svc" || repo === REPO_ID ? k.p.repoDir : undefined);
+    const findCheckout = (repo: string) => (x.checkoutOf ? x.checkoutOf(repo) : repo === "svc" || repo === REPO_ID ? k.p.repoDir : undefined);
     const deps = (k.p.daemonExtra?.deps ?? {}) as Record<string, unknown>;
     Object.assign(deps, {
       findCheckout,

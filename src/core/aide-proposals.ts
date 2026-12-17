@@ -390,7 +390,8 @@ export function checkProposal(action: ProposalAction, args: Record<string, unkno
         onStep = ` on step ${titled((w.step as Step).id, (w.step as Step).title)} (this claims it)`;
       }
       const line = `Start a new session in ${w.checkout}${onStep}${labels?.length ? ` with the labels ${labels.join(", ")}` : ""}${prompt !== undefined ? `, whose first prompt is: ${prompt}` : ""}`;
-      const stored = { repo: str("repo"), ...(prompt !== undefined ? { prompt } : {}), ...(step !== undefined ? { step } : {}), ...(typeof args.label === "string" ? { label: args.label } : {}) };
+      // The folder is part of the arguments: a confirm that finds another checkout is `stale` with `changed`.
+      const stored = { repo: str("repo"), folder: w.checkout, ...(prompt !== undefined ? { prompt } : {}), ...(step !== undefined ? { step } : {}), ...(typeof args.label === "string" ? { label: args.label } : {}) };
       return ok(action, stored, line, `${w.checkout}:${step ?? ""}`);
     }
     case "take": {
