@@ -27,6 +27,16 @@ import {
 export const IDEMPOTENCY_HEADER = "idempotency-key";
 /** A service token acts for this person (user id) on the routes that allow it. */
 export const ON_BEHALF_OF_HEADER = "x-mesh-on-behalf-of";
+/**
+ * RL-46 REQ-PR-12: an operation that the person confirmed and that their aide proposed carries
+ * `aide/<sid>`. The hub copies it into the payload of a few events as `proposedBy`: a label, not proof.
+ */
+export const PROPOSED_BY_HEADER = "x-mesh-proposed-by";
+const PROPOSED_BY = /^aide\/[A-Za-z0-9._:-]{1,128}$/;
+/** RL-46 REQ-PR-12: the header value when it is a valid mark, else undefined. */
+export function proposedByOf(value: string | undefined): string | undefined {
+  return value !== undefined && PROPOSED_BY.test(value) ? value : undefined;
+}
 export const SESSION_COOKIE = "mesh_session";
 
 /** Observation spooled by a daemon (plan §5.3). Ids make replays harmless. */
@@ -1039,7 +1049,7 @@ export interface FleetView {
 }
 
 /** RL-11: the feature names `GET /healthz` reports (sorted; a release adds names, never removes one). */
-export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "alert-notify", "changes", "commits", "debrief-auto-close", "debrief-sla", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "pulse-runs", "questions-list", "review-decisions", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
+export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "alert-notify", "changes", "commits", "debrief-auto-close", "debrief-sla", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "proposed-by", "pulse-runs", "questions-list", "review-decisions", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
 
 /** RL-30: how a subagent run ended, from its workflow state (REQ-AGRUN-6). */
 export const AgentOutcome = z.enum(["ok", "failed", "cancelled", "unknown"]);

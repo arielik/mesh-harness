@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { secondsText } from "../core/aide-views.ts";
-import { KEY_HEADER, SayResponse, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult } from "../protocol/index.ts";
+import { KEY_HEADER, Proposal, SayResponse, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult } from "../protocol/index.ts";
 
 export class DaemonUnreachable extends Error {
   constructor(port: number) {
@@ -28,6 +28,8 @@ export interface ReadReply {
 /** RL-43: the default wait of `DaemonClient.read`, longer than the daemon's read deadline (20 s). */
 export const READ_TIMEOUT_MS = 30_000;
 const CALL_TIMEOUT_MS = 5_000;
+/** RL-46 REQ-TP-1: the wait of `proposalDecide`. */
+const DECIDE_TIMEOUT_MS = 30_000;
 
 const isTimeout = (e: unknown): boolean => e instanceof Error && (e.name === "TimeoutError" || (e.cause instanceof Error && e.cause.name === "TimeoutError"));
 
@@ -268,11 +270,35 @@ export class DaemonClient {
     return this.parsed(AideStateReply, await this.call("POST", "/local/aide/restart"), "/local/aide/restart");
   }
 
+  // ----- RL-46 (docs/specs/RL-46.md REQ-TP-1): the proposal routes (REQ-PR-5, REQ-PR-8). -----
+
+  /** `GET /local/proposals`: the open ones (default), or with `all` the newest 50. */
+  async proposals(state: "open" | "all" = "open"): Promise<{ proposals: AideProposal[] }> {
+    return this.parsed(AideProposals, await this.call("GET", `/local/proposals?state=${state}`), "/local/proposals");
+  }
+
+  /** `POST /local/proposal-decide`. 30 s: an executor can wait for the hub or for a kill's grace time. */
+  async proposalDecide(id: number, decision: "confirm" | "reject", surface: "tui" | "cli", o: { reason?: string; pid?: number } = {}): Promise<{ proposal: AideProposal }> {
+    const body = { id, decision, surface, ...(o.pid !== undefined ? { pid: o.pid } : {}), ...(o.reason !== undefined ? { reason: o.reason } : {}) };
+    return this.parsed(AideProposalReply, await this.call("POST", "/local/proposal-decide", body, DECIDE_TIMEOUT_MS), "/local/proposal-decide");
+  }
+
+  /** `POST /local/proposal-hold`: take (or with `release`, end) the 60 s hold of an open proposal. */
+  async proposalHold(id: number, release?: boolean): Promise<void> {
+    await this.call("POST", "/local/proposal-hold", { id, ...(release === true ? { release: true } : {}) });
+  }
+
   /** REQ-AS-8: is `pid` (or one of its ancestors) a live session of this daemon. */
   async inSession(pid: number): Promise<{ inSession: boolean; sid?: string | undefined }> {
     return this.parsed(InSessionReply, await this.call("GET", `/local/in-session?pid=${encodeURIComponent(String(pid))}`), "/local/in-session");
   }
 }
+
+/** RL-46 REQ-TP-1: a proposal as the routes give it (the `Proposal` of REQ-PR-1; unknown keys are left out). */
+export const AideProposal = Proposal;
+export type AideProposal = z.infer<typeof AideProposal>;
+const AideProposals = z.object({ proposals: z.array(AideProposal) });
+const AideProposalReply = z.object({ proposal: AideProposal });
 
 /** RL-45 REQ-TU-1: the state names of `GET /local/aide` (REQ-AS-9). */
 export const AideState = z.enum(["off", "stopped", "starting", "idle", "working", "suspended", "terminal", "down"]);

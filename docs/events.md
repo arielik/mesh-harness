@@ -6,6 +6,8 @@ The events are the **live, precise channel**. They keep exact times and things o
 
 Every event has `seq`, `id`, `at` (ms, hub clock; daemon clock for synced `session.*` and `agent.*`), `type`, and optionally `user`, `sid`, `goal`, `step` and `payload`. When a service token acted for a person (`X-Mesh-On-Behalf-Of`, see [auth](guide/auth.md)), `user` is the person and `payload.via` the service.
 
+When the person confirmed an operation that their aide proposed (`X-Mesh-Proposed-By: aide/<sid>`, from the release `aide-proposals`), the events that the operation writes carry `payload.proposedBy` with the value `aide/<sid>`: `step.offered`, `step.offer_withdrawn`, `step.claimed`, `run.stop_requested`, `step.parked`, `pulse.paused`, `pulse.resumed`, `pulse.fired` and `message.sent`. The hub does not check the sid: it is a label, not proof. A `take` of the person's own step and a goal withdraw that clears only a stick write no event, so they leave no mark.
+
 ## Written by the hub
 
 | Type | When | Payload |
@@ -24,34 +26,34 @@ Every event has `seq`, `id`, `at` (ms, hub clock; daemon clock for synced `sessi
 | `plan.approved` | approval | `version` |
 | `plan.revised` | a person asked for changes | `version`, `comment` |
 | `step.ready` | all dependencies done | — |
-| `step.claimed` | a claim | — (`user`, `sid`) |
+| `step.claimed` | a claim | — (`user`, `sid`); `proposedBy?` |
 | `step.released` | `mesh_release` | `note` |
 | `step.paused` | the holder's session ended or machine went offline | `reason` |
 | `step.taken_over` | `mesh take` | `from` |
 | `step.noted` | `mesh_note` | — |
 | `step.done` / `step.failed` | `mesh_done`; `step.done` also when a later complete audit resolved the item of a ready or blocked finding step (`user` = the goal owner), and when the hub closed a ready debrief with nothing left to decide (RL-42) | `summary`, `mr`, `reopen`, `round`, `commit` (from 0.1.32, when the round has one), `model`, `verdict`, `buckets`; a resolved finding: `summary` (`resolved by <audit step id>`), `by` (the goal owner); a debrief the hub closed with nothing left to decide (RL-42, no `user`): `summary`, `by` (`hub`), `reason` (`auto-closed`), `decided` (its item count), `cause` (`fold`, `disposition`, `revert`, `resolve`, `reopen` or `backfill`) |
 | `step.rejected` | `mesh_done` not accepted (reconcile: criteria not covered); the holder keeps the step | `reason`, `missing` |
-| `step.parked` | a rule stopped the step (round cap, churn, stall, a bucket routed to a person, reconcile after a retry), or a person parked it by hand (`operator: true`, `reason` starts with `operator: `), or a person stopped the headless run holding it (`POST /v1/steps/:id/stop-run`, RL-26) | `reason`, `round?` (absent on a park by hand), `operator?`, `was?`, `holder?`; on a stop-run: `reason` (`stopped: <reason>`), `operator: true`, `stopped: true`, `was`, `holder`, `via` (no `round`) |
+| `step.parked` | a rule stopped the step (round cap, churn, stall, a bucket routed to a person, reconcile after a retry), or a person parked it by hand (`operator: true`, `reason` starts with `operator: `), or a person stopped the headless run holding it (`POST /v1/steps/:id/stop-run`, RL-26) | `reason`, `round?` (absent on a park by hand), `operator?`, `was?`, `holder?`; on a stop-run: `reason` (`stopped: <reason>`), `operator: true`, `stopped: true`, `was`, `holder`, `via` (no `round`); `proposedBy?` |
 | `step.resumed` | a person resumed a parked or failed step | `comment`, `was` |
 | `gate.approved` / `gate.rejected` | a person (or a recorded rule) decided a gate step | `gate`, `rule`, `comment`, `reopen` |
 | `step.reopened` | a test, verify or review step failed it, or a gate was rejected; a finding step whose item was filed again (`refiled`: reopened, or a moved-away step revived by a sink), whose dismissal or deferral was reverted (`reverted`), or that a move reopened or revived (`moved`) | `by`, `reason` (bucket, criterion and assertion when given, never the tester's prose; `refiled`, `reverted` or `moved` for finding steps), `fixCycles`, `buckets`; finding steps: `by` = the goal owner (refiled), the reverting person, or the mover (the retarget caller, else the owner of the goal the step left), `from` = the sink stage, the debrief step, the audit step of a fold move or `mesh items retarget`. Activity for `moved`: `<step> reopened: its finding was moved here (fix cycle <n>)` |
 | `step.dropped` | a new plan removed it | — |
 | `question.asked` / `question.answered` | `mesh_ask` / an answer | `question` |
-| `message.sent` | a person messaged a session | `id` |
+| `message.sent` | a person messaged a session | `id`, `via?`, `proposedBy?` |
 | `message.delivered` | the daemon delivered or failed a message | `id`, `state`, `method`; for an `alert` notice (RL-25) the method is `off` (notify off, nothing shown), `stale` (older than 24 h, nothing shown), `desktop`, `terminal` or `both` (the configured channels, shown) or `no-channel` (`failed`: no channel showed it). A notice the hub cancelled emits none |
 | `alert.notified` | an Alertmanager webhook (RL-25) notified a person of a new episode, a reminder (`reminder: true`, 4 h after the last notice), or resolved an episode; `user` = the service. Repeats and skipped alerts emit nothing | `fingerprint`, `person`, `status` (`firing` or `resolved`), `reminder`, `alertname`, `severity`, `startsAt` (ms), `machines` (the machines messaged; `[]` for a resolved episode no machine had seen) |
-| `run.stop_requested` | a person (or a service for them) stopped the headless run holding a step (RL-26); the step is parked and its machine gets one `run_stop` message | `machine`, `runId` (of the step's latest `run.started`), `reason`, `via` |
+| `run.stop_requested` | a person (or a service for them) stopped the headless run holding a step (RL-26); the step is parked and its machine gets one `run_stop` message | `machine`, `runId` (of the step's latest `run.started`), `reason`, `via`, `proposedBy?` |
 | `run.stopped` | the machine acked the `run_stop` message (first ack only) | `machine`, `outcome` (`killed`, `dropped`, `already-ended`, `no-run`), `state`, `by`, `step`, `runId`, `via` |
 | `session.stop_requested` | a person (or a service for them) asked to interrupt or end a session on a machine whose owner allowed remote stops (RL-26); `sid` = the session | `machine`, `mode` (`interrupt`, `end`), `reason`, `step` (the step the session holds), `via` |
 | `session.stopped` | the machine acked the `stop` message (first ack only) | `machine`, `outcome` (`interrupted`, `ended`, `stop-refused`, `no-pane`, `no-session`), `state`, `by`, `sid`, `mode`, `via` |
 | `machine.consent_changed` | a sync changed the machine's `remoteStop` or `teamOffers` (RL-26); `user` = the machine's owner | `machine`, `remoteStop`, `teamOffers` |
 | `machine.named` | a machine was named or its name cleared | `machine`, `nickname` (null when cleared) |
 | `machine.labelled` | a machine's labels changed | `machine`, `labels` |
-| `step.offered` | a step was offered to a machine (`mesh assign`, `mesh_assign`, a goal's stick); `user` = the offerer, `sid` = the offering session | `machine` (target machine id), `sid` (target session, when named), `auto`, `note`, `stick`; `via` (the service that offered for `user`, 0.1.40); `mode: "headless"` and `profile` (name) on a headless offer (0.1.40); `team: true` on a team offer (RL-26) |
+| `step.offered` | a step was offered to a machine (`mesh assign`, `mesh_assign`, a goal's stick); `user` = the offerer, `sid` = the offering session | `machine` (target machine id), `sid` (target session, when named), `auto`, `note`, `stick`; `via` (the service that offered for `user`, 0.1.40); `mode: "headless"` and `profile` (name) on a headless offer (0.1.40); `team: true` on a team offer (RL-26); `proposedBy?` |
 | `step.accepted` | the target machine accepted the offer (an accept, or a claim from that machine); `user`, `sid` = the accepting session | `machine`, `sid` |
 | `step.declined` | the offer was declined | `machine`, `note` |
 | `step.offer_expired` | the offer was not accepted within `thresholds.offer_expiry` | `machine` |
-| `step.offer_withdrawn` | the offerer or an admin withdrew it, the offerer claimed the step, the step left `ready`, or a pulse moved on | `machine`, `reason` (`claimed by the offerer`, `step <state>`, `pulse: not accepted in time`, `pulse: slot missed`, `fleet paused`: an admin paused the fleet, `user` = that person) |
+| `step.offer_withdrawn` | the offerer or an admin withdrew it, the offerer claimed the step, the step left `ready`, or a pulse moved on | `machine`, `reason` (`claimed by the offerer`, `step <state>`, `pulse: not accepted in time`, `pulse: slot missed`, `fleet paused`: an admin paused the fleet, `user` = that person); `proposedBy?` |
 | `fleet.paused` | an admin paused the fleet (RL-24): no pulse fires and no headless offer is made until resumed; `user` = the person | `reason`, `withdrawn` (headless offers withdrawn), `via` (the service that acted for the person) |
 | `fleet.resumed` | an admin resumed the fleet (RL-24); `user` = the person | `pausedAt`, `pausedBy`, `skipped` (slots recorded `skipped`/`fleet_paused` during the pause), `missed` (slots recorded `missed`/`fleet_paused`), `reason`, `via` |
 | `step.artifact` | an artifact was stored for a held step (`mesh_artifact`, a run's transcript); `user`, `sid` | `id`, `kind`, `round`, `bytes`, `sha256`, `redactions` (never the content) |
@@ -79,9 +81,10 @@ Every event has `seq`, `id`, `at` (ms, hub clock; daemon clock for synced `sessi
 | `step.dropped` | a new plan dropped the step, a pulse or a person dropped its goal, the item of a ready or blocked finding step was dismissed, deferred or its filing reverted, or an open finding step was moved to the clean-audit goal of its item's target repo | — (a new plan); `reason` (`missed`, `abandoned`, `superseded`) when a pulse or a newer run's review dropped the goal, `person` when a person did, `dismissed`, `deferred` or `reverted` for a finding step, with `by` (also `user`) = the deciding person, or the goal owner for an agent decider; `moved` for a moved finding step, with `to` (the new step id) and `by` (also `user`) = the retarget caller, else the owner of the goal the step left. Activity for `moved`: `<step> moved to <new id>` |
 | `pulse.created` | a pulse was saved | `pulse`, `title`, `preset` (name), `sha256`, `schedule`, `agents` (from 0.1.34: the roster pins as `[{key, hash}]`, when it pins any), `via` |
 | `pulse.updated` | a pulse was changed, or a deleted topic was taken off it | `pulse`, `version`, `fields` (the changed body keys, sorted), `via`; from 0.1.34, when the update re-snapshots (a new `preset` or `params`): `preset` (name), `sha256` and `agents` (the pins, when any) |
-| `pulse.paused` | the owner or an admin paused it; no `user` when the hub paused it because its owner is no longer a member | `pulse`, `reason`, `via` |
-| `pulse.resumed` / `pulse.deleted` | resumed / removed | `pulse`, `via` |
-| `pulse.fired` | a slot created a goal; `goal`, and `user` for a manual fire (none when a queued slot fires) | `pulse`, `slot`, `manual`, `catchUp`, `trial` (a trial fire, 0.1.30), `queued` (a queued slot fired, 0.1.37), `via` |
+| `pulse.paused` | the owner or an admin paused it; no `user` when the hub paused it because its owner is no longer a member | `pulse`, `reason`, `via`, `proposedBy?` |
+| `pulse.resumed` | resumed | `pulse`, `via`, `proposedBy?` |
+| `pulse.deleted` | removed | `pulse`, `via` |
+| `pulse.fired` | a slot created a goal; `goal`, and `user` for a manual fire (none when a queued slot fires) | `pulse`, `slot`, `manual`, `catchUp`, `trial` (a trial fire, 0.1.30), `queued` (a queued slot fired, 0.1.37), `via`, `proposedBy?` |
 | `pulse.skipped` | a slot was skipped while an earlier goal runs, or a queued slot was replaced (0.1.37); RL-24: a slot that would fire (due, or queued and released) while the fleet is paused | `pulse`, `slot`, `reason` (`overlap`, or `fleet_paused` with no `running`), `running` (that goal), `replacedBy` (the newer slot that replaced a queued one; absent when the pulse left `queue` or was deleted) |
 | `pulse.queued` | a slot waits for a running goal (`overlap: queue`, 0.1.37); `user` for a manual fire | `pulse`, `slot`, `running` |
 | `pulse.superseded` | a fire dropped a goal that only waited on people (`overlap: supersede`, 0.1.37); `goal` | `pulse`, `slot` (the new slot), `goal` (the dropped goal), `from` (its slot) |

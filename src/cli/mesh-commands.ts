@@ -30,7 +30,7 @@ import { installPlugin, opencodeSupported, opencodeVersion, pluginStatus, uninst
 import { bindReturnKey, hasSession, newSession, newWindow, paneSocket, serverFromEnv, type TmuxServer } from "../mux/index.ts";
 import { MESH_AIDE_TEXT } from "../core/aide-text.ts";
 import { aideConfigReason, aideFolderInState, aideKeyText, AideConfig, compareSemver, HOOKS_VERSION, MESH_DEBRIEF_SKILL, MESH_SKILL, MIN_OPENCODE_VERSION, OPENCODE_PLUGIN_VERSION, parseAccept, parseLabels, ShareLevel, type DaemonConfig, type NotifyMode, type GoalDetail, type MessageResult, type Session, type Step, type UpdateCheckOffReason } from "../protocol/index.ts";
-import { aideRow } from "./aide-commands.ts";
+import { aideRow, proposalRows } from "./aide-commands.ts";
 import { DaemonClient } from "./client.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, newConfig, parseArgs, saveConfig, type CliEnv } from "./context.ts";
@@ -994,6 +994,7 @@ export function meshCommands(c: CliEnv): Command[] {
     skillCommand(c),
     statusCommand(c),
     aideRow(c),
+    ...proposalRows(c),
     lsCommand(c),
     sayCommand(c),
     labelCommand(c),

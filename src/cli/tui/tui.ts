@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { attachCommand } from "../../claude/index.ts";
 import { jumpToPane, serverFromEnv } from "../../mux/index.ts";
 import { HOOKS_VERSION, parseLabels, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
-import { DaemonHttpError, updateCheckOffReason, type AideNotes, type AideTurn, type AideView, type DaemonClient, type DaemonStatus } from "../client.ts";
+import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus } from "../client.ts";
 import { LoginCancelled } from "../login.ts";
 import { selfArgv } from "../reexec.ts";
 import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type Picker } from "./columns.ts";
@@ -28,8 +28,14 @@ import {
   MACHINES_FOOTER,
   noticeCase,
   ordered,
+  orderedProposals,
   pendingInstructions,
   promptLine,
+  proposalConfirmLines,
+  proposalOutcome,
+  proposalPages,
+  proposedNotice,
+  READ_TO_THE_END,
   render,
   renderGoals,
   renderLoading,
@@ -166,6 +172,9 @@ export const ASK_MAX = 4000;
 /** RL-45 REQ-TU-4: how long the `aide answered (T)` notice stays. */
 export const AIDE_NOTICE_MS = 10_000;
 
+/** RL-46 REQ-TP-3: how often an open proposal confirm renews its hold (the hold lasts 60 s). */
+export const PROPOSAL_HOLD_RENEW_MS = 20_000;
+
 /** RL-45 REQ-TU-6: a copy of the reply with `role: "aide"` on each live session whose sid is in `aide` (RL-44). */
 export function withAideRole(r: SessionsResponse): SessionsResponse {
   const sids = (r as { aide?: unknown }).aide;
@@ -282,6 +291,14 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   let aideMaxScroll = 0;
   let aideTimer: NodeJS.Timeout | undefined;
   let aideListTimer: NodeJS.Timeout | undefined;
+  /** RL-46 REQ-TP-2: the open proposals of the panel, oldest first. */
+  let aideProposals: AideProposal[] = [];
+  /** RL-46 REQ-TP-4: `openProposals` of the last `aide()` read (null: no read yet) and the `aide proposed` notice. */
+  let proposalBase: number | null = null;
+  let proposedUntil = 0;
+  let proposedCount = 0;
+  /** RL-46 REQ-TP-3: the open confirm line of a proposal: its page (0-based) and the timer that renews the hold. */
+  let proposalConfirm: { p: AideProposal; page: number; timer: NodeJS.Timeout; busy: boolean } | undefined;
 
   const noticeInput = (): NoticeInput => ({
     version: opts.version ?? "",
@@ -316,7 +333,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const login = daemonStatus ? loginNotice(loginInput(daemonStatus), width, color, opts.login !== undefined) : undefined;
     const now = Date.now();
     const aidePart = aideShown() && aide ? aideHeaderPart(aide, now) : undefined;
-    const aideNotice = !aideOpen && now < aideNoticeUntil ? (color ? `\x1b[32m\x1b[1m${AIDE_NOTICE}\x1b[0m` : AIDE_NOTICE) : undefined;
+    // RL-46 REQ-TP-4: when both notices are due, `aide proposed` wins.
+    const aideNoticeText = aideOpen ? undefined : now < proposedUntil ? proposedNotice(proposedCount) : now < aideNoticeUntil ? AIDE_NOTICE : undefined;
+    const aideNotice = aideNoticeText && color ? `\x1b[32m\x1b[1m${aideNoticeText}\x1b[0m` : aideNoticeText;
     const extra = { notice, login, aideNotice, confirm: confirm?.text };
     // REQ-TU-4: the aide part is dim when 0 on every panel (RL-45-diff-tui r1 N5).
     const header = panelHeader(opts.header + hubTag, aidePart, color);
@@ -331,7 +350,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       return;
     }
     if (aideOpen) {
-      aideCursor = Math.min(aideCursor, pendingInstructions(aideNotes).length);
+      aideCursor = Math.min(aideCursor, pendingInstructions(aideNotes).length + aideProposals.length);
       const r = aideLayout({
         width,
         height: out.rows ?? 30,
@@ -347,6 +366,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         status,
         ...extra,
         confirmId: confirm?.kind === "instruction" ? confirm.id : undefined,
+        proposals: aideProposals,
+        proposalConfirm: proposalConfirm ? proposalConfirmLines(proposalConfirm.p, proposalConfirm.page, width, out.rows ?? 30, now) : undefined,
       });
       aideMaxScroll = r.maxScroll;
       aideScroll = Math.min(aideScroll, r.maxScroll);
@@ -508,6 +529,13 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       const key = a.lastTurn ? `${a.lastTurn.id}:${a.lastTurn.state}` : "";
       if (aideBase !== null && key !== aideBase && a.lastTurn?.state === "answered" && !aideOpen) aideNoticeUntil = Date.now() + AIDE_NOTICE_MS;
       aideBase = key;
+      // RL-46 REQ-TP-4: more open proposals than at the last read, with the panel closed. The first read sets the base.
+      const open = a.openProposals;
+      if (proposalBase !== null && open > proposalBase && !aideOpen) {
+        proposedCount = open - proposalBase;
+        proposedUntil = Date.now() + AIDE_NOTICE_MS;
+      }
+      proposalBase = open;
       aide = a;
       return undefined;
     } catch (e) {
@@ -535,6 +563,12 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     } catch {
       aideNotes = undefined;
     }
+    // RL-46 REQ-TP-2: a daemon without the proposals route shows no proposals.
+    try {
+      aideProposals = orderedProposals((await client.proposals()).proposals);
+    } catch {
+      aideProposals = [];
+    }
   };
   const startAideTimers = () => {
     if (!aideOpen) return;
@@ -550,6 +584,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     aideOpen = false;
     aideTurnList = [];
     aideNotes = undefined;
+    aideProposals = [];
     aideTurnsMissing = false;
     stopAideTimers();
   };
@@ -580,6 +615,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const onResize = () => draw();
     /** Leave the alternate screen with nothing of the TUI left running: no timer, no listener, stdin paused. */
     const shutdown = () => {
+      closeProposalConfirm();
       stopTimers();
       out.off("resize", onResize);
       input.off("data", onData);
@@ -822,7 +858,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const aidePanelKey = async (key: string) => {
       const page = Math.max(1, (out.rows ?? 30) - 10);
       if (key === "\x1b[A") aideCursor = Math.max(0, aideCursor - 1);
-      else if (key === "\x1b[B") aideCursor = Math.min(pendingInstructions(aideNotes).length, aideCursor + 1);
+      else if (key === "\x1b[B") aideCursor = Math.min(pendingInstructions(aideNotes).length + aideProposals.length, aideCursor + 1);
       else if (key === "j") aideScroll = Math.max(0, aideScroll - 1);
       else if (key === "k") aideScroll = Math.min(aideMaxScroll, aideScroll + 1);
       else if (key === "\x1b[6~") aideScroll = Math.max(0, aideScroll - page);
@@ -836,17 +872,85 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
             status = r.message || undefined;
           }
         } else {
-          const e = pendingInstructions(aideNotes)[aideCursor - 1];
+          const pending = pendingInstructions(aideNotes);
+          const e = pending[aideCursor - 1];
           if (e) confirm = { kind: "instruction", id: e.id, text: instructionConfirmText(e, aideNotes) };
+          else {
+            // RL-46 REQ-TP-3: Enter on a proposal opens its confirm line. Nothing else opens it (Q14).
+            const p = aideProposals[aideCursor - 1 - pending.length];
+            if (p) openProposalConfirm(p);
+          }
         }
       } else return;
       draw();
+    };
+
+    /** RL-46 REQ-PR-8: take or release the hold of a proposal; a failed hold changes nothing here. */
+    const hold = (id: number, release = false) => {
+      void (release ? client.proposalHold(id, true) : client.proposalHold(id)).catch(() => undefined);
+    };
+    /** RL-46 REQ-TP-3: show the confirm line of `p` and take its hold, renewed every 20 s. */
+    const openProposalConfirm = (p: AideProposal) => {
+      hold(p.id);
+      proposalConfirm = { p, page: 0, timer: setInterval(() => hold(p.id), PROPOSAL_HOLD_RENEW_MS), busy: false };
+    };
+    /** RL-46 REQ-TP-3: close the confirm line and release the hold. */
+    const closeProposalConfirm = () => {
+      const c = proposalConfirm;
+      if (!c) return;
+      proposalConfirm = undefined;
+      clearInterval(c.timer);
+      hold(c.p.id, true);
+    };
+    /** RL-46 REQ-TP-3: the status after `y` or `n`; after a client timeout, from the proposal as the daemon has it now. */
+    const decideProposal = async (p: AideProposal, decision: "confirm" | "reject"): Promise<string> => {
+      try {
+        const r = await client.proposalDecide(p.id, decision, "tui");
+        return proposalOutcome(r.proposal);
+      } catch (e) {
+        if (!(e instanceof DaemonTimeout)) return daemonErrorText(e);
+        try {
+          const now = (await client.proposals("all")).proposals.find((x) => x.id === p.id);
+          return now ? proposalOutcome(now) : `p${p.id} still runs; see mesh proposals`;
+        } catch {
+          return `p${p.id} still runs; see mesh proposals`;
+        }
+      }
+    };
+    /** RL-46 REQ-TP-3, REQ-TP-5: every key goes to an open proposal confirm. */
+    const proposalKey = async (key: string) => {
+      const c = proposalConfirm as NonNullable<typeof proposalConfirm>;
+      // A decide is on its way: no key counts until it answers.
+      if (c.busy) return;
+      const pages = proposalPages(c.p, out.columns ?? 100, out.rows ?? 30, Date.now()).length;
+      const last = c.page >= pages - 1;
+      if (key === "\r" && !last) {
+        c.page += 1;
+        return draw();
+      }
+      if (key === "y" && !last) {
+        status = READ_TO_THE_END;
+        return draw();
+      }
+      if (key !== "y" && key !== "n") {
+        closeProposalConfirm();
+        status = `not done: p${c.p.id}`;
+        return draw();
+      }
+      c.busy = true;
+      status = `p${c.p.id}: ${key === "y" ? "confirming" : "rejecting"}…`;
+      draw();
+      status = await decideProposal(c.p, key === "y" ? "confirm" : "reject");
+      closeProposalConfirm();
+      await Promise.all([loadAide(), loadAideLists()]);
+      return draw();
     };
 
     const onData = (b: Buffer) => void onKey(b);
     const onKey = async (buf: Buffer) => {
       const key = buf.toString("utf8");
       if (upgrading || loggingIn) return;
+      if (proposalConfirm) return await proposalKey(key);
       if (confirm) {
         // Enter starts; any other key (Esc and Ctrl+C included) cancels. RL-39: a kill needs `y`.
         const c = confirm;
@@ -1004,6 +1108,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         aideCursor = 0;
         aideScroll = 0;
         aideNoticeUntil = 0;
+        proposedUntil = 0;
         status = undefined;
         draw();
         await Promise.all([loadAide(), loadAideLists()]);

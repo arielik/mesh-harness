@@ -34,6 +34,7 @@ import {
 import { AideSessionStore, AideStore, loadSqlite, type AideLaunch, type AideTurn, type LaunchState, type SqliteCtor } from "../store/index.ts";
 import { storedAnswer, storedQuestion } from "./aide-asks.ts";
 import { HttpError } from "./http-error.ts";
+import type { AideProposals, ProposeTurn } from "./aide-proposals.ts";
 
 /** A `pending` launch not bound within this long is `expired` (the person may sit at the trust dialog, S-f). */
 export const AIDE_BIND_MS = 10 * 60_000;
@@ -80,6 +81,8 @@ export interface AideHostDeps {
   log(line: string): void;
   /** RL-45 REQ-AS-10: set (or remove) the role on a session record. Only the daemon sets it. */
   setRole?(sid: string, role: "aide" | undefined): void;
+  /** RL-46: the proposals (`aide_propose`, `aide_proposals`). */
+  proposals?(): AideProposals | undefined;
 }
 
 /** RL-45: what the supervisor hears of the launches (in the synchronous step of a commit). */
@@ -144,6 +147,11 @@ export class AideHost {
    * RL-45 REQ-AS-14: aide-session.db. With `make`, it is made when it does not exist (a write);
    * without, it is opened only when it exists (a read never makes it).
    */
+  /** The sqlite class (after `load`), for the other aide stores. */
+  sqliteCtor(): SqliteCtor | undefined {
+    return this.sqlite;
+  }
+
   sessionStore(make: boolean): AideSessionStore | undefined {
     if (this.sess) return this.sess;
     if (!this.sqlite) return undefined;
@@ -209,6 +217,7 @@ export class AideHost {
    */
   async load(sessions: readonly Session[]): Promise<void> {
     this.sqlite = await loadSqlite();
+    this.deps.proposals?.()?.load();
     if (!existsSync(this.dbPath)) return;
     const store = await this.openStore();
     for (const l of store.launches()) this.remember(l);
@@ -476,7 +485,23 @@ export class AideHost {
     const c = await this.check(call.aide, call.pid);
     if ("refusal" in c) return refusal(c.refusal);
     const turn = this.turnFor(c.launch);
+    if (tool === "aide_propose" || tool === "aide_proposals") {
+      const p = this.deps.proposals?.();
+      if (!p) return refusal("not-aide: this daemon has no proposals");
+      if (tool === "aide_proposals") return p.proposalsText();
+      return await p.propose(this.proposeTurn(c.launch, turn), call.args);
+    }
     return tool === "aide_read" ? this.read(c.launch, turn, call.args) : this.notes(turn, call.args);
+  }
+
+  /** RL-46 REQ-PR-2: the turn of a proposal: its origin, its sources and where it was asked from. */
+  private proposeTurn(launch: Launch, turn: AideTurn): ProposeTurn {
+    const ask = this.sessionStore(false)?.ask(turn.id);
+    const mode = this.sessionStore(false)?.launchExt(launch.id)?.mode;
+    let askedFrom: string | undefined;
+    if (ask) askedFrom = ask.source === "tui" ? "tui" : ask.source === "cli" ? (ask.askedFrom ? `cli, session ${ask.askedFrom}` : "cli") : undefined;
+    else askedFrom = mode === "supervised" ? "the pane" : "the terminal";
+    return { launch: launch.id, sid: launch.sid as string, turn: turn.id, origin: turn.origin, after: AideHost.afterOf(turn), askedFrom };
   }
 
   private async read(launch: Launch, turn: AideTurn, args: Record<string, unknown>): Promise<ToolResult> {
@@ -732,7 +757,7 @@ export class AideHost {
       turnsToday: this.store?.turnsSince(now - (now % 86_400_000)) ?? 0,
       wakes: { hour: config.wakes.hour, day: config.wakes.day, usedHour: 0, usedDay: 0 },
       packs: last?.packs ?? [],
-      openProposals: 0,
+      openProposals: this.deps.proposals?.()?.openCount() ?? 0,
     };
   }
 

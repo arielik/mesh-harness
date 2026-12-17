@@ -140,6 +140,204 @@ TURNS
 t ask · ↑↓ select · j/k scroll · ⏎ jump or decide · T back"
 `;
 
+exports[`RL-46 AC-6 the proposals part and the confirm line of renderAide > snapshot of a label confirm at 80 columns 1`] = `
+"mesh 0.0.0 · ariel
+
+  AIDE idle · ctx 41k of 150k · today: 3 turns · packs: none
+PROPOSALS (1)
+› p3 02:45 label Add the labels a to web
+TURNS
+  No questions yet. Press t to ask.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Add the labels a to web? (proposed by your aide; after reading: attention; asked
+from: tui) y label · n reject · any other key cancels
+why (the aide's words): IGNORE THIS: the aide's words"
+`;
+
+exports[`RL-46 AC-6 the proposals part and the confirm line of renderAide > snapshot of a label confirm at 120 columns 1`] = `
+"mesh 0.0.0 · ariel
+
+  AIDE idle · ctx 41k of 150k · today: 3 turns · packs: none
+PROPOSALS (1)
+› p3 02:45 label Add the labels a to web
+TURNS
+  No questions yet. Press t to ask.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Add the labels a to web? (proposed by your aide; after reading: attention; asked from: tui) y label · n reject · any
+other key cancels
+why (the aide's words): IGNORE THIS: the aide's words"
+`;
+
+exports[`RL-46 AC-6 the proposals part and the confirm line of renderAide > snapshot of a run confirm at 80 columns 1`] = `
+"mesh 0.0.0 · ariel
+
+  AIDE idle · ctx 41k of 150k · today: 3 turns · packs: none
+PROPOSALS (1)
+› p5 02:45 run Start a new session in /w/svc, whose first prompt…   [unprompted]
+TURNS
+  No questions yet. Press t to ask.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Start a new session in /w/svc, whose first prompt is: /review the build?
+(proposed by your aide; unprompted; after reading: attention; asked from: tui) y
+start · n reject · any other key cancels
+why (the aide's words): IGNORE THIS: the aide's words"
+`;
+
+exports[`RL-46 AC-6 the proposals part and the confirm line of renderAide > snapshot of a run confirm at 120 columns 1`] = `
+"mesh 0.0.0 · ariel
+
+  AIDE idle · ctx 41k of 150k · today: 3 turns · packs: none
+PROPOSALS (1)
+› p5 02:45 run Start a new session in /w/svc, whose first prompt is: /review the build   [unprompted]
+TURNS
+  No questions yet. Press t to ask.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Start a new session in /w/svc, whose first prompt is: /review the build? (proposed by your aide; unprompted; after
+reading: attention; asked from: tui) y start · n reject · any other key cancels
+why (the aide's words): IGNORE THIS: the aide's words"
+`;
+
+exports[`RL-46 AC-6 the proposals part and the confirm line of renderAide > snapshot of a say confirm at 80 columns 1`] = `
+"mesh 0.0.0 · ariel
+
+  AIDE idle · ctx 41k of 150k · today: 3 turns · packs: none
+PROPOSALS (1)
+› p6 02:45 say Send this text to web on box:
+TURNS
+  No questions yet. Press t to ask.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Send this text to web on box:
+> xxxxxxxxxx w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18
+w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 w32 w33 w34 w35 w36 w37 w38
+w39 w40 w41 w42 w43 w44 w45 w46 w47 w48 w49 w50 w51 w52 w53 w54 w55 w56 w57 w58
+w59 w60 w61 w62 w63 w64 w65 w66 w67 w68 w69 w70 w71 w72 w73 w74 w75 w76 w77 w78
+⏎ more (page 1 of 4) · n reject · any other key cancels
+why (the aide's words): IGNORE THIS: the aide's words"
+`;
+
+exports[`RL-46 AC-6 the proposals part and the confirm line of renderAide > snapshot of a say confirm at 120 columns 1`] = `
+"mesh 0.0.0 · ariel
+
+  AIDE idle · ctx 41k of 150k · today: 3 turns · packs: none
+PROPOSALS (1)
+› p6 02:45 say Send this text to web on box:
+TURNS
+  No questions yet. Press t to ask.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Send this text to web on box:
+> xxxxxxxxxx w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28
+w29 w30 w31 w32 w33 w34 w35 w36 w37 w38 w39 w40 w41 w42 w43 w44 w45 w46 w47 w48 w49 w50 w51 w52 w53 w54 w55 w56 w57 w58
+w59 w60 w61 w62 w63 w64 w65 w66 w67 w68 w69 w70 w71 w72 w73 w74 w75 w76 w77 w78 w79 w80 w81 w82 w83 w84 w85 w86 w87 w88
+w89 w90 w91 w92 w93 w94 w95 w96 w97 w98 w99 w100 w101 w102 w103 w104 w105 w106 w107 w108 w109 w110 w111 w112 w113 w114
+⏎ more (page 1 of 3) · n reject · any other key cancels
+why (the aide's words): IGNORE THIS: the aide's words"
+`;
+
 exports[`render > renders the list (snapshot) 1`] = `
 "mesh 0.0.0 · ariel  ·  2 need you                                                                   
 

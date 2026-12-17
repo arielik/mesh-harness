@@ -176,15 +176,75 @@ next question. To stop a running aide, use `mesh aide stop`.
 **What the hub sees.** The questions and the answers stay on this machine, in the aide's folder of
 the mesh state. The hub sees only that a session is the aide (its role), as other session metadata.
 
+## Proposals
+
+The aide can propose an act. A proposal does nothing until you confirm it. The aide calls
+`aide_propose`; mesh checks the proposal and keeps it on this machine. Each proposal has an id
+(`p12`) and one line that says what it does.
+
+**Read the text.** A confirmed `say` gives its text, and a confirmed `run` gives its prompt, to a
+session that is not confined: that session can do anything the person can.
+Read the full text before `y`.
+
+| Action | What it runs when you confirm it | What mesh checks |
+|---|---|---|
+| `say` | Sends a text to a session, on this machine or on another machine of yours | The session is live, is not the aide, a headless run or suspended; the text is plain |
+| `nudge` | Tells a session that holds a step to go on with it | The session is live, holds a step, and is idle or stalled |
+| `label` | Adds, sets or removes labels of a session | The session is live; at most 10 labels after the change |
+| `autopilot` | Sets the autopilot of a session (`off`, `nudge` or `chain`) | The session is live and is not the aide |
+| `next` | Claims the next ready step of the session's repo for it | The session is live and idle, holds no step, and you are logged in |
+| `assign` | Offers a goal or a step to a machine or a session | The step is ready, not a gate or a debrief, and not offered; or the goal is open; the machine is yours |
+| `withdraw` | Withdraws the open offer of a goal or a step | The offer (or the stick) is open and you made it |
+| `run` | Starts `mesh run` in the checkout of the repo | `workspaceRoots` has a checkout of the repo, tmux answers, and `maxSessions` is not reached |
+| `take` | Takes over a step from a session that ended, stalled or is suspended | You hold the step, its session ended, stalled or is suspended, and the taking session holds no step |
+| `stop-run` | Parks the step and asks its headless run to stop | A headless run of this machine holds the step |
+| `kill` | Kills a suspended session of this machine | The session is suspended; at confirm, the checks of `mesh kill` run again |
+| `pulse` | Pauses, resumes or fires a pulse | The pulse is yours; `pause` needs a pulse that runs, `resume` a paused one |
+
+At confirm, mesh does all the checks again. When the world changed, the proposal is `stale` and
+nothing is sent. When the hub is offline, the proposal stays open; confirm it again later.
+
+**How you confirm.** No proposal opens the confirm line by itself. When the aide proposes, mesh
+shows the notice `aide proposed <n> (T)` and the `aide` count in the header. Press `T` to open the
+panel, select the proposal, and press Enter. The confirm line shows the line of the proposal and
+its marks: `proposed by your aide`, `unprompted` when your question did not start the turn, the
+sources the aide read (`after reading: ...`), and where the question came from (`asked from:
+...`). Press `y` to confirm, `n` to reject, and any other key to cancel. From a shell, use
+`mesh proposals` (`--all` also shows the decided ones, `--json` the data), `mesh proposal confirm
+p12` (it shows the same line and asks `Confirm p12? [y/N]`), and `mesh proposal reject p12
+[--reason R]`. There is no `--yes`: the confirm always asks you in a terminal.
+
+**Limits and expiry.** At most 10 proposals are open, at most 20 are made in an hour, and at most 5
+in one turn of the aide. A proposal expires 30 minutes after the aide made it
+(`kill`: 10 minutes). A new proposal for the same target replaces an open one.
+
+**What a result means.** The result of a `run` is the spawn of `mesh run`, not the start of its
+session or its claim of the step. A `take` leaves no mark at the hub, and a goal `withdraw` that
+clears only a stick leaves no mark either.
+
+**The hub mark.** The hub writes `proposedBy` (`aide/<sid>`) into the events of a confirmed hub
+write, and adds `(proposed by your aide)` to the message of an offer and of a stop of a headless
+run.
+The mark is a label, not proof: any process of yours can send the same header.
+
+**The in-session refusal is best effort.** `mesh proposal confirm` refuses to run inside a tracked
+session, and the route refuses a decide with `surface: "cli"` from a tracked session. It does not
+stop a process of yours outside every tracked session (another terminal, a script, a job), a
+process that leaves its session's process tree or reports another pid, or a process that calls
+`POST /local/proposal-decide` with `surface: "tui"`. A tracked session's shell has no terminal, so
+`mesh proposal confirm` stops there.
+
+**What is never proposed.** The decisions of the forbidden list (the aide's decisions list, in its
+charter) are never proposed. When you ask for one, the aide gives you the command.
+
 ## Limits you must know
 
 The aide's role and the marks of its session are best effort. The daemon knows the aide by the
 launch it recorded and by its pid. Another process of yours can report the aide's pid, and a shell
 of yours can call the daemon's local API with your rights.
 
-A later release lets the aide propose acts such as `say` and `run`. When you confirm one, its text
-goes to a session that is not confined: that session can do anything you can. Read a proposal
-before you confirm it.
+The aide proposes acts such as `say` and `run`. When you confirm one, its text goes to a session
+that is not confined: that session can do anything you can. Read a proposal before you confirm it.
 
 What stays open in this release:
 

@@ -408,10 +408,16 @@ export interface Actor extends Principal {
   tokenKind: string;
   /** mesh-ai B-178: the service account acting for this person (`userId`), when one is. */
   via?: string | undefined;
+  /** RL-46 REQ-PR-12: `aide/<sid>` when the person confirmed an operation that their aide proposed (a label, not proof). */
+  proposedBy?: string | undefined;
 }
 
 /** The event payload field naming the service that acted for the person (mesh-ai B-178). */
 const viaOf = (actor: { via?: string | undefined }): { via?: string } => (actor.via ? { via: actor.via } : {});
+/** RL-46 REQ-PR-12: the event payload field of the aide's mark. */
+const markOf = (actor: { proposedBy?: string | undefined }): { proposedBy?: string } => (actor.proposedBy ? { proposedBy: actor.proposedBy } : {});
+/** RL-46 REQ-PR-12: the end of the `offer` and `run_stop` machine messages of a marked operation. */
+const markText = (actor: { proposedBy?: string | undefined }): string => (actor.proposedBy ? " (proposed by your aide)" : "");
 
 /** RL-28 REQ-REOPEN-7: the `state` values of `GET /v1/goals`. */
 const GOAL_LIST_STATES: readonly string[] = ["open", "done", "dropped", "all"];
@@ -898,7 +904,7 @@ export class HubService {
   private async offerStep(
     step: Step,
     target: { machine: MachineRow; session?: HubSession | undefined },
-    by: { userId: string; sid?: string | undefined; machine?: MachineRow | undefined },
+    by: { userId: string; sid?: string | undefined; machine?: MachineRow | undefined; proposedBy?: string | undefined },
     opts: { note?: string | undefined; stick: boolean; goal: Goal; snapshot?: ProfileSnapshot | undefined; deadline?: number | undefined },
   ): Promise<Step> {
     return (await this.offerStepMessage(step, target, by, opts)).step;
@@ -908,7 +914,7 @@ export class HubService {
   private async offerStepMessage(
     step: Step,
     target: { machine: MachineRow; session?: HubSession | undefined },
-    by: { userId: string; sid?: string | undefined; machine?: MachineRow | undefined; via?: string | undefined },
+    by: { userId: string; sid?: string | undefined; machine?: MachineRow | undefined; via?: string | undefined; proposedBy?: string | undefined },
     opts: { note?: string | undefined; stick: boolean; goal: Goal; snapshot?: ProfileSnapshot | undefined; deadline?: number | undefined; headless?: boolean | undefined; team?: boolean | undefined },
   ): Promise<{ step: Step; message: number }> {
     const now = this.now();
@@ -950,8 +956,8 @@ export class HubService {
       target.machine.id,
       by.userId,
       "offer",
-      `MESH: @${by.userId} offers step ${step.id} "${step.title}" (repo ${step.repo}) to this machine${opts.note ? `: ${opts.note}` : ""}${via ? ` (via ${via}${team ? ", team offer" : ""})` : ""}`,
-      { step: step.id, goal: step.goal, repo: step.repo, topics: opts.goal.topics ?? [], auto, by: by.userId, ...(via ? { via } : {}), ...(team ? { team: true } : {}), ...(sid ? { sid } : {}), ...(opts.note ? { note: opts.note } : {}), ...headless },
+      `MESH: @${by.userId} offers step ${step.id} "${step.title}" (repo ${step.repo}) to this machine${opts.note ? `: ${opts.note}` : ""}${via ? ` (via ${via}${team ? ", team offer" : ""})` : ""}${markText(by)}`,
+      { step: step.id, goal: step.goal, repo: step.repo, topics: opts.goal.topics ?? [], auto, by: by.userId, ...(via ? { via } : {}), ...(team ? { team: true } : {}), ...(sid ? { sid } : {}), ...(opts.note ? { note: opts.note } : {}), ...headless, ...markOf(by) },
     );
     await this.emit({
       type: "step.offered",
@@ -968,6 +974,7 @@ export class HubService {
         ...(via ? { via } : {}),
         ...(team ? { team: true } : {}),
         ...(snap ? { mode: "headless", profile: snap.name } : {}),
+        ...markOf(by),
       },
     });
     return { step: next, message };
@@ -1029,7 +1036,7 @@ export class HubService {
     if (!(await this.store.claimStep(claimed, step))) throw new HubError(409, `${step.id} was claimed by someone else just now`);
     const goal = await this.store.getGoal(step.goal);
     if (goal && step.kind === "design" && goal.state === "backlog") await this.store.saveGoal({ ...goal, state: "design", updatedAt: this.now() });
-    await this.emit({ type: "step.claimed", user: actor.userId, sid, goal: step.goal, step: step.id });
+    await this.emit({ type: "step.claimed", user: actor.userId, sid, goal: step.goal, step: step.id, ...(actor.proposedBy ? { payload: markOf(actor) } : {}) });
     return claimed;
   }
 
@@ -1083,7 +1090,7 @@ export class HubService {
       if (paused) throw HubService.fleetPaused(paused);
       const caller = await this.callerMachine(actor, req.sid);
       this.refuseForeign(caller, req.sid);
-      const by = { userId: actor.userId, sid: req.sid, machine: caller.machine, via: actor.via };
+      const by = { userId: actor.userId, sid: req.sid, machine: caller.machine, via: actor.via, proposedBy: actor.proposedBy };
       const { step: next, message } = await this.offerStepMessage(step, target, by, { note: req.note, stick: false, goal, snapshot: guard.snapshot, headless: run !== undefined, team: target.team });
       if (req.stick) await this.setStick(goal, next.offer as StepOffer);
       return { step: next, auto: (next.offer as StepOffer).auto, message };
@@ -1142,7 +1149,7 @@ export class HubService {
         throw new HubError(409, `${goal.id} has no ready step to offer`);
       }
       if (req.stick && leftOut.length) await this.holdForPause(leftOut);
-      const by = { userId: actor.userId, sid: req.sid, machine: caller.machine };
+      const by = { userId: actor.userId, sid: req.sid, machine: caller.machine, proposedBy: actor.proposedBy };
       const offered: Step[] = [];
       for (const r of ready) offered.push(await this.offerStep(r.step, target, by, { note: req.note, stick: false, goal, snapshot: r.snapshot }));
       const sid = target.session?.session.sid;
@@ -2991,12 +2998,12 @@ export class HubService {
   }
 
   /** End an open offer as withdrawn (inside `goalTx`). */
-  private async withdrawOffer(actor: { userId: string }, step: Step, reason?: string): Promise<Step> {
+  private async withdrawOffer(actor: { userId: string; proposedBy?: string | undefined }, step: Step, reason?: string): Promise<Step> {
     const offer = step.offer as StepOffer;
     const now = this.now();
     const next: Step = { ...step, offer: { ...offer, state: "withdrawn", decidedAt: now }, updatedAt: now };
     await this.saveStepFrom(next, step);
-    await this.emit({ type: "step.offer_withdrawn", user: actor.userId, goal: step.goal, step: step.id, payload: { machine: offer.to.machine, ...(reason ? { reason } : {}) } });
+    await this.emit({ type: "step.offer_withdrawn", user: actor.userId, goal: step.goal, step: step.id, payload: { machine: offer.to.machine, ...(reason ? { reason } : {}), ...markOf(actor) } });
     return next;
   }
 
@@ -4246,15 +4253,16 @@ export class HubService {
       const next: Step = { ...step, state: "parked", parkedReason: `stopped: ${reason}`, parkedAt: now, stoppedRun, updatedAt: now };
       for (const f of ["holderUser", "holderSid", "holderMachine", "claimedAt", "pausedAt", "roundStartedAt"] as const) delete next[f];
       await this.saveStepFrom(next, step);
-      const data = { step: step.id, goal: step.goal, reason, by: actor.userId, ...(typeof runId === "string" ? { runId } : {}), ...via };
-      const message = await this.machineMessage(machine.id, actor.userId, "run_stop", `MESH: @${actor.userId} stopped the headless run of ${step.id}: ${reason}${actor.via ? ` (via ${actor.via})` : ""}`, data);
-      await this.emit({ type: "run.stop_requested", user: actor.userId, goal: step.goal, step: step.id, payload: { machine: machine.id, ...(typeof runId === "string" ? { runId } : {}), reason, ...via } });
+      const mark = markOf(actor);
+      const data = { step: step.id, goal: step.goal, reason, by: actor.userId, ...(typeof runId === "string" ? { runId } : {}), ...via, ...mark };
+      const message = await this.machineMessage(machine.id, actor.userId, "run_stop", `MESH: @${actor.userId} stopped the headless run of ${step.id}: ${reason}${actor.via ? ` (via ${actor.via})` : ""}${markText(actor)}`, data);
+      await this.emit({ type: "run.stop_requested", user: actor.userId, goal: step.goal, step: step.id, payload: { machine: machine.id, ...(typeof runId === "string" ? { runId } : {}), reason, ...via, ...mark } });
       await this.emit({
         type: "step.parked",
         user: actor.userId,
         goal: step.goal,
         step: step.id,
-        payload: { reason: `stopped: ${reason}`, operator: true, stopped: true, was: step.state, ...(step.holderUser ? { holder: step.holderUser } : {}), ...via },
+        payload: { reason: `stopped: ${reason}`, operator: true, stopped: true, was: step.state, ...(step.holderUser ? { holder: step.holderUser } : {}), ...via, ...mark },
       });
       // RL-31 REQ-SKIP-3: a stop-run of a skip_on_fail stage is final: the stage is skipped.
       const final = next.policy?.skip_on_fail ? ((await this.skipStage(actor.userId, next, "parked", `skipped: the stage parked: stopped: ${reason}`, now)) ?? next) : next;
@@ -4371,9 +4379,9 @@ export class HubService {
         const t = await this.resolveTarget(actor, input.to);
         if (!t.session) throw new HubError(400, "say needs a session: <machine>/<session>");
         const target = t.session.session.sid;
-        const id = await this.message(target, actor.userId, "say", input.text, actor.via ? viaOf(actor) : undefined);
+        const id = await this.message(target, actor.userId, "say", input.text, actor.via || actor.proposedBy ? { ...viaOf(actor), ...markOf(actor) } : undefined);
         if (id === undefined) throw refuse(404, "session-unknown", `session ${target} is not live on any machine`);
-        await this.emit({ type: "message.sent", user: actor.userId, sid: target, payload: { id, ...viaOf(actor) } });
+        await this.emit({ type: "message.sent", user: actor.userId, sid: target, payload: { id, ...viaOf(actor), ...markOf(actor) } });
         return { id, toSid: target, to: `${machineName(t.machine)}/${sessionName(t.session.session)}` };
       }
       const sid = input.toSid ?? (input.toStep ? (await this.stepOr404(input.toStep, true)).holderSid : undefined);
@@ -4384,9 +4392,9 @@ export class HubService {
         const share = hs ? (await this.store.getMachine(hs.machineId))?.share : undefined;
         if (hs && !sessionVisible(actor.userId, { userId: hs.userId, step: hs.session.step }, share)) throw refuse(404, "session-unknown", `session ${sid} is not live on any machine`);
       }
-      const id = await this.message(sid, actor.userId, "say", input.text, actor.via ? viaOf(actor) : undefined);
+      const id = await this.message(sid, actor.userId, "say", input.text, actor.via || actor.proposedBy ? { ...viaOf(actor), ...markOf(actor) } : undefined);
       if (id === undefined) throw refuse(404, "session-unknown", `session ${sid} is not live on any machine`);
-      await this.emit({ type: "message.sent", user: actor.userId, sid, payload: { id, ...viaOf(actor) } });
+      await this.emit({ type: "message.sent", user: actor.userId, sid, payload: { id, ...viaOf(actor), ...markOf(actor) } });
       return { id, toSid: sid };
     });
   }
@@ -5103,7 +5111,7 @@ export class HubService {
       const reason = `paused by ${actor.userId}`;
       const next: Pulse = { ...rest, enabled: false, pausedReason: reason, updatedAt: this.now() };
       await this.store.savePulse(next);
-      await this.emit({ type: "pulse.paused", user: actor.userId, payload: { pulse: p.id, reason, ...viaOf(actor) } });
+      await this.emit({ type: "pulse.paused", user: actor.userId, payload: { pulse: p.id, reason, ...viaOf(actor), ...markOf(actor) } });
       return await this.pulseView(next);
     });
   }
@@ -5118,7 +5126,7 @@ export class HubService {
       const at = nextSlot(p.when, now);
       const next: Pulse = { ...rest, enabled: true, ...(at !== undefined ? { nextAt: at } : {}), updatedAt: now };
       await this.store.savePulse(next);
-      await this.emit({ type: "pulse.resumed", user: actor.userId, payload: { pulse: p.id, ...viaOf(actor) } });
+      await this.emit({ type: "pulse.resumed", user: actor.userId, payload: { pulse: p.id, ...viaOf(actor), ...markOf(actor) } });
       return await this.pulseView(next);
     });
   }
@@ -5148,7 +5156,7 @@ export class HubService {
           HubService.ownerOrAdmin(actor, p);
           const paused = await this.store.getFleetPause();
           if (paused) throw HubService.fleetPaused(paused);
-          return await this.fireSlot(p, slotId, now, now, { manual: true, by: actor.userId, via: actor.via, trial });
+          return await this.fireSlot(p, slotId, now, now, { manual: true, by: actor.userId, via: actor.via, proposedBy: actor.proposedBy, trial });
         }),
       };
     } catch (e) {
@@ -8014,7 +8022,7 @@ export class HubService {
    * window is over, abandon started goals past `maxGoalAge`, skip on overlap, else create the goal
    * and make one attempt.
    */
-  private async fireSlot(p: Pulse, slotId: string, at: number, now: number, o: { manual?: boolean; by?: string; via?: string | undefined; catchUp?: boolean; trial?: boolean }): Promise<PulseSlot> {
+  private async fireSlot(p: Pulse, slotId: string, at: number, now: number, o: { manual?: boolean; by?: string; via?: string | undefined; proposedBy?: string | undefined; catchUp?: boolean; trial?: boolean }): Promise<PulseSlot> {
     const base: PulseSlot = {
       pulse: p.id,
       slot: slotId,
@@ -8072,7 +8080,7 @@ export class HubService {
   }
 
   /** Create a slot's goal, save the fired slot, emit `pulse.fired` and make one attempt (inside the pulse's transaction). */
-  private async slotGoal(p: Pulse, base: PulseSlot, now: number, o: { manual?: boolean | undefined; by?: string | undefined; via?: string | undefined; catchUp?: boolean | undefined; trial?: boolean | undefined; queued?: boolean; from: number }): Promise<PulseSlot> {
+  private async slotGoal(p: Pulse, base: PulseSlot, now: number, o: { manual?: boolean | undefined; by?: string | undefined; via?: string | undefined; proposedBy?: string | undefined; catchUp?: boolean | undefined; trial?: boolean | undefined; queued?: boolean; from: number }): Promise<PulseSlot> {
     const slotId = base.slot;
     const goal = await this.createWithPlan(
       {
@@ -8105,6 +8113,7 @@ export class HubService {
         ...(o.trial ? { trial: true } : {}),
         ...(o.queued ? { queued: true } : {}),
         ...(o.via ? { via: o.via } : {}),
+        ...markOf(o),
       },
     });
     const rsId = await this.runStepOf(goal);

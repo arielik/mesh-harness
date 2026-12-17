@@ -3,9 +3,9 @@
 
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { KEY_HEADER } from "../protocol/index.ts";
-import { DaemonClient, DaemonHttpError } from "./client.ts";
+import { DaemonClient, DaemonHttpError, DaemonTimeout } from "./client.ts";
 
 interface Seen {
   method: string;
@@ -16,6 +16,7 @@ interface Seen {
 
 let server: Server | undefined;
 afterEach(async () => {
+  vi.restoreAllMocks();
   const s = server;
   server = undefined;
   if (s) await new Promise<void>((done) => s.close(() => done()));
@@ -28,13 +29,14 @@ const readBody = (req: IncomingMessage) =>
     req.on("end", () => done(text));
   });
 
-/** A stub daemon: `routes` maps "METHOD /path" (no query) to [status, body]. */
-async function stub(routes: Record<string, [number, unknown]>): Promise<{ client: DaemonClient; seen: Seen[] }> {
+/** A stub daemon: `routes` maps "METHOD /path" (no query) to [status, body], or to "hang" (no answer). */
+async function stub(routes: Record<string, [number, unknown] | "hang">): Promise<{ client: DaemonClient; seen: Seen[] }> {
   const seen: Seen[] = [];
   server = createServer((req, res) => {
     void readBody(req).then((text) => {
       seen.push({ method: req.method ?? "", url: req.url ?? "", key: req.headers[KEY_HEADER.toLowerCase()] as string | undefined, body: text ? JSON.parse(text) : undefined });
       const r = routes[`${req.method} ${(req.url ?? "").split("?")[0]}`] ?? [404, { error: "not found" }];
+      if (r === "hang") return;
       res.writeHead(r[0], { "content-type": "application/json" });
       res.end(JSON.stringify(r[1]));
     });
@@ -124,5 +126,55 @@ describe("RL-45 REQ-TU-1 DaemonClient aide methods", () => {
     expect(e.status).toBe(409);
     expect(e.body.code).toBe("aide-off");
     expect(e.message).toBe("the aide is off");
+  });
+});
+
+/** A stored proposal (REQ-PR-1) as the routes give it. */
+const proposal = { id: 3, sid: "aide-1", action: "label", args: { session: "s-1", labels: ["a"], mode: "add" }, why: "w", origin: "person", unprompted: false, after: [], askedFrom: "tui", state: "open", createdAt: 1_000, expiresAt: 1_801_000, line: "Add the labels a to web" };
+
+describe("RL-46 REQ-TP-1 DaemonClient proposal methods", () => {
+  it("proposals, proposalDecide and proposalHold send their requests and parse the replies", async () => {
+    const { client, seen } = await stub({
+      "GET /local/proposals": [200, { proposals: [proposal] }],
+      "POST /local/proposal-decide": [200, { proposal: { ...proposal, state: "done", result: { ok: true, message: "labels of web: a" } } }],
+      "POST /local/proposal-hold": [204, {}],
+    });
+    expect((await client.proposals("all")).proposals.map((p) => p.id)).toEqual([3]);
+    expect((await client.proposalDecide(3, "confirm", "cli", { pid: 42 })).proposal.state).toBe("done");
+    await client.proposalHold(3);
+    await client.proposalHold(3, true);
+    expect(seen.map((x) => [x.method, x.url, x.body])).toEqual([
+      ["GET", "/local/proposals?state=all", undefined],
+      ["POST", "/local/proposal-decide", { id: 3, decision: "confirm", surface: "cli", pid: 42 }],
+      ["POST", "/local/proposal-hold", { id: 3 }],
+      ["POST", "/local/proposal-hold", { id: 3, release: true }],
+    ]);
+  });
+
+  it("proposalDecide waits 30 s, then throws DaemonTimeout", async () => {
+    const { client } = await stub({ "POST /local/proposal-decide": "hang" });
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    const waits: number[] = [];
+    // The wait is recorded; the test does not wait 30 s.
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+      waits.push(ms);
+      return real(50);
+    });
+    const e = await client.proposalDecide(3, "reject", "tui").catch((x: unknown) => x);
+    expect(waits).toEqual([30_000]);
+    expect(e).toBeInstanceOf(DaemonTimeout);
+    expect((e as Error).message).toBe("the mesh daemon did not answer within 30 s");
+  });
+
+  it("a reply that does not parse is a DaemonHttpError 502", async () => {
+    const { client } = await stub({
+      "GET /local/proposals": [200, { proposals: [{ id: "three" }] }],
+      "POST /local/proposal-decide": [200, { proposal: { ...proposal, state: "maybe" } }],
+    });
+    for (const call of [() => client.proposals(), () => client.proposalDecide(3, "confirm", "tui")]) {
+      const e = await call().catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(DaemonHttpError);
+      expect((e as DaemonHttpError).status).toBe(502);
+    }
   });
 });

@@ -68,6 +68,8 @@ export interface SupervisorDeps {
   /** A typed text, so its UserPromptSubmit is known as a delivery; `drop` takes it back. */
   typed(text: string, turn: number): void;
   untype(turn: number): void;
+  /** RL-46 REQ-PR-8: a live hold of an open proposal (the person decides it now). */
+  held?(): boolean;
 }
 
 /** The state of the supervised aide in `GET /local/aide` (REQ-AS-9). */
@@ -613,7 +615,7 @@ export class AideSupervisor {
 
   /** The role session is idle, no turn of the launch runs and no ask is being delivered. */
   private idleMoment(l: Launch, s: Session): boolean {
-    return s.state === "idle" && s.suspended !== true && !this.delivering && !this.host.aideStore?.openTurnOf(l.id);
+    return s.state === "idle" && s.suspended !== true && !this.delivering && !this.host.aideStore?.openTurnOf(l.id) && this.deps.held?.() !== true;
   }
 
   /** REQ-AS-3 step 1: the notes ask at the head of the queue. */

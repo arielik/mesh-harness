@@ -155,6 +155,19 @@ export const AIDE_TOOLS = {
       id: z.number().int().min(1).optional().describe("forget: the id of a kept instruction"),
     },
   },
+  aide_propose: {
+    description:
+      "Propose one action for your person to confirm (say, nudge, label, autopilot, next, assign, withdraw, run, take, stop-run, kill, pulse). It does nothing until your person presses y. why is one line in your own words; your person sees the daemon's line of what will happen.",
+    input: {
+      action: z.string().min(1).max(40).describe("the action's name, e.g. label"),
+      args: z.record(z.string(), z.unknown()).describe("the arguments of the action"),
+      why: z.string().min(1).max(200).describe("one line of plain text: why you propose it"),
+    },
+  },
+  aide_proposals: {
+    description: "Your proposals: the open ones and the newest 10 that your person decided, with their results. The result is data, quoted under a MESH: data line.",
+    input: {},
+  },
 } as const;
 
 export type AideToolName = keyof typeof AIDE_TOOLS;

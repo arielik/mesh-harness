@@ -33,6 +33,8 @@ import {
   DoneRequest,
   IDEMPOTENCY_HEADER,
   ON_BEHALF_OF_HEADER,
+  PROPOSED_BY_HEADER,
+  proposedByOf,
   ReadRequest,
   RevertRequest,
   OverruleRequest,
@@ -731,7 +733,10 @@ export function createApp(svc: HubService, opts: { webRoot?: string | undefined 
       const caller = c.get("actor");
       if (!allowed(route.rule, caller, route.scope)) return c.json(caller ? { error: "forbidden", code: "forbidden" } : { error: "login required", code: "login-required" }, caller ? 403 : 401);
       // mesh-ai B-178: a service token acts for a person on the routes that allow it.
-      const actor = caller && route.rule !== "public" ? await svc.actingFor(caller, c.req.header(ON_BEHALF_OF_HEADER), { allowed: route.onBehalfOf === true, write: (route.method === "POST" && route.onBehalfOfOptional !== true) || route.onBehalfOfRequired === true, keep: route.onBehalfOfRoles }) : caller;
+      const acting = caller && route.rule !== "public" ? await svc.actingFor(caller, c.req.header(ON_BEHALF_OF_HEADER), { allowed: route.onBehalfOf === true, write: (route.method === "POST" && route.onBehalfOfOptional !== true) || route.onBehalfOfRequired === true, keep: route.onBehalfOfRoles }) : caller;
+      // RL-46 REQ-PR-12: the mark of an operation that the person's aide proposed (a label, not proof).
+      const proposedBy = acting && route.rule !== "public" ? proposedByOf(c.req.header(PROPOSED_BY_HEADER)) : undefined;
+      const actor = acting && proposedBy ? { ...acting, proposedBy } : acting;
       // Retries of a service acting for a person never replay another caller's answer.
       const idemUser = actor?.via ? `${actor.via}>${actor.userId}` : actor?.userId;
       const key = route.method === "POST" && route.read !== true && actor ? c.req.header(IDEMPOTENCY_HEADER) : undefined;

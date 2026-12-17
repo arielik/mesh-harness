@@ -28,7 +28,13 @@ const LOST = "not-aide: the aide lost its binding at a daemon restart; start it 
 const NOTE_TEXT_REFUSED = "invalid arguments: notes are one line of plain text";
 
 /** The minimal valid arguments of each aide tool (REQ-AD-7). */
-const AIDE_ARGS: Record<string, Record<string, unknown>> = { aide_read: { view: "status" }, aide_notes: { op: "read" } };
+const AIDE_ARGS: Record<string, Record<string, unknown>> = {
+  aide_read: { view: "status" },
+  aide_notes: { op: "read" },
+  // RL-46 REQ-PR-2: the two tools of the proposals release (the ticket check runs first).
+  aide_propose: { action: "label", args: { session: "x", labels: ["a"] }, why: "w" },
+  aide_proposals: {},
+};
 
 /** The rows of `aide.db` table `launch` (REQ-AD-17), read with node:sqlite. */
 async function launches(kk: Ak): Promise<Json[]> {
@@ -68,7 +74,8 @@ function refusal(r: { text: string; isError?: boolean }, code: string): void {
 /** Each aide tool from `pid` with `ticket` answers `not-aide`. */
 async function allNotAide(kk: Ak, pid: number, ticket: string): Promise<void> {
   const names = (await need("src/protocol/tools.ts", "AIDE_TOOL_NAMES")) as string[];
-  expect(names).toEqual(["aide_read", "aide_notes"]);
+  // RL-46 REQ-PR-2 adds aide_propose and aide_proposals to the list.
+  expect(names).toEqual(expect.arrayContaining(["aide_read", "aide_notes"]));
   for (const n of names) refusal(await kk.tool(n, pid, AIDE_ARGS[n] ?? {}, ticket), "not-aide");
 }
 

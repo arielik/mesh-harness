@@ -92,6 +92,7 @@ import {
   type UpdateInfo,
   type UpdateCheckOffReason,
   parseSemver,
+  PROPOSED_BY_HEADER,
 } from "../protocol/index.ts";
 import type { DaemonStore } from "../store/index.ts";
 import { MESSAGE_TTL_MS, planDelivery } from "./delivery.ts";
@@ -126,6 +127,7 @@ import type { PendingCall } from "../store/index.ts";
 import { AideHost, NOT_FOR_AIDE } from "./aide.ts";
 import { AideSupervisor, inSession } from "./aide-supervisor.ts";
 import { HttpError } from "./http-error.ts";
+import { AideProposals, NextReadError, OfflineBeforeSend } from "./aide-proposals.ts";
 
 export interface DaemonDeps {
   listAgents(): Promise<AgentEntry[] | null>;
@@ -175,6 +177,12 @@ export interface DaemonDeps {
    * `mesh run <repo> --step <step> --no-tui`, detached. Without it a launch counts as failed.
    */
   launchStep?(repo: string, step: string): Promise<{ ok: boolean; error?: string }>;
+  /**
+   * RL-46 REQ-PR-9: start a new session for a confirmed `run` proposal: `mesh run <repo> [--step S]
+   * [--prompt P] [--label L] --no-tui`, detached. `repo` is the checkout folder. Without it a `run`
+   * is not proposable (`no-launcher`).
+   */
+  launchRun?(r: { repo: string; step?: string | undefined; prompt?: string | undefined; label?: string | undefined }): Promise<{ ok: boolean; error?: string }>;
   /**
    * RL-33: shut down as on SIGTERM and re-execute this process on the installed mesh
    * (`POST /local/restart`). Given by the daemon wiring (src/up.ts); without it the route is 501.
@@ -471,6 +479,8 @@ export class Daemon {
   readonly runs: HeadlessRuns | undefined;
   /** RL-44: the aide (only with the `paths` option). */
   readonly aide: AideHost | undefined;
+  /** RL-46: the aide's proposals (with the aide). */
+  readonly proposals: AideProposals | undefined;
   /** RL-45: the supervised aide (with the aide). */
   readonly supervisor: AideSupervisor | undefined;
   /**
@@ -600,8 +610,42 @@ export class Daemon {
           })
         : undefined;
     const paths = opts.paths;
+    this.proposals = paths
+      ? new AideProposals({
+          paths,
+          now: () => this.deps.now(),
+          log: (l) => this.deps.log(l),
+          sqlite: () => this.aide?.sqliteCtor(),
+          link: () => this.link,
+          sessions: () => this.sessions,
+          isAideSession: (sid) => this.aideSession(sid),
+          workspaceRoots: () => this.config.workspaceRoots ?? [],
+          findCheckout: (repo) =>
+            this.deps.findCheckout ? this.deps.findCheckout(repo) : findCheckouts(this.config.workspaceRoots ?? []).find((c) => c.repo !== undefined && repoMatches(c.repo, repo))?.dir,
+          liveCount: () => this.liveCount(),
+          maxSessions: () => this.config.maxSessions,
+          tmuxVersion: async () => (this.deps.tmuxVersion ? await this.deps.tmuxVersion() : undefined),
+          launcher: () => this.deps.launchRun?.bind(this.deps),
+          runs: () => this.runs?.list() ?? [],
+          inSession: (pid) => inSession(pid, this.sessions),
+          say: (sid, text) => void this.say(sid, text),
+          queue: (sid, text) => {
+            this.store.queueMessage(sid, text, this.deps.now());
+            void this.deliverPending(sid).catch(() => undefined);
+          },
+          labels: async (sid, labels, mode) => {
+            const r = await this.labels({ target: sid, labels, mode });
+            return "session" in r ? (r.session.labels ?? []) : [];
+          },
+          setAutopilot: (sid, level) => void this.setAutopilot(sid, level),
+          assignNext: (sid, o) => this.assignNext(sid, o),
+          bindStep: (sid, step) => this.bindOffered(sid, step),
+          killSuspended: async (sid) => ({ signal: (await this.killSuspended(sid)).signal }),
+        })
+      : undefined;
     this.aide = paths
       ? new AideHost({
+          proposals: () => this.proposals,
           paths,
           now: () => this.deps.now(),
           readAideConfig: () => (this.deps.readAideConfig ? this.deps.readAideConfig() : rawAideKey(paths.daemonConfig)),
@@ -641,6 +685,7 @@ export class Daemon {
             markWorking: (sid) => this.markWorking(sid),
             reconcile: () => this.reconcile(),
             typed: (text, turn) => this.typed.push({ text, at: this.deps.now(), turn }),
+            held: () => this.proposals?.held() ?? false,
             untype: (turn) => {
               this.typed = this.typed.filter((t) => t.turn !== turn);
             },
@@ -852,6 +897,7 @@ export class Daemon {
     }
     this.server = undefined;
     this.supervisor?.close();
+    this.proposals?.close();
     this.aide?.close();
   }
 
@@ -2015,17 +2061,31 @@ export class Daemon {
     }
   }
 
-  /** Claim the next ready step for a session's repo and send it its brief (TUI `n`). */
-  async assignNext(target: string): Promise<{ step?: string; message: string }> {
+  /**
+   * Claim the next ready step for a session's repo and send it its brief (TUI `n`).
+   * RL-46 REQ-PR-9: with `o` (a confirmed `next` proposal), the claim carries the mark and the key; a
+   * read that fails throws NextReadError, and when the link is (or went) offline before the claim,
+   * OfflineBeforeSend: nothing was sent.
+   */
+  async assignNext(target: string, o?: { proposedBy: string; idemKey: string; offline: () => boolean }): Promise<{ step?: string; message: string }> {
     const s = findSession(this.sessions, target);
     if (!s) throw new HttpError(404, `no live session matches "${target}"`);
     if (this.aideSession(s.sid)) throw notTarget(s);
     const host = this.toolHost();
     const q = s.repo ? `&repo=${encodeURIComponent(s.repo.id)}` : "";
-    const { steps } = await host.link.rpc<{ steps: { id: string }[] }>("GET", `/v1/steps?ready=1${q}`);
+    let steps: { id: string }[];
+    try {
+      if (o?.offline()) throw new OfflineBeforeSend();
+      steps = (await host.link.rpc<{ steps: { id: string }[] }>("GET", `/v1/steps?ready=1${q}`)).steps;
+    } catch (e) {
+      if (!o || e instanceof OfflineBeforeSend) throw e;
+      if (e instanceof HubRpcError && (e.details as { offline?: unknown } | undefined)?.offline === true) throw new OfflineBeforeSend();
+      throw new NextReadError(e instanceof Error ? e.message : String(e));
+    }
     const next = steps[0];
     if (!next) return { message: `no ready step for ${s.repo?.name ?? sessionLabel(s)}` };
-    await host.link.rpc("POST", `/v1/steps/${encodeURIComponent(next.id)}/claim`, { sid: s.sid }, randomUUID());
+    if (o?.offline()) throw new OfflineBeforeSend();
+    await host.link.rpc("POST", `/v1/steps/${encodeURIComponent(next.id)}/claim`, { sid: s.sid }, o ? o.idemKey : randomUUID(), o ? { headers: { [PROPOSED_BY_HEADER]: o.proposedBy } } : undefined);
     this.update(s.sid, { step: next.id, nudges: 0, escalated: false });
     this.store.queueMessage(s.sid, stepMessage(next.id), this.deps.now());
     void this.deliverPending(s.sid);
@@ -2383,6 +2443,8 @@ export class Daemon {
     this.checkOpenCodeServers();
     this.commit(applyTick(this.sessions, this.ctx(), this.runs?.liveRunSids()));
     this.autopilot();
+    // RL-46 REQ-PR-8: open proposals past their time expire.
+    this.proposals?.expire();
     // Forget long-ended sessions in memory; the store keeps them a week. RL-14: a session whose final
     // state time the hub has not accepted yet stays (at most the week).
     const sent = this.link?.stateTimeSent;
@@ -2634,6 +2696,7 @@ export class Daemon {
       if (req.method === "GET" && path.startsWith("/local/read/")) return send(res, 200, await this.readView(viewName(path.slice("/local/read/".length)), url.searchParams));
       if (req.method === "GET" && path === "/local/in-session") return send(res, 200, await this.inSession(url.searchParams.get("pid")));
       if (path.startsWith("/local/aide")) return await this.aideRoute(req, res, path, url.searchParams);
+      if (path === "/local/proposals" || path === "/local/proposal-decide" || path === "/local/proposal-hold") return await this.proposalRoute(req, res, path, url.searchParams);
       throw new HttpError(404, "not found");
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;
@@ -2666,6 +2729,21 @@ export class Daemon {
     if (req.method === "POST" && path === "/local/aide/instruction-decide") return send(res, 200, aide.decide(await readJson(req)));
     if (req.method === "POST" && path === "/local/aide/pack-call") {
       await aide.packCall(await readJson(req));
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    throw new HttpError(404, "not found");
+  }
+
+  /** RL-46 REQ-PR-5: the proposal routes. */
+  private async proposalRoute(req: IncomingMessage, res: ServerResponse, path: string, q: URLSearchParams): Promise<void> {
+    const p = this.proposals;
+    if (!p) throw new HttpError(404, "this daemon has no aide");
+    if (req.method === "GET" && path === "/local/proposals") return send(res, 200, p.list(q.get("state")));
+    if (req.method === "POST" && path === "/local/proposal-decide") return send(res, 200, await p.decide(await readJson(req)));
+    if (req.method === "POST" && path === "/local/proposal-hold") {
+      p.hold(await readJson(req));
       res.writeHead(204);
       res.end();
       return;

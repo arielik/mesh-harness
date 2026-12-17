@@ -7,6 +7,7 @@
 // RL-44 still opens `aide.db`. The turn states of RL-45 are written into `aide.db`'s TEXT column.
 
 import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
+import type { Proposal } from "../protocol/index.ts";
 import { openSyncDb, openSyncDbNow, type SqliteCtor, type SyncDb } from "./db.ts";
 
 export const AIDE_MIGRATIONS: readonly string[] = [
@@ -755,5 +756,209 @@ export class AideSessionStore {
       s.restartAt ?? null,
       s.stoppedReason ?? null,
     );
+  }
+}
+
+// ---------- RL-46 REQ-PR-14: aide-proposals.db ----------
+
+/**
+ * RL-46 REQ-PR-14 (docs/specs/RL-46.md): the proposals are in a third file, `aide-proposals.db`, with
+ * its own migrations list, so a daemon of `aide-session` still opens `aide.db` and `aide-session.db`.
+ */
+export const AIDE_PROPOSAL_MIGRATIONS: readonly string[] = [
+  `CREATE TABLE proposal (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     launch TEXT NOT NULL,
+     sid TEXT NOT NULL,
+     turn INTEGER,
+     idem TEXT NOT NULL,
+     action TEXT NOT NULL,
+     args TEXT NOT NULL,
+     key TEXT NOT NULL,
+     target TEXT NOT NULL,
+     why TEXT NOT NULL,
+     origin TEXT NOT NULL,
+     unprompted INTEGER NOT NULL,
+     after TEXT NOT NULL,
+     asked_from TEXT,
+     line TEXT NOT NULL,
+     state TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     expires_at INTEGER NOT NULL,
+     decided_at INTEGER,
+     surface TEXT,
+     reason TEXT,
+     result TEXT
+   );
+   CREATE INDEX proposal_state ON proposal (state, created_at);`,
+];
+
+/** A stored proposal: the `Proposal` of C-5 and the store's own fields (REQ-PR-14). */
+export type StoredProposal = Proposal & { launch: string; turn?: number | undefined; idem: string; key: string; target: string };
+
+interface ProposalRow {
+  id: number;
+  launch: string;
+  sid: string;
+  turn: number | null;
+  idem: string;
+  action: string;
+  args: string;
+  key: string;
+  target: string;
+  why: string;
+  origin: string;
+  unprompted: number;
+  after: string;
+  asked_from: string | null;
+  line: string;
+  state: string;
+  created_at: number;
+  expires_at: number;
+  decided_at: number | null;
+  surface: string | null;
+  reason: string | null;
+  result: string | null;
+}
+
+const PROPOSAL_STATES: readonly string[] = ["open", "confirmed", "done", "failed", "rejected", "expired", "stale", "superseded"];
+
+function parseJson<T>(s: string | null, fallback: T): T {
+  if (s === null) return fallback;
+  try {
+    return JSON.parse(s) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function toProposal(r: ProposalRow): StoredProposal {
+  const decided = r.decided_at !== null ? { at: r.decided_at, surface: r.surface === "cli" ? ("cli" as const) : ("tui" as const), ...(r.reason !== null ? { reason: r.reason } : {}) } : undefined;
+  const result = parseJson<Proposal["result"] | undefined>(r.result, undefined);
+  return {
+    id: r.id,
+    sid: r.sid,
+    action: r.action as Proposal["action"],
+    args: parseJson<Record<string, unknown>>(r.args, {}),
+    why: r.why,
+    origin: r.origin === "agent" || r.origin === "digest" ? r.origin : "person",
+    unprompted: r.unprompted === 1,
+    after: parseJson<string[]>(r.after, []),
+    ...(r.asked_from !== null ? { askedFrom: r.asked_from } : {}),
+    state: (PROPOSAL_STATES.includes(r.state) ? r.state : "failed") as Proposal["state"],
+    createdAt: r.created_at,
+    expiresAt: r.expires_at,
+    line: r.line,
+    ...(decided ? { decided } : {}),
+    ...(result ? { result } : {}),
+    launch: r.launch,
+    ...(r.turn !== null ? { turn: r.turn } : {}),
+    idem: r.idem,
+    key: r.key,
+    target: r.target,
+  };
+}
+
+const KEEP_MS = 7 * 24 * 3_600_000;
+const KEEP_NEWEST = 200;
+
+export class AideProposalStore {
+  readonly db: SyncDb;
+
+  constructor(db: SyncDb) {
+    this.db = db;
+  }
+
+  /** Open (make) the file with mode 0600, synchronously (the constructor of `loadSqlite`). */
+  static open(Ctor: SqliteCtor, path: string): AideProposalStore {
+    if (!existsSync(path)) closeSync(openSync(path, "a", 0o600));
+    chmodSync(path, 0o600);
+    const db = openSyncDbNow(Ctor, path, AIDE_PROPOSAL_MIGRATIONS);
+    for (const f of dbFiles(path)) if (existsSync(f)) chmodSync(f, 0o600);
+    return new AideProposalStore(db);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  /** Store a new proposal; returns it with its id. */
+  add(p: Omit<StoredProposal, "id">): StoredProposal {
+    const r = this.db.run(
+      "INSERT INTO proposal (launch, sid, turn, idem, action, args, key, target, why, origin, unprompted, after, asked_from, line, state, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      p.launch,
+      p.sid,
+      p.turn ?? null,
+      p.idem,
+      p.action,
+      JSON.stringify(p.args),
+      p.key,
+      p.target,
+      p.why,
+      p.origin,
+      p.unprompted ? 1 : 0,
+      JSON.stringify(p.after),
+      p.askedFrom ?? null,
+      p.line,
+      p.state,
+      p.createdAt,
+      p.expiresAt,
+    );
+    return this.get(r.lastId) as StoredProposal;
+  }
+
+  get(id: number): StoredProposal | undefined {
+    const r = this.db.get<ProposalRow>("SELECT * FROM proposal WHERE id = ?", id);
+    return r ? toProposal(r) : undefined;
+  }
+
+  /** The open proposals, oldest first. */
+  open(): StoredProposal[] {
+    return this.db.all<ProposalRow>("SELECT * FROM proposal WHERE state = 'open' ORDER BY id").map(toProposal);
+  }
+
+  /** The newest `n` proposals of any state, newest first (`notOpen`: only those that are not open). */
+  newest(n: number, notOpen = false): StoredProposal[] {
+    return this.db.all<ProposalRow>(`SELECT * FROM proposal ${notOpen ? "WHERE state <> 'open' " : ""}ORDER BY id DESC LIMIT ?`, n).map(toProposal);
+  }
+
+  /** How many proposals were made at or after `since` (any state). */
+  createdSince(since: number): number {
+    return this.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM proposal WHERE created_at >= ?", since)?.n ?? 0;
+  }
+
+  /** How many proposals one turn made. */
+  inTurn(turn: number): number {
+    return this.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM proposal WHERE turn = ?", turn)?.n ?? 0;
+  }
+
+  /** Change the state, the decision and the result of a proposal. */
+  set(id: number, s: { state: Proposal["state"]; decided?: Proposal["decided"] | null; result?: Proposal["result"] | null }): StoredProposal | undefined {
+    const cur = this.get(id);
+    if (!cur) return undefined;
+    const decided = s.decided === undefined ? cur.decided : (s.decided ?? undefined);
+    const result = s.result === undefined ? cur.result : (s.result ?? undefined);
+    this.db.run(
+      "UPDATE proposal SET state = ?, decided_at = ?, surface = ?, reason = ?, result = ? WHERE id = ?",
+      s.state,
+      decided?.at ?? null,
+      decided?.surface ?? null,
+      decided?.reason ?? null,
+      result ? JSON.stringify(result) : null,
+      id,
+    );
+    return this.get(id);
+  }
+
+  /**
+   * At a daemon start: a proposal left `confirmed` becomes `failed` (`interrupted`), and a proposal
+   * older than 7 days that is not among the newest 200 is deleted.
+   */
+  sweepAtStart(now: number): void {
+    const interrupted = JSON.stringify({ ok: false, code: "interrupted", message: "the daemon stopped while it ran; check the result before you ask again" });
+    this.db.transaction(() => {
+      this.db.run("UPDATE proposal SET state = 'failed', result = ? WHERE state = 'confirmed'", interrupted);
+      this.db.run("DELETE FROM proposal WHERE created_at < ? AND id NOT IN (SELECT id FROM proposal ORDER BY id DESC LIMIT ?)", now - KEEP_MS, KEEP_NEWEST);
+    });
   }
 }

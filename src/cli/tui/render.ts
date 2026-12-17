@@ -1,8 +1,8 @@
 // Pure rendering of the session list (plan §9). No I/O, so it can be snapshot-tested.
 
-import { age, messageStage, needsLabel, offerLine, renderFleet, SESSION_STAGES, sessionStage, type SessionStage } from "../../core/index.ts";
+import { age, confirmLine, messageStage, needsLabel, offerLine, renderFleet, SESSION_STAGES, sessionStage, type SessionStage } from "../../core/index.ts";
 import { cell, COLUMNS, cpWidth, DEFAULT_COLUMNS, fitColumns, headerCells, PICKER_FOOTER, statusWidth, textWidth, type ColumnKey, type Picker } from "./columns.ts";
-import type { AideInstruction, AideNotes, AideTurn, AideView } from "../client.ts";
+import type { AideInstruction, AideNotes, AideProposal, AideTurn, AideView } from "../client.ts";
 import { compareSemver, stripUnsafe, type DebriefSummary, type DecidedView, type FleetView, type Message, type OfferView, type PulseView, type Session, type UpdateInfo } from "../../protocol/index.ts";
 
 /**
@@ -789,6 +789,10 @@ export interface AideFrame {
   confirmId?: number | undefined;
   /** REQ-TU-4: the aide part of the header line. */
   headerAide?: { text: string; dim: boolean } | undefined;
+  /** RL-46 REQ-TP-2: the open proposals, oldest first. */
+  proposals?: readonly AideProposal[] | undefined;
+  /** RL-46 REQ-TP-3: the lines of an open proposal confirm (`proposalConfirmLines`), in place of the footer. */
+  proposalConfirm?: readonly string[] | undefined;
 }
 
 /** REQ-TU-3: the panel's lines and the largest scroll the turn text allows. */
@@ -802,8 +806,13 @@ export function aideLayout(v: AideFrame): { lines: string[]; maxScroll: number }
     head.push(`PENDING INSTRUCTIONS (${pending.length})`);
     pending.forEach((e, i) => head.push(cut(`${sel(i + 1)}i${e.id} ${e.op === "forget" ? `forget i${e.target ?? "?"}` : "instruct"} ${cleanLine(e.text)}`)));
   }
+  const proposals = v.proposals ?? [];
+  if (proposals.length) {
+    head.push(`PROPOSALS (${proposals.length})`);
+    proposals.forEach((p, i) => head.push(proposalRow(p, sel(pending.length + 1 + i), v.width)));
+  }
   head.push("TURNS");
-  const confirm = v.confirm ? confirmLines(v.confirm, v.width, v.confirmId, v.height) : undefined;
+  const confirm = v.proposalConfirm ? [...v.proposalConfirm] : v.confirm ? confirmLines(v.confirm, v.width, v.confirmId, v.height) : undefined;
   const footer = [...noticeLines(v), ...(v.status ? [cut(v.status)] : []), ...(confirm ? confirm.map((l) => paint(C.bold, l)) : [paint(C.dim, cut(AIDE_FOOTER))])];
   const room = Math.max(0, v.height - footer.length - head.length);
   const body = turnLines(v.turns, v.width, v.now);
@@ -815,6 +824,84 @@ export function aideLayout(v: AideFrame): { lines: string[]; maxScroll: number }
   const lines = [...head, ...shown, ...footer];
   // A terminal too short for the head: the footer stays, the head is cut from its end.
   return { lines: lines.length > v.height ? [...head.slice(0, Math.max(0, v.height - footer.length)), ...footer].slice(-Math.max(0, v.height)) : lines, maxScroll };
+}
+
+// ---------------------------------------------------------------------------------------------
+// RL-46: the proposals of the aide (docs/specs/RL-46.md REQ-TP-2 to REQ-TP-4)
+
+/** REQ-TP-2: the open proposals, oldest first (the id breaks a tie). */
+export function orderedProposals(ps: readonly AideProposal[]): AideProposal[] {
+  return ps.filter((p) => p.state === "open").sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
+}
+
+/** REQ-TP-2: one proposal row: `p<id> <hh:mm> <action> <the first line>`, cut to the width, `[unprompted]` kept at the end. */
+export function proposalRow(p: AideProposal, prefix: string, width: number): string {
+  const tail = p.unprompted ? "   [unprompted]" : "";
+  const text = `${prefix}p${p.id} ${hhmm(p.createdAt)} ${p.action} ${cleanLine(p.line.split(/\r\n|\n|\r/)[0] ?? "")}`;
+  const room = Math.max(0, width - textWidth(tail));
+  const cut = textWidth(text) <= room ? text : cell(text, room).trimEnd();
+  return tail && textWidth(cut + tail) <= width ? cut + tail : cut;
+}
+
+/** REQ-TP-3: the most lines of a confirm text on one page; a longer text is shown in pages. */
+export const PROPOSAL_CONFIRM_LINES = 6;
+/** REQ-TP-3: the text lines of one page when the text is in pages (the last line of the page is `⏎ more`). */
+export const PROPOSAL_PAGE_LINES = 5;
+
+/** REQ-TP-3: the status of `y` on a page that is not the last. */
+export const READ_TO_THE_END = "read to the end first: ⏎";
+
+/**
+ * REQ-TP-3: the confirm text of a proposal (`confirmLine`, `stripUnsafe` line by line, wrapped to
+ * the width) in pages. One page when it fits in 6 lines; else pages of 5 lines. On a short terminal
+ * the pages are smaller, so that each page and the `why` line show in full.
+ */
+export function proposalPages(p: AideProposal, width: number, height: number, now: number): string[][] {
+  const lines = cleanLines(confirmLine(p, now)).flatMap((l) => wrapText(l, width));
+  const room = Math.max(1, height - 1);
+  if (lines.length <= Math.min(PROPOSAL_CONFIRM_LINES, room)) return [lines];
+  const size = Math.max(1, Math.min(PROPOSAL_PAGE_LINES, room - 1));
+  const pages: string[][] = [];
+  for (let i = 0; i < lines.length; i += size) pages.push(lines.slice(i, i + size));
+  return pages;
+}
+
+/** REQ-TP-3: the line under a page that is not the last. */
+export function proposalMoreLine(page: number, pages: number): string {
+  return `⏎ more (page ${page} of ${pages}) · n reject · any other key cancels`;
+}
+
+/** REQ-TP-3: the lines of an open proposal confirm: the page (0-based `page`), `⏎ more` when not the last, then the `why` line. */
+export function proposalConfirmLines(p: AideProposal, page: number, width: number, height: number, now: number): string[] {
+  const pages = proposalPages(p, width, height, now);
+  const i = Math.min(Math.max(0, page), pages.length - 1);
+  const cut = (t: string) => (textWidth(t) <= width ? t : cell(t, width).trimEnd());
+  const more = i < pages.length - 1 ? [cut(proposalMoreLine(i + 1, pages.length))] : [];
+  return [...(pages[i] ?? []), ...more, cut(`why (the aide's words): ${cleanLine(p.why)}`)];
+}
+
+/** REQ-TP-3: the status after a decide, from the state of the proposal (also after a client timeout). */
+export function proposalOutcome(p: AideProposal): string {
+  const msg = cleanLine(p.result?.message ?? "");
+  switch (p.state) {
+    case "done":
+      return `p${p.id} done: ${msg}`;
+    case "failed":
+      return `p${p.id} failed: ${msg}`;
+    case "stale":
+      return `p${p.id} is stale: ${msg}; nothing was sent`;
+    case "confirmed":
+      return `p${p.id} still runs; see mesh proposals`;
+    case "rejected":
+      return `p${p.id} rejected`;
+    default:
+      return `p${p.id} ${p.state}${msg ? `: ${msg}` : ""}`;
+  }
+}
+
+/** REQ-TP-4: the notice when the aide proposed and its panel is closed. */
+export function proposedNotice(n: number): string {
+  return `aide proposed ${n} (T)`;
 }
 
 /** REQ-TU-3: the aide panel (`T`). Exactly `height` lines. */
