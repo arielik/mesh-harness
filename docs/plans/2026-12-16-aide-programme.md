@@ -106,7 +106,10 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
 
 - Stack: main `ca903d9`+ <- `feat/aide-session` (RL-45) <- `feat/aide-proposals` (RL-46) <-
   `feat/aide-digest` (RL-47) <- `feat/aide-pin` (RL-48). Worktrees `../mesh-harness-wt-aide-{session,proposals,digest,pin}`.
-- wave 5 run `wf_efb55885-473`: RL-46 minors; RL-47 build + review; then RL-48 build + review.
+- wave 5 run `wf_efb55885-473` done: RL-46 minors N1 N2 N4 (29c9f10); RL-47 diff APPROVED r2 (a8403ce, minors
+  N1-N3); RL-48 diff APPROVED r1 (e159c4d, minors N1-N5, N1 to fix before release).
+- wave 6 run `wf_734a3b6e-966`: RL-46 merge main + red team r1 on the merged build; RL-47 r2 minors; then
+  RL-48 merge digest + r1 minors (N2 recorded as a later fix).
 - Owed after release: RL-45 AC-19 manual tmux run with a logged-in Claude (owner decision 2026-12-17:
   moved after release; ask the owner before using their login).
 - Next: merge main into `feat/aide-proposals`; land 0.1.67 (RL-46; write `RL-46-redteam-r1.md` on the merged
