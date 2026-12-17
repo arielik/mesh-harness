@@ -166,6 +166,21 @@ describe("RL-45 AC-1 an ask starts the supervised aide", { timeout: 60_000 }, ()
     expect((await s.status()).turn).toMatchObject({ id: r3.turn });
   });
 
+  it("test_AC1_a_continued_Stop_does_not_take_the_next_ask", async () => {
+    // RL-45-diff r1 N2 (a): AC-1 "with stop_hook_active not true"; no chain of asks in one Claude turn.
+    s = await As.start();
+    const a = await s.running(30121);
+    const r2 = await s.asked("second");
+    await s.prompt(a, "second");
+    const r3 = await s.asked("third");
+    expect(r3.queued).toBe(true);
+    const reply = await s.stopHook(a, "answer two", true);
+    expect(JSON.stringify(reply ?? {})).not.toContain("additionalContext");
+    expect(JSON.stringify(reply ?? {})).not.toContain("third");
+    expect((await s.turn(r2.turn)).state).toBe("answered");
+    expect((await s.turn(r3.turn)).state).not.toBe("running");
+  });
+
   it("test_AC1_two_asks_at_once_one_window_one_launch", async () => {
     s = await As.start();
     let open: () => void = () => undefined;
@@ -409,6 +424,38 @@ describe("RL-45 AC-3 restart rules", { timeout: 120_000 }, () => {
     }, "mesh was upgraded to test");
   });
 
+  /** The role session `a` is observed busy (working) or suspended, with no turn open. */
+  async function notIdle(a: Sup, how: "busy" | "suspended"): Promise<void> {
+    const x = s as As;
+    if (how === "busy") {
+      x.lastObs = x.lastObs.map((e) => (e.pid === a.pid ? { ...e, status: "busy" } : e));
+      await x.k.observe(x.lastObs);
+      await sleep(30);
+    } else {
+      x.dep("stopped", (pids: readonly number[]) => new Map(pids.map((p) => [p, p === a.pid])));
+      await x.idle(a.pid, a.uuid, a.win);
+      expect((await x.status()).state).toBe("suspended");
+    }
+  }
+
+  for (const how of ["busy", "suspended"] as const) {
+    it(`test_AC3_no_restart_while_the_session_is_${how}`, async () => {
+      // RL-45-diff r1 N2 (b): the restart waits for an idle moment, also when no turn is open.
+      s = await As.start();
+      const a = await s.running(how === "busy" ? 30341 : 30351);
+      await notIdle(a, how);
+      expect((await s.local("POST", "/local/aide/restart")).status).toBe(200);
+      await s.clock.advance(MIN + 1000);
+      expect((await s.turns()).filter((t) => t.source === "restart")).toEqual([]);
+      expect((await s.status()).reason ?? "").not.toMatch(/^restarting/);
+      expect(s.p.signals).toEqual([]);
+      if (how === "suspended") s.dep("stopped", (pids: readonly number[]) => new Map(pids.map((p) => [p, false])));
+      await s.idle(a.pid, a.uuid, a.win);
+      await s.clock.advance(MIN + 1000);
+      expect((await s.turns()).filter((t) => t.source === "restart")).toHaveLength(1);
+    });
+  }
+
   it("test_AC3_no_answer_in_2_minutes_the_end_goes_on", async () => {
     s = await As.start();
     const a = await s.running(30311);
@@ -580,6 +627,31 @@ describe("RL-45 AC-4 crash back-off", { timeout: 120_000 }, () => {
     expect(JSON.parse(ex[0]?.crashes ?? "[]")).toHaveLength(4);
   });
 
+  for (const how of ["busy", "suspended"] as const) {
+    it(`test_AC4_idleStop_waits_for_an_idle_moment_${how}`, async () => {
+      // RL-45-diff r1 N2 (c): REQ-AS-3 "End at an idle moment".
+      s = await As.start({ aide: { idleStop: "1h" } });
+      const a = await s.running(how === "busy" ? 30481 : 30491);
+      await s.clock.advance(HOUR - 2 * MIN);
+      if (how === "busy") {
+        s.lastObs = s.lastObs.map((e) => (e.pid === a.pid ? { ...e, status: "busy" } : e));
+        await s.k.observe(s.lastObs);
+        await sleep(30);
+      } else {
+        s.dep("stopped", (pids: readonly number[]) => new Map(pids.map((p) => [p, p === a.pid])));
+        await s.idle(a.pid, a.uuid, a.win);
+      }
+      await s.clock.advance(10 * MIN);
+      expect(s.kills).toEqual([]);
+      expect(s.p.signals).toEqual([]);
+      if (how === "suspended") s.dep("stopped", (pids: readonly number[]) => new Map(pids.map((p) => [p, false])));
+      await s.idle(a.pid, a.uuid, a.win);
+      await s.clock.advance(2 * MIN);
+      expect(s.kills.map((k) => k.pane)).toContain(a.win.pane);
+      expect(await s.status()).toMatchObject({ state: "stopped", reason: "stopped after 1h unused" });
+    });
+  }
+
   it("test_AC4_idleStop_ends_an_unused_aide_not_a_crash", async () => {
     s = await As.start({ aide: { idleStop: "1h" } });
     const a = await s.running(30471);
@@ -630,6 +702,21 @@ describe("RL-45 AC-5 refusals", { timeout: 60_000 }, () => {
   it("test_AC5_enabled_false", async () => {
     s = await As.start({ aide: { enabled: false } });
     await refused(s, "aide-off", OFF);
+  });
+
+  it("test_AC10_aide_off_no_preflight_and_no_probe", async () => {
+    // RL-45-diff r1 N1: AC-10, REQ-AS-9: with the aide off, GET /local/aide has no preflight and
+    // the daemon does not run tmux -V or claude --version.
+    // The daemon reads the claude version once at start for its own record (not the aide's checks).
+    s = await As.start({ aide: { enabled: false } });
+    await sleep(50);
+    const before = [s.tmuxCalls, s.claudeVersionCalls];
+    const st = await s.status();
+    expect(st.state).toBe("off");
+    expect("preflight" in st).toBe(false);
+    await s.status();
+    expect([s.tmuxCalls, s.claudeVersionCalls]).toEqual(before);
+    expect(s.tmuxCalls).toBe(0);
   });
 
   it("test_AC5_no_claude_and_an_older_claude", async () => {
