@@ -223,7 +223,9 @@ export class AideDigests {
       this.stop(NO_KEPT);
       // Gate 2 clears the baseline and the back-off, so the next kept instruction gives a first look.
       const store = this.db(false);
-      if (store) {
+      const st = this.st;
+      // Only when there is something to clear: no write at each tick while no instruction is kept.
+      if (store && (this.baseline || st.baseline !== null || st.held > 0 || st.heldBy !== undefined || st.run > 0 || st.skip > 0 || store.seen().length > 0)) {
         this.baseline = undefined;
         this.st = { ...this.st, baseline: null, held: 0, heldBy: undefined, run: 0, skip: 0 };
         store.transaction(() => {
