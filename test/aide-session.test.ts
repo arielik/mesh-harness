@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CliEnv } from "../src/cli/context.ts";
 import { needsLabel } from "../src/core/session-state.ts";
 import { DAEMON_MIGRATIONS } from "../src/store/daemon-store.ts";
-import { CLAUDE_V, MESH_CMD, modeOf, need } from "./helpers/aide-kit.ts";
+import { CLAUDE_V, modeOf, need } from "./helpers/aide-kit.ts";
 import { As, fakeTmux, HOUR, launchRows, mesh, MIN, rows, SOCK, tmpDir, TRUST_SCREEN, withCli, type Sup } from "./helpers/aide-session-kit.ts";
 import { sleep } from "./helpers/relay-kit.ts";
 import type { Json } from "./helpers/world.ts";
@@ -93,7 +93,7 @@ describe("RL-45 AC-1 an ask starts the supervised aide", { timeout: 60_000 }, ()
     expect(typeof r.turn).toBe("number");
     expect(s.windows).toHaveLength(1);
     const w = s.windows[0] as As["windows"][number];
-    expect(w.tuiArgv).toEqual([...MESH_CMD, "tui"]);
+    // RL-49 REQ-TS-1: the dep no longer gets `tuiArgv` (see RL-49 AC-1).
     // The folder: the daemon's own aideHome, made empty with mode 0700.
     expect(w.cwd).toBe(s.k.paths.aideHome);
     expect(modeOf(w.cwd)).toBe(0o700);
@@ -199,36 +199,7 @@ describe("RL-45 AC-1 an ask starts the supervised aide", { timeout: 60_000 }, ()
     expect(s.pastesTo(a.win.pane)[0]).toMatch(/\none$/);
   });
 
-  it("test_AC1_tmux_session_window_and_return_key", async () => {
-    const aideTmuxDeps = await need("src/up.ts", "aideTmuxDeps");
-    const sub = (c: string[]) => c.find((x) => ["has-session", "new-session", "new-window", "bind-key", "display-message"].includes(x));
-    // No session `mesh`: made with the window `mesh` (the TUI), the key `m`, then the window `aide`.
-    const t = fakeTmux({ has: false });
-    const d = aideTmuxDeps(t.runner);
-    const argv = ["/usr/bin/env", ...U, "-u", "CLAUDE_CONFIG_DIR", "/usr/local/bin/claude", "-n", "aide"];
-    const r = await d.openAideWindow({ cwd: "/srv/aide", argv, tuiArgv: [...MESH_CMD, "tui"] });
-    expect(r).toEqual({ pane: "%2", tmuxSocket: SOCK });
-    const order = t.calls.map(sub).filter((x) => x !== undefined && x !== "display-message" && x !== "has-session");
-    expect(order).toEqual(["new-session", "bind-key", "new-window"]);
-    const ns = t.calls.find((c) => sub(c) === "new-session") as string[];
-    expect(ns).toEqual(expect.arrayContaining(["-d", "-s", "mesh", "-n", "mesh", "-c", "/srv/aide"]));
-    expect(ns.slice(-3)).toEqual([...MESH_CMD, "tui"]);
-    const bk = t.calls.find((c) => sub(c) === "bind-key") as string[];
-    expect(bk.slice(bk.indexOf("bind-key"))).toEqual(["bind-key", "m", "switch-client", "-t", "=mesh:0"]);
-    const nw = t.calls.find((c) => sub(c) === "new-window") as string[];
-    expect(nw).toEqual(expect.arrayContaining(["-d", "-n", "aide", "-c", "/srv/aide"]));
-    expect(nw.slice(-argv.length)).toEqual(argv);
-    expect(nw).not.toContain("-e");
-    // The daemon's default tmux server: no -L and no -S on these calls.
-    for (const c of t.calls.filter((x) => ["new-session", "new-window", "bind-key", "has-session"].includes(sub(x) ?? ""))) {
-      expect(c).not.toContain("-L");
-      expect(c).not.toContain("-S");
-    }
-    // The session exists: only the window `aide` is added, and no key is bound.
-    const t2 = fakeTmux({ has: true });
-    await aideTmuxDeps(t2.runner).openAideWindow({ cwd: "/srv/aide", argv, tuiArgv: [...MESH_CMD, "tui"] });
-    expect(t2.calls.map(sub).filter((x) => x === "new-session" || x === "bind-key" || x === "new-window")).toEqual(["new-window"]);
-  });
+  // RL-49: the RL-45 test of the session `mesh` and the key `m` is replaced by RL-49 AC-1 to AC-3 (below).
 });
 
 // =============================================================================================
@@ -1089,8 +1060,13 @@ describe("RL-45 AC-21 mesh say aide hi", { timeout: 60_000 }, () => {
 describe("RL-45 AC-22 mesh setup --aide", { timeout: 60_000 }, () => {
   const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
   const runner = async (cmd: string, args: readonly string[]) => (args[0] === "--version" && cmd === "claude" ? ok("2.1.349 (Claude Code)\n") : ok());
-  const CONSENT = (dir: string) =>
-    `The aide is on: on first use (t in mesh, mesh aide ask) mesh starts one confined Claude Code session in tmux (window aide of session mesh) in ${dir}. It reads your mesh state through mesh and answers; it has no shell, no write and no web tool, and it never decides. Each question uses model tokens of your Claude login.`;
+  // RL-49 REQ-TS-7 changes the session name and adds the trust sentence (RL-49 AC-11 checks them);
+  // the parts of the RL-45 text that stay are checked here.
+  const CONSENT = (dir: string) => [
+    "The aide is on: on first use (t in mesh, mesh aide ask) mesh starts one confined Claude Code session in tmux (window aide of session ",
+    ` in ${dir}.`,
+    "It reads your mesh state through mesh and answers; it has no shell, no write and no web tool, and it never decides. Each question uses model tokens of your Claude login.",
+  ];
 
   async function setUp(aide?: unknown): Promise<{ root: string; file: string }> {
     const root = (await import("node:fs")).mkdtempSync(join((await import("node:os")).tmpdir(), "mesh-rl45-setup-"));
@@ -1113,7 +1089,7 @@ describe("RL-45 AC-22 mesh setup --aide", { timeout: 60_000 }, () => {
     const r = await mesh(undefined, ["setup", "--aide", "on", "--aide-dir", "aide-work"], { root, runner, cwd: work, env: { PATH: process.env.PATH ?? "" } });
     expect(r.code, r.err).toBe(0);
     expect(aideOf(file)).toStrictEqual({ ...raw, enabled: true, cwd: dir });
-    expect(`${r.out}\n${r.err}`).toContain(CONSENT(dir));
+    for (const part of CONSENT(dir)) expect(`${r.out}\n${r.err}`).toContain(part);
     // --aide-model and the empty values.
     expect((await mesh(undefined, ["setup", "--aide-model", "opus-x"], { root, runner })).code).toBe(0);
     expect(aideOf(file).model).toBe("opus-x");
@@ -1450,19 +1426,7 @@ describe("RL-45 AC-27 mesh aide shows the pane, killAideWindow and mesh ls", { t
     return { code: r.code, calls: t.calls, spawned, requests: r.requests };
   }
 
-  it("test_AC27_outside_tmux_select_window_and_attach", async () => {
-    vi.stubEnv("TMUX", "");
-    s = await As.start();
-    const a = await s.running(32701);
-    const r = await aideCmd({});
-    expect(r.code).toBe(0);
-    expect(r.spawned).toBe(0);
-    expect(r.requests).not.toContain("POST /local/aide/ticket");
-    const sel = r.calls.findIndex((c) => c.join(" ") === `tmux -S ${SOCK} select-window -t ${a.win.pane}`);
-    const att = r.calls.findIndex((c) => c.join(" ") === `tmux -S ${SOCK} attach-session -t =mesh`);
-    expect(sel, JSON.stringify(r.calls)).toBeGreaterThanOrEqual(0);
-    expect(att).toBeGreaterThan(sel);
-  });
+  // RL-49: the RL-45 test of `attach-session -t =mesh` is replaced by RL-49 AC-6 (below).
 
   it("test_AC27_inside_tmux_on_the_same_server_jumpToPane", async () => {
     s = await As.start();
@@ -1476,7 +1440,8 @@ describe("RL-45 AC-27 mesh aide shows the pane, killAideWindow and mesh ls", { t
 
   it("test_AC27_killAideWindow_passes_the_socket_and_checks_the_name", async () => {
     const aideTmuxDeps = await need("src/up.ts", "aideTmuxDeps");
-    const t = fakeTmux({ names: { "%5": "aide", "%6": "other" } });
+    // RL-49 REQ-TS-2: the pane's session counts too, so the panes are in the session `mesh-aide`.
+    const t = fakeTmux({ where: { "%5": ["mesh-aide", "aide", 1], "%6": ["mesh-aide", "other", 2] } });
     const d = aideTmuxDeps(t.runner);
     await d.killAideWindow("%5", "/tmp/s");
     expect(t.calls).toContainEqual(["tmux", "-S", "/tmp/s", "kill-pane", "-t", "%5"]);
@@ -1512,5 +1477,517 @@ describe("RL-45 AC-27 mesh aide shows the pane, killAideWindow and mesh ls", { t
     expect(line?.trimEnd()).toMatch(/\baide$/);
     const others = r.out.split("\n").filter((l) => l !== line && l.trim() !== "");
     expect(others.some((l) => /\baide$/.test(l.trimEnd()))).toBe(false);
+  });
+});
+
+// =============================================================================================
+// RL-49 (docs/specs/RL-49.md): the aide in its own tmux session `mesh-aide`, and three small fixes.
+// AC-1 to AC-8, AC-11, AC-12, AC-15 to AC-18. Written from docs/specs/RL-49.md only, blind to the
+// implementation. AC-9 is in src/cli/client.test.ts, AC-10 in src/cli/tui/tui.test.ts, AC-13 in
+// test/docs-rl49.test.ts. AC-14 is a manual check after the release.
+
+const RL49_SUBS = ["has-session", "new-session", "new-window", "set-option", "bind-key", "display-message", "list-clients", "switch-client", "kill-pane", "select-window", "attach-session", "show-options"];
+const sub49 = (c: string[]) => c.find((x) => RL49_SUBS.includes(x));
+const ARGV49 = ["/usr/bin/env", ...U, "-u", "CLAUDE_CONFIG_DIR", "/usr/local/bin/claude", "-n", "aide"];
+const WHERE_FMT = "#{session_name}\t#{window_name}\t#{session_windows}";
+const DOD_WARNING = "could not set detach-on-destroy off on mesh-aide";
+
+/** No call names the session `mesh` (`-t =mesh`, `-t =mesh:...`, `-s mesh`). */
+function namesMesh(calls: string[][]): string[][] {
+  return calls.filter((c) =>
+    c.some((x, i) => {
+      const next = c[i + 1] ?? "";
+      if (x === "-t" && (next === "=mesh" || next.startsWith("=mesh:") || next === "mesh" || next.startsWith("mesh:"))) return true;
+      return x === "-s" && next === "mesh";
+    }),
+  );
+}
+
+/** The daemon's default tmux server: no -L and no -S. */
+function onDefaultServer(calls: string[][]): void {
+  for (const c of calls) {
+    expect(c, c.join(" ")).not.toContain("-L");
+    expect(c, c.join(" ")).not.toContain("-S");
+  }
+}
+
+/** Set `launch_ext.mesh_version` of every launch (the launch was recorded by that mesh version). */
+async function setMeshVersion(x: As, v: string): Promise<void> {
+  const { DatabaseSync } = (await import("node:sqlite")) as unknown as { DatabaseSync: new (p: string) => { prepare(sql: string): { run(...a: unknown[]): unknown }; close(): void } };
+  const db = new DatabaseSync(x.aideSessionDb());
+  try {
+    db.prepare("UPDATE launch_ext SET mesh_version = ?").run(v);
+  } finally {
+    db.close();
+  }
+}
+
+async function setLaunchPid(x: As, uuid: string, pid: number): Promise<void> {
+  const { DatabaseSync } = (await import("node:sqlite")) as unknown as { DatabaseSync: new (p: string) => { prepare(sql: string): { run(...a: unknown[]): unknown }; close(): void } };
+  const db = new DatabaseSync(join(x.k.paths.aideDir, "aide.db"));
+  try {
+    db.prepare("UPDATE launch SET pid = ? WHERE id = ?").run(pid, uuid);
+  } finally {
+    db.close();
+  }
+}
+
+describe("RL-49 AC-1 to AC-3 the aide's own tmux session mesh-aide", { timeout: 60_000 }, () => {
+  it("RL-49 AC-1 no session mesh-aide: has-session, new-session, set-option, display-message; no session mesh, no key", async () => {
+    expect(await need("src/up.ts", "AIDE_TMUX_SESSION")).toBe("mesh-aide");
+    const aideTmuxDeps = await need("src/up.ts", "aideTmuxDeps");
+    const t = fakeTmux({ sessions: [] });
+    const r = await aideTmuxDeps(t.runner).openAideWindow({ cwd: "/srv/aide", argv: ARGV49 });
+    expect(r).toEqual({ pane: "%1", tmuxSocket: SOCK });
+    expect(t.calls.map(sub49), JSON.stringify(t.calls)).toEqual(["has-session", "new-session", "set-option", "display-message"]);
+    expect(t.calls[0]).toEqual(["tmux", "has-session", "-t", "=mesh-aide"]);
+    const ns = t.calls[1] as string[];
+    expect(ns).toContain("-d");
+    expect(ns[ns.indexOf("-s") + 1]).toBe("mesh-aide");
+    expect(ns[ns.indexOf("-n") + 1]).toBe("aide");
+    expect(ns[ns.indexOf("-c") + 1]).toBe("/srv/aide");
+    expect(ns.slice(-ARGV49.length)).toEqual(ARGV49);
+    // The target has the trailing `:` (r2 M1); a session option of mesh-aide only: no -g, no -s.
+    expect(t.calls[2]).toEqual(["tmux", "set-option", "-t", "=mesh-aide:", "detach-on-destroy", "off"]);
+    const dm = t.calls[3] as string[];
+    expect(dm).toContain("%1");
+    expect(dm.at(-1)).toBe("#{socket_path}");
+    expect(t.calls.some((c) => c.includes("new-window") || c.includes("bind-key") || c.includes("-g"))).toBe(false);
+    expect(t.calls.some((c) => c.includes("mesh") || c.includes("=mesh"))).toBe(false);
+    expect(namesMesh(t.calls)).toEqual([]);
+    onDefaultServer(t.calls);
+  });
+
+  it("RL-49 AC-1 a failed set-option: the window still opens and the result has the warning", async () => {
+    const aideTmuxDeps = await need("src/up.ts", "aideTmuxDeps");
+    const t = fakeTmux({ sessions: [], failSetOption: true });
+    const r = await aideTmuxDeps(t.runner).openAideWindow({ cwd: "/srv/aide", argv: ARGV49 });
+    expect(r).toEqual({ pane: "%1", tmuxSocket: SOCK, warning: DOD_WARNING });
+    expect(t.calls.map(sub49)).toEqual(["has-session", "new-session", "set-option", "display-message"]);
+  });
+
+  it("RL-49 AC-1 the supervisor logs the warning and gives no tuiArgv", async () => {
+    s = await As.start();
+    s.openWarning = DOD_WARNING;
+    await s.asked("what is on me");
+    expect(s.windows).toHaveLength(1);
+    expect(s.p.logs).toContain(`aide: ${DOD_WARNING}`);
+    // REQ-TS-1: the field `tuiArgv` goes away from the dep and from the call.
+    expect(Object.keys(s.openArgs[0] ?? {}).sort()).toEqual(["argv", "cwd"]);
+    expect((await s.status()).state).toBe("starting");
+  });
+
+  it("RL-49 AC-2 a session mesh-aide exists: one new-window, no new-session, no bind-key, no set-option", async () => {
+    const aideTmuxDeps = await need("src/up.ts", "aideTmuxDeps");
+    const t = fakeTmux({ sessions: ["mesh-aide"] });
+    const r = await aideTmuxDeps(t.runner).openAideWindow({ cwd: "/srv/aide", argv: ARGV49 });
+    expect(r).toEqual({ pane: "%1", tmuxSocket: SOCK });
+    expect(t.calls.map(sub49), JSON.stringify(t.calls)).toEqual(["has-session", "new-window", "display-message"]);
+    const nw = t.calls[1] as string[];
+    expect(nw).toContain("-d");
+    expect(nw[nw.indexOf("-t") + 1]).toBe("=mesh-aide:");
+    expect(nw[nw.indexOf("-n") + 1]).toBe("aide");
+    expect(nw.slice(-ARGV49.length)).toEqual(ARGV49);
+    expect(t.calls.some((c) => c.includes("new-session") || c.includes("bind-key") || c.includes("set-option"))).toBe(false);
+    onDefaultServer(t.calls);
+  });
+
+  it("RL-49 AC-3 the person's session mesh exists: no call names the session mesh", async () => {
+    const aideTmuxDeps = await need("src/up.ts", "aideTmuxDeps");
+    const t = fakeTmux({ sessions: ["mesh"] });
+    const r = await aideTmuxDeps(t.runner).openAideWindow({ cwd: "/srv/aide", argv: ARGV49 });
+    expect(r.pane).toBe("%1");
+    expect(namesMesh(t.calls), JSON.stringify(t.calls)).toEqual([]);
+    expect(t.calls.map(sub49)).toEqual(["has-session", "new-session", "set-option", "display-message"]);
+    expect(t.calls.some((c) => c.includes("bind-key") || c.includes("new-window"))).toBe(false);
+    // Both sessions exist: the window goes to mesh-aide, and still no call names mesh.
+    const t2 = fakeTmux({ sessions: ["mesh", "mesh-aide"] });
+    await aideTmuxDeps(t2.runner).openAideWindow({ cwd: "/srv/aide", argv: ARGV49 });
+    expect(namesMesh(t2.calls), JSON.stringify(t2.calls)).toEqual([]);
+    expect(t2.calls.map(sub49)).toEqual(["has-session", "new-window", "display-message"]);
+  });
+});
+
+describe("RL-49 AC-16 a session mesh-aide made between has-session and new-session", { timeout: 60_000 }, () => {
+  it("RL-49 AC-16 duplicate session: one new-window, its pane, no set-option", async () => {
+    const aideTmuxDeps = await need("src/up.ts", "aideTmuxDeps");
+    const t = fakeTmux({ sessions: [], newSessionError: "duplicate session: mesh-aide" });
+    const r = await aideTmuxDeps(t.runner).openAideWindow({ cwd: "/srv/aide", argv: ARGV49 });
+    expect(r).toEqual({ pane: "%1", tmuxSocket: SOCK });
+    expect(t.calls.map(sub49), JSON.stringify(t.calls)).toEqual(["has-session", "new-session", "new-window", "display-message"]);
+    const nw = t.calls[2] as string[];
+    expect(nw).toContain("-d");
+    expect(nw[nw.indexOf("-t") + 1]).toBe("=mesh-aide:");
+    expect(nw[nw.indexOf("-n") + 1]).toBe("aide");
+    expect(t.calls.some((c) => c.includes("set-option"))).toBe(false);
+  });
+
+  it("RL-49 AC-16 duplicate session and a failed new-window: the start fails; another new-session error runs no new-window", async () => {
+    const aideTmuxDeps = await need("src/up.ts", "aideTmuxDeps");
+    const t = fakeTmux({ sessions: [], newSessionError: "duplicate session: mesh-aide", failNewWindow: true });
+    await expect(aideTmuxDeps(t.runner).openAideWindow({ cwd: "/srv/aide", argv: ARGV49 })).rejects.toThrow();
+    expect(t.calls.filter((c) => c.includes("new-window"))).toHaveLength(1);
+    expect(t.calls.some((c) => c.includes("set-option"))).toBe(false);
+    const t2 = fakeTmux({ sessions: [], newSessionError: "server exited unexpectedly" });
+    await expect(aideTmuxDeps(t2.runner).openAideWindow({ cwd: "/srv/aide", argv: ARGV49 })).rejects.toThrow();
+    expect(t2.calls.map(sub49)).toEqual(["has-session", "new-session"]);
+  });
+});
+
+describe("RL-49 AC-4 AC-15 AC-17 kill only the aide's pane, and move the clients back", { timeout: 60_000 }, () => {
+  const WHERE: Record<string, [string, string, number]> = {
+    "%1": ["mesh-aide", "aide", 1],
+    "%2": ["mesh", "aide", 3],
+    "%3": ["mesh-aide", "other", 2],
+    "%4": ["mine", "aide", 1],
+  };
+
+  for (const gone of ["exit1", "tabs"] as const) {
+    it(`RL-49 AC-4 killAideWindow checks the session and the window (gone pane: ${gone})`, async () => {
+      const aideTmuxDeps = await need("src/up.ts", "aideTmuxDeps");
+      const t = fakeTmux({ where: WHERE, gone });
+      const d = aideTmuxDeps(t.runner);
+      const killed = (p: string) => t.calls.some((c) => c.includes("kill-pane") && c.includes(p));
+      expect(await d.killAideWindow("%1", "/tmp/s", false)).toBe(true);
+      expect(killed("%1")).toBe(true);
+      expect(t.calls).toContainEqual(["tmux", "-S", "/tmp/s", "kill-pane", "-t", "%1"]);
+      expect(await d.killAideWindow("%2", "/tmp/s", false)).toBe(false);
+      expect(killed("%2"), "a pane in mesh is not killed for a launch of this release").toBe(false);
+      expect(await d.killAideWindow("%2", "/tmp/s", true)).toBe(true);
+      expect(killed("%2"), "a legacy pane in mesh is killed").toBe(true);
+      for (const p of ["%3", "%4", "%9"]) {
+        for (const legacy of [false, true]) {
+          expect(await d.killAideWindow(p, "/tmp/s", legacy), `${p} legacy ${legacy}`).toBe(false);
+          expect(killed(p), `${p} legacy ${legacy}`).toBe(false);
+        }
+      }
+      for (const c of t.calls) expect(c.slice(0, 3), c.join(" ")).toEqual(["tmux", "-S", "/tmp/s"]);
+      const dms = t.calls.filter((c) => c.includes("display-message"));
+      expect(dms.length).toBeGreaterThan(0);
+      for (const c of dms) expect(c.at(-1)).toBe(WHERE_FMT);
+    });
+  }
+
+  it("RL-49 AC-4 paneWhere of the tmux adapter", async () => {
+    const tmux = (await import("../src/mux/tmux.ts")) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+    expect(typeof tmux.paneWhere, "paneWhere").toBe("function");
+    const t = fakeTmux({ where: WHERE, gone: "tabs" });
+    expect(await tmux.paneWhere?.("%1", { runner: t.runner, socketPath: "/tmp/s" })).toEqual({ session: "mesh-aide", window: "aide", windows: 1 });
+    expect(t.calls.at(-1)).toEqual(["tmux", "-S", "/tmp/s", "display-message", "-p", "-t", "%1", WHERE_FMT]);
+    expect(await tmux.paneWhere?.("%9", { runner: t.runner })).toEqual({ session: "", window: "", windows: 0 });
+    const t1 = fakeTmux({ where: WHERE });
+    expect(await tmux.paneWhere?.("%9", { runner: t1.runner })).toBeUndefined();
+    // Output that does not split into three fields.
+    const odd = async () => ({ code: 0, stdout: "mesh-aide\taide\n", stderr: "" });
+    expect(await tmux.paneWhere?.("%1", { runner: odd })).toBeUndefined();
+  });
+
+  it("RL-49 AC-15 killAideWindow moves the clients of mesh-aide back before kill-pane, with the 3 s timeout", async () => {
+    const aideTmuxDeps = await need("src/up.ts", "aideTmuxDeps");
+    const t = fakeTmux({ where: { "%1": ["mesh-aide", "aide", 1] }, clients: { "mesh-aide": ["/dev/pts/3", "/dev/pts/4"] }, failSwitch: ["/dev/pts/3"] });
+    expect(await aideTmuxDeps(t.runner).killAideWindow("%1", "/tmp/s", false)).toBe(true);
+    expect(t.calls.map(sub49), JSON.stringify(t.calls)).toEqual(["display-message", "list-clients", "switch-client", "switch-client", "kill-pane"]);
+    expect(t.calls[1]).toEqual(["tmux", "-S", "/tmp/s", "list-clients", "-t", "=mesh-aide:", "-F", "#{client_name}"]);
+    expect(t.calls[2]).toEqual(["tmux", "-S", "/tmp/s", "switch-client", "-c", "/dev/pts/3", "-l"]);
+    expect(t.calls[3]).toEqual(["tmux", "-S", "/tmp/s", "switch-client", "-c", "/dev/pts/4", "-l"]);
+    expect(t.calls[4]).toEqual(["tmux", "-S", "/tmp/s", "kill-pane", "-t", "%1"]);
+    expect([t.timeouts[1], t.timeouts[2], t.timeouts[3]]).toEqual([3_000, 3_000, 3_000]);
+    expect(t.calls.some((c) => c.includes("set-option") || c.includes("bind-key") || c.includes("-g"))).toBe(false);
+  });
+
+  it("RL-49 AC-15 six clients: four switch-client calls; two windows and a legacy pane: no client move", async () => {
+    const aideTmuxDeps = await need("src/up.ts", "aideTmuxDeps");
+    const six = ["c1", "c2", "c3", "c4", "c5", "c6"];
+    const t = fakeTmux({ where: { "%1": ["mesh-aide", "aide", 1] }, clients: { "mesh-aide": six } });
+    expect(await aideTmuxDeps(t.runner).killAideWindow("%1", "/tmp/s", false)).toBe(true);
+    expect(t.calls.filter((c) => c.includes("switch-client"))).toHaveLength(4);
+    expect(t.calls.at(-1)).toEqual(["tmux", "-S", "/tmp/s", "kill-pane", "-t", "%1"]);
+    const t2 = fakeTmux({ where: { "%1": ["mesh-aide", "aide", 2], "%2": ["mesh", "aide", 3] }, clients: { "mesh-aide": ["c1"], mesh: ["c2"] } });
+    const d2 = aideTmuxDeps(t2.runner);
+    expect(await d2.killAideWindow("%1", "/tmp/s", false)).toBe(true);
+    expect(await d2.killAideWindow("%2", "/tmp/s", true)).toBe(true);
+    expect(t2.calls.map(sub49)).toEqual(["display-message", "kill-pane", "display-message", "kill-pane"]);
+    expect(t2.calls.some((c) => c.includes("set-option") || c.includes("bind-key") || c.includes("-g"))).toBe(false);
+  });
+
+  it("RL-49 AC-15 moveClientsBack of the tmux adapter", async () => {
+    const tmux = (await import("../src/mux/tmux.ts")) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+    expect(typeof tmux.moveClientsBack, "moveClientsBack").toBe("function");
+    const t = fakeTmux({ clients: { "mesh-aide": ["a", "b", "c"] }, failSwitch: ["b"] });
+    expect(await tmux.moveClientsBack?.("mesh-aide", { runner: t.runner, socketPath: "/tmp/s" })).toBe(2);
+    expect(t.calls.map(sub49)).toEqual(["list-clients", "switch-client", "switch-client", "switch-client"]);
+    expect(t.timeouts).toEqual([3_000, 3_000, 3_000, 3_000]);
+  });
+
+  it("RL-49 AC-17 releaseAideClients moves the clients and kills nothing", async () => {
+    const aideTmuxDeps = await need("src/up.ts", "aideTmuxDeps");
+    const t = fakeTmux({ where: { "%1": ["mesh-aide", "aide", 1] }, clients: { "mesh-aide": ["/dev/pts/3", "/dev/pts/4"] } });
+    const d = aideTmuxDeps(t.runner);
+    expect(typeof d.releaseAideClients, "aideTmuxDeps().releaseAideClients").toBe("function");
+    expect(await d.releaseAideClients("%1", "/tmp/s")).toBe(2);
+    expect(t.calls.map(sub49), JSON.stringify(t.calls)).toEqual(["display-message", "list-clients", "switch-client", "switch-client"]);
+    expect(t.calls[0]?.at(-1)).toBe(WHERE_FMT);
+    expect(t.calls[1]).toEqual(["tmux", "-S", "/tmp/s", "list-clients", "-t", "=mesh-aide:", "-F", "#{client_name}"]);
+    expect(t.calls[2]).toEqual(["tmux", "-S", "/tmp/s", "switch-client", "-c", "/dev/pts/3", "-l"]);
+    expect(t.calls[3]).toEqual(["tmux", "-S", "/tmp/s", "switch-client", "-c", "/dev/pts/4", "-l"]);
+    for (const c of t.calls) expect(c.slice(0, 3)).toEqual(["tmux", "-S", "/tmp/s"]);
+    expect(t.calls.some((c) => c.includes("kill-pane"))).toBe(false);
+  });
+
+  it("RL-49 AC-17 releaseAideClients: two windows, a legacy pane, a gone pane: only display-message, result 0", async () => {
+    const aideTmuxDeps = await need("src/up.ts", "aideTmuxDeps");
+    const clients = { "mesh-aide": ["c1"], mesh: ["c2"] };
+    for (const gone of ["exit1", "tabs"] as const) {
+      const t = fakeTmux({ where: { "%1": ["mesh-aide", "aide", 2], "%2": ["mesh", "aide", 1] }, clients, gone });
+      const d = aideTmuxDeps(t.runner);
+      for (const p of ["%1", "%2", "%9"]) {
+        const n = t.calls.length;
+        expect(await d.releaseAideClients(p, "/tmp/s"), `${p} (${gone})`).toBe(0);
+        expect(t.calls.slice(n).map(sub49), `${p} (${gone})`).toEqual(["display-message"]);
+      }
+    }
+  });
+});
+
+describe("RL-49 AC-5 AC-18 the End of an aide window", { timeout: 120_000 }, () => {
+  it("RL-49 AC-5 a bound launch of 0.1.69: mesh aide stop gives legacy true", async () => {
+    s = await As.start();
+    const a = await s.running(34501);
+    await s.w.restart(s.p, {}, {}, async () => {
+      await setMeshVersion(s as As, "0.1.69");
+    });
+    s.k.writeConfig();
+    await s.idle(a.pid, a.uuid, a.win);
+    const r = await s.local("POST", "/local/aide/stop");
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(s.killCalls).toContainEqual({ pane: a.win.pane, socket: SOCK, legacy: true });
+  });
+
+  it("RL-49 AC-5 a launch of this release, stopped, gives legacy false", async () => {
+    s = await As.start();
+    const a = await s.running(34511);
+    const r = await s.local("POST", "/local/aide/stop");
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(s.killCalls).toEqual([{ pane: a.win.pane, socket: SOCK, legacy: false }]);
+  });
+
+  it("RL-49 AC-5 a lost launch of 0.1.69 is killed at mesh aide start with legacy true, and a new window opens", async () => {
+    s = await As.start();
+    const a = await s.running(34521);
+    await s.w.restart(s.p, {}, {}, async () => {
+      await setMeshVersion(s as As, "0.1.69");
+      await setLaunchPid(s as As, a.uuid, 99_999);
+    });
+    s.k.writeConfig();
+    await s.k.observe(s.lastObs);
+    expect((await s.status()).state).toBe("down");
+    const r = await s.local("POST", "/local/aide/start");
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(s.killCalls).toContainEqual({ pane: a.win.pane, socket: SOCK, legacy: true });
+    expect(s.windows).toHaveLength(2);
+    // The new window is opened with no session argument: the session is the dep's (mesh-aide, AC-1).
+    expect(Object.keys(s.openArgs[1] ?? {}).sort()).toEqual(["argv", "cwd"]);
+  });
+
+  /** The index of the first entry of `s.order` that starts with `p`. */
+  const at = (p: string) => (s as As).order.findIndex((x) => x.startsWith(p));
+
+  it("RL-49 AC-18 mesh aide stop: releaseAideClients before SIGTERM, killAideWindow after it", async () => {
+    s = await As.start();
+    const a = await s.running(34531);
+    const r = await s.local("POST", "/local/aide/stop");
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(s.releases).toEqual([{ pane: a.win.pane, socket: SOCK }]);
+    const rel = at(`release ${a.win.pane} ${SOCK}`);
+    const sig = at(`signal ${a.pid} SIGTERM`);
+    const kill = at(`kill ${a.win.pane}`);
+    expect([rel >= 0, sig >= 0, kill >= 0], JSON.stringify(s.order)).toEqual([true, true, true]);
+    expect(rel, JSON.stringify(s.order)).toBeLessThan(sig);
+    expect(sig, JSON.stringify(s.order)).toBeLessThan(kill);
+  });
+
+  it("RL-49 AC-18 mesh aide restart (finishRestart): releaseAideClients before SIGTERM, killAideWindow after it", async () => {
+    s = await As.start();
+    const a = await s.running(34541);
+    expect((await s.local("POST", "/local/aide/restart")).status).toBe(200);
+    await s.clock.advance(MIN + 1000);
+    const notes = s.pastesTo(a.win.pane).filter((t) => t.startsWith("MESH: from mesh"));
+    expect(notes).toHaveLength(1);
+    await s.prompt(a, notes[0] as string);
+    await s.stopHook(a, "ready");
+    await s.clock.advance(10_000);
+    expect(s.windows).toHaveLength(2);
+    expect(s.releases).toContainEqual({ pane: a.win.pane, socket: SOCK });
+    const rel = at(`release ${a.win.pane} ${SOCK}`);
+    const sig = at(`signal ${a.pid} SIGTERM`);
+    const kill = at(`kill ${a.win.pane}`);
+    expect([rel >= 0, sig >= 0, kill >= 0], JSON.stringify(s.order)).toEqual([true, true, true]);
+    expect(rel, JSON.stringify(s.order)).toBeLessThan(sig);
+    expect(sig, JSON.stringify(s.order)).toBeLessThan(kill);
+  });
+
+  it("RL-49 AC-18 a pending launch that is stopped: no signal, no releaseAideClients, killAideWindow", async () => {
+    s = await As.start();
+    await s.asked("what is on me");
+    const w = s.windows[0] as As["windows"][number];
+    expect((await s.status()).state).toBe("starting");
+    const r = await s.local("POST", "/local/aide/stop");
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(s.p.signals).toEqual([]);
+    expect(s.releases).toEqual([]);
+    expect(s.killCalls).toEqual([{ pane: w.pane, socket: SOCK, legacy: false }]);
+  });
+
+  it("RL-49 AC-18 a releaseAideClients that throws is logged; the SIGTERM and the kill still run", async () => {
+    s = await As.start();
+    const a = await s.running(34551);
+    s.releaseError = new Error("tmux hung");
+    const r = await s.local("POST", "/local/aide/stop");
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(s.releases).toHaveLength(1);
+    expect(s.p.logs.some((l) => l.startsWith(`aide: could not move the clients of ${a.win.pane}: `) && l.includes("tmux hung")), JSON.stringify(s.p.logs.slice(-10))).toBe(true);
+    expect(s.p.signals).toContainEqual({ pid: a.pid, signal: "SIGTERM" });
+    expect(s.kills.map((k) => k.pane)).toContain(a.win.pane);
+  });
+});
+
+describe("RL-49 AC-6 mesh aide reaches the session of the pane", { timeout: 60_000 }, () => {
+  async function aideCmd49(env: Record<string, string>): Promise<{ code: number; calls: string[][] }> {
+    const aideCommand = await need("src/cli/aide-commands.ts", "aideCommand");
+    const t = fakeTmux({ sessions: ["mesh-aide"] });
+    const r = await withCli(s!.p, { env, runner: t.runner }, (c: CliEnv) => aideCommand([], { ...c, isTTY: () => true, spawnClaude: async () => 0 }));
+    return { code: r.code, calls: t.calls };
+  }
+
+  it("RL-49 AC-6 outside tmux: select-window, then attach-session -t <pane>; no =mesh", async () => {
+    vi.stubEnv("TMUX", "");
+    s = await As.start();
+    const a = await s.running(34601);
+    const r = await aideCmd49({});
+    expect(r.code).toBe(0);
+    const sel = r.calls.findIndex((c) => c.join(" ") === `tmux -S ${SOCK} select-window -t ${a.win.pane}`);
+    const att = r.calls.findIndex((c) => c.join(" ") === `tmux -S ${SOCK} attach-session -t ${a.win.pane}`);
+    expect(sel, JSON.stringify(r.calls)).toBeGreaterThanOrEqual(0);
+    expect(att, JSON.stringify(r.calls)).toBeGreaterThan(sel);
+    expect(r.calls.some((c) => c.includes("=mesh") || c.some((x) => x.startsWith("=mesh:")))).toBe(false);
+  });
+  // Inside tmux on the same server: RL-45 AC-27 `test_AC27_inside_tmux_on_the_same_server_jumpToPane`, unchanged.
+});
+
+describe("RL-49 AC-7 AC-8 mesh aide restart begins at once on an idle aide", { timeout: 120_000 }, () => {
+  const notesOf = (pane: string) => (s as As).pastesTo(pane).filter((t) => t.startsWith("MESH: from mesh"));
+  const restartTurns = async () => (await (s as As).turns()).filter((t) => t.source === "restart");
+
+  it("RL-49 AC-7 POST /local/aide/restart on an idle aide: the notes ask is queued and delivered before the reply", async () => {
+    s = await As.start();
+    const a = await s.running(34701);
+    const r = await s.local("POST", "/local/aide/restart");
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json.state).toBe("working");
+    // No minute tick ran: the clock did not move.
+    expect(await restartTurns()).toHaveLength(1);
+    const notes = notesOf(a.win.pane);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatch(NOTES("you asked"));
+    expect(await s.status()).toMatchObject({ state: "working", reason: "restarting: you asked" });
+  });
+
+  it("RL-49 AC-7 mesh aide restart prints aide working: restarting: you asked", async () => {
+    s = await As.start();
+    const a = await s.running(34711);
+    const r = await mesh(s.p, ["aide", "restart"]);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toBe("aide working: restarting: you asked");
+    expect(await restartTurns()).toHaveLength(1);
+    expect(notesOf(a.win.pane)).toHaveLength(1);
+  });
+
+  it("RL-49 AC-8 a turn runs: restart pending; the next tick after the turn begins it; a second restart adds nothing", async () => {
+    s = await As.start();
+    const a = await s.running(34721);
+    await s.asked("busy");
+    await s.prompt(a, "busy");
+    const r = await mesh(s.p, ["aide", "restart"]);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toBe("aide working: restart pending (you asked): it begins when the running turn ends");
+    expect(await restartTurns()).toEqual([]);
+    expect(notesOf(a.win.pane)).toEqual([]);
+    await s.stopHook(a, "busy answer");
+    await s.idle(a.pid, a.uuid, a.win);
+    await s.clock.advance(MIN + 1000);
+    expect(await restartTurns()).toHaveLength(1);
+    expect(notesOf(a.win.pane)).toHaveLength(1);
+    // A second restart while the restart runs: no second notes ask, and `wantRestart` stays false.
+    const r2 = await s.local("POST", "/local/aide/restart");
+    expect(r2.status, JSON.stringify(r2.json)).toBe(200);
+    expect(r2.json.state).toBe("working");
+    expect(await restartTurns()).toHaveLength(1);
+    expect(notesOf(a.win.pane)).toHaveLength(1);
+    expect((await s.status()).reason).toBe("restarting: you asked");
+    // The restart completes; the new launch is not restarted again (no request was left set).
+    await s.prompt(a, notesOf(a.win.pane)[0] as string);
+    await s.stopHook(a, "ready");
+    await s.clock.advance(10_000);
+    expect(s.windows).toHaveLength(2);
+    const b = await s.bind(34722);
+    await s.clock.advance(MIN + 1000);
+    expect(await restartTurns()).toHaveLength(1);
+    expect(notesOf(b.win.pane)).toEqual([]);
+    expect((await s.status()).reason ?? "").not.toMatch(/restart/);
+  });
+});
+
+describe("RL-49 AC-11 how to answer the trust question", { timeout: 60_000 }, () => {
+  it("RL-49 AC-11 mesh setup --aide on names the session mesh-aide and the trust sentence", async () => {
+    const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+    const runner = async (cmd: string, args: readonly string[]) => (args[0] === "--version" && cmd === "claude" ? ok("2.1.349 (Claude Code)\n") : ok());
+    const root = tmpDir(dirs, "mesh-rl49-setup-");
+    expect((await mesh(undefined, ["setup", "--port", "31996"], { root, runner })).code).toBe(0);
+    const work = tmpDir(dirs, "mesh-rl49-work-");
+    mkdirSync(join(work, "aide-work"));
+    const r = await mesh(undefined, ["setup", "--aide", "on", "--aide-dir", "aide-work"], { root, runner, cwd: work, env: { PATH: process.env.PATH ?? "" } });
+    expect(r.code, r.err).toBe(0);
+    const text = `${r.out}\n${r.err}`;
+    expect(text).toContain("in tmux (window aide of session mesh-aide)");
+    expect(text).toContain("The first start shows Claude's folder trust question in that window; answer it with: mesh aide (or Enter on the aide row under NEEDS YOU in mesh).");
+    expect(text).not.toContain("window aide of session mesh)");
+  });
+
+  it("RL-49 AC-11 a waiting trust question: the status reason ends with answer it: mesh aide", async () => {
+    s = await As.start();
+    await s.asked("what is on me");
+    const w = s.windows[0] as As["windows"][number];
+    s.screens.set(w.pane, TRUST_SCREEN);
+    await s.k.observe([]);
+    await s.p.daemon.checkLaunches();
+    expect(await s.status()).toMatchObject({ state: "starting", reason: `waiting at Claude's folder trust question in pane ${w.pane}; answer it: mesh aide` });
+  });
+
+  it("RL-49 AC-11 mesh aide start with a reply starting and no reason prints the REQ-TS-7 line", async () => {
+    s = await As.start();
+    const r = await mesh(s.p, ["aide", "start"]);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toBe("aide starting: in tmux session mesh-aide; if Claude asks to trust the folder, answer it: mesh aide");
+  });
+});
+
+describe("RL-49 AC-12 the ask limits in the help", { timeout: 60_000 }, () => {
+  it("RL-49 AC-12 mesh aide --bad prints the usage with the ask limits from ASK_LIMITS of core", async () => {
+    const L = await need("src/core/aide-views.ts", "ASK_LIMITS");
+    expect(L).toEqual({ queued: 5, hour: 30, agentHour: 10 });
+    const root = tmpDir(dirs, "mesh-rl49-usage-");
+    const r = await mesh(undefined, ["aide", "--bad"], { root });
+    expect(r.code).toBe(2);
+    const lines = `${r.out}\n${r.err}`.split("\n");
+    const ask = lines.findIndex((l) => l.trimStart().startsWith("mesh aide ask "));
+    expect(ask, r.err).toBeGreaterThanOrEqual(0);
+    expect(lines[ask + 1]).toBe(`       (asks: at most ${L.queued} waiting, ${L.hour} an hour, ${L.agentHour} an hour from sessions)`);
+    expect(lines[ask + 1]).toContain("10 an hour from sessions");
+    // The numbers are not typed again: the CLI takes them from ASK_LIMITS, and the daemon no longer declares it.
+    const cli = readFileSync(join(import.meta.dirname, "..", "src/cli/aide-commands.ts"), "utf8");
+    expect(cli).toContain("ASK_LIMITS");
+    expect(cli).not.toContain("10 an hour from sessions");
+    const asks = readFileSync(join(import.meta.dirname, "..", "src/daemon/aide-asks.ts"), "utf8");
+    expect(asks).not.toMatch(/export const ASK_LIMITS\b/);
   });
 });

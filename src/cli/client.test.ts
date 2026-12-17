@@ -1,11 +1,16 @@
 // RL-45 REQ-TU-1: the aide methods of DaemonClient against a stub HTTP server. Each test gives the
 // stub one reply per path and checks the request (method, path, body, key) and the parsed reply.
 
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { KEY_HEADER } from "../protocol/index.ts";
+import { KEY_HEADER, resolvePaths } from "../protocol/index.ts";
+import { aideCommand } from "./aide-commands.ts";
 import { DaemonClient, DaemonHttpError, DaemonTimeout } from "./client.ts";
+import type { CliEnv } from "./context.ts";
 
 interface Seen {
   method: string;
@@ -229,5 +234,78 @@ describe("RL-47 REQ-DT-1 DaemonClient reads origin digest", () => {
     const v = (await client.aide()) as unknown as Record<string, unknown>;
     expect("digest" in v).toBe(false);
     expect(v.state).toBe("idle");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// RL-49 AC-9 (docs/specs/RL-49.md REQ-TS-5): a longer CLI wait for start, stop and restart.
+// Written from docs/specs/RL-49.md only, blind to the implementation.
+
+/** A daemon that answers each request after `delayMs` (`"hang"`: never). */
+async function slowDaemon(delayMs: number | "hang", body: unknown = { state: "stopped" }): Promise<number> {
+  server = createServer((req, res) => {
+    void readBody(req).then(() => {
+      if (delayMs === "hang") return;
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      }, delayMs);
+    });
+  });
+  await new Promise<void>((done) => server?.listen(0, "127.0.0.1", () => done()));
+  return (server.address() as AddressInfo).port;
+}
+
+describe("RL-49 AC-9 the wait of start, stop and restart", () => {
+  it("RL-49 AC-9 aideStop against a daemon that answers after 6 s gives the state, no DaemonTimeout", { timeout: 20_000 }, async () => {
+    const port = await slowDaemon(6_000);
+    const client = new DaemonClient({ port, key: "k-test" });
+    expect(await client.aideStop()).toEqual({ state: "stopped" });
+  });
+
+  it("RL-49 AC-9 the request timeout is 150 000 ms for start, stop and restart, and 5 000 ms for aideStatus", async () => {
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    const spy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => real(ms));
+    const { client } = await stub({
+      "POST /local/aide/start": [200, { state: "starting" }],
+      "POST /local/aide/stop": [200, { state: "stopped" }],
+      "POST /local/aide/restart": [200, { state: "idle" }],
+      "GET /local/aide": [200, { ...aide44, state: "idle" }],
+    });
+    const waits: number[] = [];
+    for (const call of [() => client.aideStart(), () => client.aideStop(), () => client.aideRestart(), () => client.aideStatus()]) {
+      spy.mockClear();
+      await call();
+      expect(spy).toHaveBeenCalledTimes(1);
+      waits.push(spy.mock.calls[0]?.[0] as number);
+    }
+    expect(waits).toEqual([150_000, 150_000, 150_000, 5_000]);
+  });
+
+  it("RL-49 AC-9 on a DaemonTimeout, mesh aide stop prints the REQ-TS-5 line and exits 1", async () => {
+    const port = await slowDaemon("hang");
+    // The client's wait ends early here; the message names the wait the client asked for.
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(() => real(100));
+    const root = mkdtempSync(join(tmpdir(), "mesh-rl49-cli-"));
+    try {
+      writeFileSync(join(root, "daemon.json"), JSON.stringify({ port, key: "k".repeat(32) }));
+      const out: string[] = [];
+      const err: string[] = [];
+      const env = { MESH_CONFIG_DIR: root, MESH_STATE_DIR: join(root, "state") };
+      const c = {
+        io: { out: (t: string) => out.push(t.replace(/\n$/, "")), err: (t: string) => err.push(t.replace(/\n$/, "")) },
+        paths: resolvePaths(env, root),
+        env,
+        cwd: root,
+        self: ["mesh"],
+        version: "0.0.0",
+      } as unknown as CliEnv;
+      const code = await aideCommand(["stop"], c);
+      expect(code).toBe(1);
+      expect(err.join("\n")).toBe("the mesh daemon did not answer within 150 s; the stop may still complete; see: mesh aide status");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

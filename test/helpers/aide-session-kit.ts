@@ -72,7 +72,8 @@ export class Clock {
 export interface Win {
   cwd: string;
   argv: string[];
-  tuiArgv: string[];
+  /** RL-45 only: RL-49 REQ-TS-1 removes the field `tuiArgv` from the dep. */
+  tuiArgv?: string[] | undefined;
   pane: string;
   tmuxSocket: string;
 }
@@ -100,6 +101,18 @@ export class As {
   clock!: Clock;
   windows: Win[] = [];
   kills: { pane: string; socket: string | undefined }[] = [];
+  /** RL-49 REQ-TS-2: each `killAideWindow` call with its third argument `legacy`. */
+  killCalls: { pane: string; socket: string | undefined; legacy: unknown }[] = [];
+  /** RL-49 REQ-TS-2: each `releaseAideClients` call. */
+  releases: { pane: string; socket: string | undefined }[] = [];
+  /** RL-49 REQ-TS-2: while set, `releaseAideClients` throws it. */
+  releaseError: Error | undefined;
+  /** RL-49 AC-18: one shared record of the order of the `releaseAideClients`, `signal` and `killAideWindow` calls. */
+  order: string[] = [];
+  /** RL-49 REQ-TS-1: the `warning` that the fake `openAideWindow` returns (undefined: none). */
+  openWarning: string | undefined;
+  /** RL-49 REQ-TS-1: the argument object of each `openAideWindow` call, as the daemon gave it. */
+  openArgs: Record<string, unknown>[] = [];
   tmuxCalls = 0;
   tmuxOk = true;
   /** While set, `tmuxVersion` waits for it (AC-26: a start that waits in `tmux -V`). */
@@ -137,15 +150,24 @@ export class As {
           if (s.tmuxGate) await s.tmuxGate;
           return s.tmuxOk ? "tmux 3.4" : undefined;
         },
-        openAideWindow: async (a: { cwd: string; argv: string[]; tuiArgv: string[] }) => {
+        openAideWindow: async (a: { cwd: string; argv: string[]; tuiArgv?: string[] }) => {
+          s.openArgs.push({ ...a });
           const w: Win = { cwd: a.cwd, argv: a.argv, tuiArgv: a.tuiArgv, pane: `%${++s.panes}`, tmuxSocket: SOCK };
           s.windows.push(w);
-          return { pane: w.pane, tmuxSocket: w.tmuxSocket };
+          return { pane: w.pane, tmuxSocket: w.tmuxSocket, ...(s.openWarning !== undefined ? { warning: s.openWarning } : {}) };
         },
-        killAideWindow: async (pane: string, socket: string | undefined) => {
+        killAideWindow: async (pane: string, socket: string | undefined, legacy?: unknown) => {
+          s.order.push(`kill ${pane}`);
           s.kills.push({ pane, socket });
+          s.killCalls.push({ pane, socket, legacy });
           s.gone.add(pane);
           return true;
+        },
+        releaseAideClients: async (pane: string, socket: string | undefined) => {
+          s.order.push(`release ${pane} ${String(socket)}`);
+          s.releases.push({ pane, socket });
+          if (s.releaseError) throw s.releaseError;
+          return 0;
         },
         aideEndGraceMs: 0,
         claudeBin: s.claudePath(),
@@ -157,6 +179,15 @@ export class As {
         ...(o.deps ?? {}),
       },
     });
+    // RL-49 AC-18: the signals go into the shared order record too (the World fake still records them).
+    const deps = s.p.daemon.deps as Json;
+    const signal = deps.signal as ((pid: number, sig: string) => boolean) | undefined;
+    if (signal) {
+      deps.signal = (pid: number, sig: string) => {
+        s.order.push(`signal ${pid} ${sig}`);
+        return signal(pid, sig);
+      };
+    }
     return s;
   }
 
@@ -326,31 +357,86 @@ export function launchRows(s: As): Promise<Json[]> {
   return rows(join(s.k.paths.aideDir, "aide.db"), "SELECT * FROM launch ORDER BY created_at, rowid");
 }
 
-const SUBS = new Set(["has-session", "new-session", "new-window", "display-message", "kill-pane", "bind-key", "select-window", "attach-session", "switch-client", "select-pane", "load-buffer", "paste-buffer", "send-keys", "capture-pane"]);
+const SUBS = new Set(["has-session", "new-session", "new-window", "display-message", "kill-pane", "bind-key", "select-window", "attach-session", "switch-client", "select-pane", "load-buffer", "paste-buffer", "send-keys", "capture-pane", "set-option", "list-clients", "show-options"]);
 
-/** A fake tmux runner: records each call; `has` says whether the session `mesh` exists; `names` gives window names by pane. */
-export function fakeTmux(o: { has?: boolean; names?: Record<string, string>; version?: string | undefined } = {}) {
+/** RL-49: where a fake pane is: its session, its window name, and the number of windows of the session. */
+export type Where = [session: string, window: string, windows: number];
+
+export interface FakeTmuxOptions {
+  /** RL-45: whether the session `mesh` exists (when `sessions` is not given: any session). */
+  has?: boolean;
+  /** RL-45: window names by pane (`#{window_name}`). */
+  names?: Record<string, string>;
+  version?: string | undefined;
+  /** RL-49: the sessions that exist (`has-session -t =<name>`). */
+  sessions?: string[];
+  /** RL-49: where each pane is (`#{session_name}`, `#{window_name}`, `#{session_windows}`). */
+  where?: Record<string, Where>;
+  /** RL-49 r1 N1: how a pane that is not in `where` answers the three-field format: exit 1, or tmux 3.4's exit 0 with only tabs. */
+  gone?: "exit1" | "tabs";
+  /** RL-49: `set-option` exits 1. */
+  failSetOption?: boolean;
+  /** RL-49: the clients of each session (`list-clients -t =<session>:`). */
+  clients?: Record<string, string[]>;
+  /** RL-49: the clients whose `switch-client -c <client> -l` exits 1 (no last session). */
+  failSwitch?: string[];
+  /** RL-49 r2 N2: the stderr of a failed `new-session` (undefined: it works). */
+  newSessionError?: string;
+  /** RL-49 r2 N2: `new-window` exits 1. */
+  failNewWindow?: boolean;
+}
+
+/**
+ * A fake tmux runner: records each call (`calls`) and the `timeoutMs` it was given (`timeouts`, same index).
+ * RL-45: `has` says whether the session `mesh` exists; `names` gives window names by pane.
+ * RL-49: `sessions`, `where`, `gone`, `clients`, `failSwitch`, `failSetOption`, `newSessionError`, `failNewWindow`.
+ */
+export function fakeTmux(o: FakeTmuxOptions = {}) {
   const calls: string[][] = [];
+  const timeouts: (number | undefined)[] = [];
   let pane = 0;
-  const runner = async (cmd: string, args: readonly string[]) => {
+  const runner = async (cmd: string, args: readonly string[], opts?: { timeoutMs?: number }) => {
     calls.push([cmd, ...args]);
+    timeouts.push(opts?.timeoutMs);
     const a = [...args];
     const sub = a.find((x) => SUBS.has(x));
     const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
-    if (a.includes("-V")) return o.version === undefined && "version" in o ? { code: 1, stdout: "", stderr: "no tmux" } : ok(`${o.version ?? "tmux 3.4"}\n`);
-    if (sub === "has-session") return o.has ? ok() : { code: 1, stdout: "", stderr: "can't find session" };
-    if (sub === "new-session" || sub === "new-window") return ok(`%${++pane}\n`);
+    const fail = (stderr: string) => ({ code: 1, stdout: "", stderr });
+    const t = a[a.indexOf("-t") + 1] ?? "";
+    if (a.includes("-V")) return o.version === undefined && "version" in o ? fail("no tmux") : ok(`${o.version ?? "tmux 3.4"}\n`);
+    if (sub === "has-session") {
+      const exists = o.sessions ? o.sessions.includes(t.replace(/^=/, "").replace(/:$/, "")) : o.has === true;
+      return exists ? ok() : fail(`can't find session: ${t.replace(/^=/, "")}`);
+    }
+    if (sub === "new-session") return o.newSessionError !== undefined ? fail(o.newSessionError) : ok(`%${++pane}\n`);
+    if (sub === "new-window") return o.failNewWindow ? fail("create window failed") : ok(`%${++pane}\n`);
+    if (sub === "set-option") return o.failSetOption ? fail("invalid option") : ok();
+    if (sub === "list-clients") {
+      const session = t.replace(/^=/, "").replace(/:$/, "");
+      return ok((o.clients?.[session] ?? []).map((c) => `${c}\n`).join(""));
+    }
+    if (sub === "switch-client" && a.includes("-c")) {
+      const c = a[a.indexOf("-c") + 1] ?? "";
+      return o.failSwitch?.includes(c) ? fail("no last session") : ok();
+    }
     if (sub === "display-message") {
       const fmt = a.at(-1) ?? "";
-      const t = a[a.indexOf("-t") + 1] ?? "";
       if (fmt.includes("socket_path")) return ok(`${SOCK}\n`);
-      if (fmt.includes("window_name")) return o.names?.[t] !== undefined ? ok(`${o.names[t]}\n`) : { code: 1, stdout: "", stderr: "can't find pane" };
+      if (fmt.includes("session_name")) {
+        const w = o.where?.[t];
+        if (w) return ok(`${w[0]}\t${w[1]}\t${w[2]}\n`);
+        return o.gone === "tabs" ? ok("\t\t\n") : fail(`can't find pane: ${t}`);
+      }
+      if (fmt.includes("window_name")) {
+        const name = o.names?.[t] ?? o.where?.[t]?.[1];
+        return name !== undefined ? ok(`${name}\n`) : fail("can't find pane");
+      }
       if (fmt.includes("pane_id")) return ok(`${t}\n`);
       return ok();
     }
     return ok();
   };
-  return { calls, runner };
+  return { calls, timeouts, runner };
 }
 
 // ---- the CLI ---------------------------------------------------------------------------------

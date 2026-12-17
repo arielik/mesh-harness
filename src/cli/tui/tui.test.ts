@@ -956,6 +956,49 @@ describe("RL-37: jump to a suspended session", () => {
   });
 });
 
+// RL-49 AC-10 (docs/specs/RL-49.md REQ-TS-6): why the jump failed, with the `runner` parameter of
+// `jump`. Written from docs/specs/RL-49.md only, blind to the implementation.
+describe("RL-49 AC-10 why the jump failed", () => {
+  // A socket path where no tmux server runs: before RL-49 the jump ignores the runner and must reach no real server.
+  const SOCK49 = "/nonexistent/mesh-rl49/tmux.sock";
+  const base = { sid: "s49", claudeSessionIds: ["c49"], pid: 4949, cwd: "/w", kind: "interactive", pane: "%7", state: "idle", quiet: false, startedAt: 0, lastEventAt: 0, turns: 0, humanPrompts: 0, seenByReconciler: true } as Session;
+  /** A fake tmux whose `switch-client` exits 1 with `stderr`; records each call. */
+  const failing = (stderr: string) => {
+    const calls: string[][] = [];
+    const runner = async (cmd: string, args: readonly string[]) => {
+      calls.push([cmd, ...args]);
+      return args.includes("switch-client") ? { code: 1, stdout: "", stderr: `${stderr}\n` } : { code: 0, stdout: "", stderr: "" };
+    };
+    return { calls, runner };
+  };
+  const jump5 = jump as unknown as (s: Session, env: Record<string, string | undefined>, b?: () => void, a?: () => void, runner?: unknown) => Promise<{ ok: boolean; message: string }>;
+
+  it("RL-49 AC-10 no current client: the attach commands, without and with a tmuxSocket", async () => {
+    const t = failing("no current client");
+    const r = await jump5(base, { TMUX: `${SOCK49},1,0` }, undefined, undefined, t.runner);
+    expect(t.calls.some((c) => c.includes("switch-client")), "the jump runs through the given runner").toBe(true);
+    expect(r.ok).toBe(false);
+    expect(r.message).toBe("could not switch to %7: no tmux client shows this list; attach first (tmux attach), or run: tmux attach -t %7");
+    const t2 = failing("no current client");
+    const r2 = await jump5({ ...base, tmuxSocket: SOCK49 } as Session, { TMUX: `${SOCK49},1,0` }, undefined, undefined, t2.runner);
+    expect(r2.message).toBe(`could not switch to %7: no tmux client shows this list; attach first (tmux -S ${SOCK49} attach), or run: tmux -S ${SOCK49} attach -t %7`);
+  });
+
+  it("RL-49 AC-10 no current client on the aide's session names mesh aide", async () => {
+    const want = `could not switch to %7: no tmux client shows this list; attach first (tmux -S ${SOCK49} attach), or run: mesh aide`;
+    const role = await jump5({ ...base, tmuxSocket: SOCK49, role: "aide" } as Session, { TMUX: `${SOCK49},1,0` }, undefined, undefined, failing("no current client").runner);
+    expect(role.message).toBe(want);
+    const starting = await jump5({ ...base, tmuxSocket: SOCK49, launching: true, name: "aide" } as Session, { TMUX: `${SOCK49},1,0` }, undefined, undefined, failing("no current client").runner);
+    expect(starting.message).toBe(want);
+  });
+
+  it("RL-49 AC-10 another stderr: could not switch to <pane> (tmux: <stderr>)", async () => {
+    const r = await jump5(base, { TMUX: `${SOCK49},1,0` }, undefined, undefined, failing("can't find pane: %7").runner);
+    expect(r.ok).toBe(false);
+    expect(r.message).toBe("could not switch to %7 (tmux: can't find pane: %7)");
+  });
+});
+
 // ---------------------------------------------------------------------------------------------
 // RL-45 (docs/specs/RL-45.md REQ-TU-2 to REQ-TU-6): `t`, `T`, the panel, the header, the notice and
 // the AIDE group, against a fake DaemonClient that answers with the shapes of REQ-AS-9 and REQ-TU-1.
