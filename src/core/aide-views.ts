@@ -45,6 +45,12 @@ export interface ViewDef {
   authored: boolean;
 }
 
+/**
+ * The rate limits of `POST /local/aide/ask` (RL-45 REQ-AS-5). RL-49 REQ-TS-8: here in core, so the
+ * daemon (the rule) and the CLI (the help) share one value.
+ */
+export const ASK_LIMITS = { queued: 5, hour: 30, agentHour: 10 } as const;
+
 /** REQ-SR-1: one entry per view. */
 export const VIEWS: readonly ViewDef[] = [
   {

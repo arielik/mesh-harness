@@ -1119,8 +1119,13 @@ export class AideSupervisor {
   async restartRoute(): Promise<{ state: AideStateName }> {
     const role = this.host.role();
     if (role && this.supervised(role.launch.id)) {
-      this.wantRestart = true;
-      this.ensureTick();
+      // RL-49 REQ-TS-4: no `await` between these checks and `beginRestart`, which sets `this.restart`
+      // before its first `await`; so a tick at the same time cannot begin a second restart.
+      if (!this.restart && !this.moving) {
+        this.wantRestart = true;
+        if (this.idleMoment(role.launch, role.session)) await this.beginRestart(role.launch, "you asked");
+        else this.ensureTick();
+      }
       return { state: (await this.status()).state as AideStateName };
     }
     return this.startRoute();
@@ -1167,6 +1172,9 @@ export class AideSupervisor {
         out.mode = "supervised";
         out.state = s.suspended ? "suspended" : s.state === "working" || this.restart || this.moving ? "working" : "idle";
         if (this.restart) reason = `restarting: ${this.restart.reason}`;
+        // RL-49 REQ-TS-4: a restart the person asked for waits for the idle moment.
+        else if (this.wantRestart)
+          reason = store?.openTurnOf(role.launch.id) ? "restart pending (you asked): it begins when the running turn ends" : "restart pending (you asked): it begins at the next idle moment";
         if (this.moving) reason = `the aide moved to ${this.moving.name}; it stops after this turn`;
         if (e?.tmuxSocket) out.tmuxSocket = e.tmuxSocket;
         if (!out.pane && e?.pane) out.pane = e.pane;
@@ -1190,7 +1198,7 @@ export class AideSupervisor {
           out.sid = ph.sid;
           out.cwd = ph.cwd;
           out.startedAt = ph.startedAt;
-          if (ph.state === "needs_you" && ph.needs === "dialog") reason = `waiting at Claude's folder trust question in pane ${String(e?.pane ?? ph.pane)}`;
+          if (ph.state === "needs_you" && ph.needs === "dialog") reason = `waiting at Claude's folder trust question in pane ${String(e?.pane ?? ph.pane)}; answer it: mesh aide`;
         }
       } else if (this.downReason !== undefined) {
         out.state = "down";

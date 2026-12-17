@@ -32,6 +32,11 @@ const CALL_TIMEOUT_MS = 5_000;
 const DECIDE_TIMEOUT_MS = 30_000;
 /** RL-48 REQ-PIN-10: the wait of `aideMove` and `aideRelease` (the daemon waits for the hub up to 10 s). */
 const PIN_TIMEOUT_MS = 15_000;
+/**
+ * RL-49 REQ-TS-5: the wait of `aideStart`, `aideStop` and `aideRestart`. The reply is the state after
+ * the action; the longest normal path (a hung tmux on each call) is about 118 s.
+ */
+export const AIDE_STATE_TIMEOUT_MS = 150_000;
 
 const isTimeout = (e: unknown): boolean => e instanceof Error && (e.name === "TimeoutError" || (e.cause instanceof Error && e.cause.name === "TimeoutError"));
 
@@ -259,17 +264,17 @@ export class DaemonClient {
 
   /** REQ-AS-9: start the supervised aide. */
   async aideStart(): Promise<{ state: AideState }> {
-    return this.parsed(AideStateReply, await this.call("POST", "/local/aide/start"), "/local/aide/start");
+    return this.parsed(AideStateReply, await this.call("POST", "/local/aide/start", undefined, AIDE_STATE_TIMEOUT_MS), "/local/aide/start");
   }
 
   /** REQ-AS-9: stop the supervised aide. */
   async aideStop(): Promise<{ state: AideState }> {
-    return this.parsed(AideStateReply, await this.call("POST", "/local/aide/stop"), "/local/aide/stop");
+    return this.parsed(AideStateReply, await this.call("POST", "/local/aide/stop", undefined, AIDE_STATE_TIMEOUT_MS), "/local/aide/stop");
   }
 
   /** REQ-AS-9: restart the supervised aide at its next idle moment. */
   async aideRestart(): Promise<{ state: AideState }> {
-    return this.parsed(AideStateReply, await this.call("POST", "/local/aide/restart"), "/local/aide/restart");
+    return this.parsed(AideStateReply, await this.call("POST", "/local/aide/restart", undefined, AIDE_STATE_TIMEOUT_MS), "/local/aide/restart");
   }
 
   // ----- RL-48 (docs/specs/RL-48.md REQ-PIN-10): the aide pin routes (REQ-PIN-9). -----
