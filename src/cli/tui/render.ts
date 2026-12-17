@@ -3,7 +3,7 @@
 import { age, messageStage, needsLabel, offerLine, renderFleet, SESSION_STAGES, sessionStage, type SessionStage } from "../../core/index.ts";
 import { cell, COLUMNS, cpWidth, DEFAULT_COLUMNS, fitColumns, headerCells, PICKER_FOOTER, statusWidth, textWidth, type ColumnKey, type Picker } from "./columns.ts";
 import type { AideInstruction, AideNotes, AideTurn, AideView } from "../client.ts";
-import { compareSemver, type DebriefSummary, type DecidedView, type FleetView, type Message, type OfferView, type PulseView, type Session, type UpdateInfo } from "../../protocol/index.ts";
+import { compareSemver, stripUnsafe, type DebriefSummary, type DecidedView, type FleetView, type Message, type OfferView, type PulseView, type Session, type UpdateInfo } from "../../protocol/index.ts";
 
 /**
  * RL-45 REQ-TU-6: a session with the aide role. `Session.role` comes with REQ-AS-10; the TUI also sets
@@ -593,20 +593,16 @@ export function promptLine(label: string, value: string, width: number): string 
 
 /* eslint-disable no-control-regex -- these patterns match terminal controls on purpose */
 const OSC_SEQ = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g;
-const CSI_SEQ = /(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g;
-const SPACE_CHARS = /[\t\u2028\u2029]/g;
-const DROP_CHARS = /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+const C1_CSI_SEQ = /\x9b[0-?]*[ -/]*[@-~]/g;
 /* eslint-enable no-control-regex */
 
 /**
- * REQ-TU-7: a daemon text as lines that are safe to write: split on line breaks, then on each line
- * the steps of RL-44 `stripUnsafe` (sequences first, then a tab, U+2028 and U+2029 become a space,
- * then the other control characters and the hide set go). No cut. This is a copy of RL-44
- * `stripUnsafe`, because the base of this branch does not have it; at the merge into
- * `feat/aide-session` it becomes `stripUnsafe` per line (RL-45-diff-tui r1 N1).
+ * REQ-TU-7: a daemon text as lines that are safe to write: split on line breaks, then RL-44
+ * `stripUnsafe` on each line. Before it, each line loses an OSC sequence with no end and an 8-bit
+ * CSI sequence, so that their parameters do not show as text. No cut.
  */
 export function cleanLines(text: string): string[] {
-  return text.split(/\r\n|\n|\r/).map((l) => l.replace(OSC_SEQ, "").replace(CSI_SEQ, "").replace(SPACE_CHARS, " ").replace(DROP_CHARS, ""));
+  return text.split(/\r\n|\n|\r/).map((l) => stripUnsafe(l.replace(OSC_SEQ, "").replace(C1_CSI_SEQ, "")));
 }
 
 /** One cleaned line (line breaks become spaces). */

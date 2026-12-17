@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderFleet } from "../../core/index.ts";
-import type { FleetMachine, FleetSession, FleetView, Session } from "../../protocol/index.ts";
+import { stripUnsafe, type FleetMachine, type FleetSession, type FleetView, type Session } from "../../protocol/index.ts";
 import * as coreModule from "../../core/index.ts";
 import type { AideInstruction, AideNotes, AideTurn, AideView } from "../client.ts";
 import { textWidth } from "./columns.ts";
@@ -801,6 +801,12 @@ describe("RL-45 AC-12 no control character reaches the terminal", () => {
   });
   it("cleanLines keeps the text and splits on line breaks", () => {
     expect(cleanLines("a\x1b[31mred\x1b[0m\r\nb\u2028c")).toEqual(["ared", "b c"]);
+  });
+  it("cleanLines is stripUnsafe per line, after an open OSC and an 8-bit CSI go (RL-45-diff-tui r3 M1)", () => {
+    const line = "x\x1b]8;;http://a\x07y\t\u202ez\x9b31mw";
+    expect(cleanLines(`${line}\n${line}`)).toEqual([stripUnsafe(line.replace("\x9b31m", "")), stripUnsafe(line.replace("\x9b31m", ""))]);
+    expect(cleanLines("a\x1b]0;title")).toEqual(["a"]);
+    expect(cleanLines("a\x9b2Jb")).toEqual(["ab"]);
   });
 });
 
