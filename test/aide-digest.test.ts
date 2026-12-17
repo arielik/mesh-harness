@@ -1124,9 +1124,10 @@ describe("RL-47 AC-16 a daemon restart keeps the digest state", { timeout: 120_0
     expect(await x.state()).toEqual(before);
     expect(await x.digestRows("SELECT * FROM wake")).toEqual(wakes);
     expect((await x.status()).wakes).toMatchObject({ usedHour: 1, usedDay: 1 });
-    // Past the hour: the change since the last digest is in the next one, with the budget line.
+    // Past the hour (the wake of +15 is more than 60 minutes old at +76): the change since the last
+    // digest is in the next one, with the budget line.
     await x.set("w3", "needs_you");
-    await x.after(31 * MIN);
+    await x.after(46 * MIN);
     expect(x.digestPastes()).toHaveLength(2);
     const lines = x.lastDigest();
     for (const w of ["w2", "w3"]) expect(withSession(lines, w), w).toHaveLength(1);
