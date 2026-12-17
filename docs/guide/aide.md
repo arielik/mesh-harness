@@ -301,6 +301,44 @@ The budget bounds a day at 24 wakes: about 0.5M token equivalents when every wak
 3.2M when every wake is cold. An API key login was not measured. `maxContext` stays the main cost
 knob.
 
+## One aide per person
+
+When your team hub has the feature `aide-pin`, you have one aide across all your machines. The hub
+keeps a pin on the machine of your aide.
+
+**The first machine holds the pin.** The first machine that starts an aide, supervised or in a
+terminal, holds the pin. Another machine of yours then gets this error and starts no aide:
+
+```
+the aide runs on your machine desk (m-0000000a) since 2026-12-16 09:30 UTC; move it here: mesh aide move --here
+```
+
+**Move the aide.** Run `mesh aide move --here` on the machine where you want the aide. The pin moves
+at once. The old machine stops its supervised aide within a minute: it first lets a running turn
+end, at most 2 minutes. Its queued questions are dropped.
+A terminal aide on the old machine runs until you exit it. The move starts nothing on the new machine: the next question (`t`, `mesh aide
+ask`), `mesh aide start` or `mesh aide` starts the aide there.
+
+**Release the pin.** Run `mesh aide release` on the machine that holds the pin. Stop its aide first
+(`mesh aide stop`, or exit the aide in its terminal). Then no machine holds the pin.
+
+**A machine that is gone.** A machine that the hub did not see for 24 h loses the pin. The next
+machine that starts an aide takes it.
+
+**The local rule.** With Solo, without a login, while the hub is offline, or with an older hub that
+does not have `aide-pin`, the rule is one aide per daemon. When the hub is back and names another
+machine, the aide here stops as after a move.
+
+**What stays on the machine.** The notes and the standing instructions stay on the machine that
+wrote them. A move does not copy them.
+
+**See it.** `mesh aide status` prints a `pin:` line. `mesh fleet` shows ` · aide` on the machine
+that holds the pin; `mesh fleet --json` has the `aide` field.
+
+**Before you go back to an older release.** Run `mesh aide release` on a machine before you move its
+daemon back to an older release. An older daemon does not claim the pin, so the pin stays there and
+your other machines get the error until you run `mesh aide move --here`.
+
 ## Limits you must know
 
 The aide's role and the marks of its session are best effort. The daemon knows the aide by the
