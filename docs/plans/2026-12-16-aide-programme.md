@@ -112,5 +112,15 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
   RL-48 merge digest + r1 minors (N2 recorded as a later fix).
 - Owed after release: RL-45 AC-19 manual tmux run with a logged-in Claude (owner decision 2026-12-17:
   moved after release; ask the owner before using their login).
-- Next: merge main into `feat/aide-proposals`; land 0.1.67 (RL-46; write `RL-46-redteam-r1.md` on the merged
-  build first), 0.1.68 (RL-47), 0.1.69 (RL-48); each hub first where the spec says; hand off each.
+- wave 6 done: RL-46 red team r1 PASS on the merged build (a86fd5e); RL-47 r2 minors (7286bb7); RL-48 r1
+  minors N1 N3 N4 N5 (9794a22), N2 recorded in the spec as a later fix.
+- v0.1.67 (RL-46) landed 2c3629c, CI and release green, handed off (hub first, `proposed-by`).
+- v0.1.68 (RL-47) landed 0507d98: release green, CI red on timing-flaky tests (aide-digest.test.ts:371
+  and :865, assign.test.ts:774). Cause of :865 was a code fault (an expired digest ask could be pasted).
+- Fix b257f85 (code), 80c834f, 65ecda1 (tests), then v0.1.69 (RL-48) landed 1c7e210: CI and release green.
+- Handed off 0.1.68 and 0.1.69 to mesh-ai (deploy 0.1.69, hub first, `aide-pin`).
+- **Releases 1-6 done.** Open after release:
+  - RL-45 AC-19 manual tmux run with a logged-in Claude: ask the owner before using their login.
+  - Later fixes recorded: RL-48 N2 (stale sync reply); RL-46 red-team harness F1-F3; the update gate's
+    cached hub version (own spec).
+  - Lab observations from mesh-ai, when they come.
