@@ -32,12 +32,14 @@ afterEach(async () => {
 const kinds = (lines: string[]) => lines.map((l) => l.split(" ")[1]);
 
 type Fn = (...a: unknown[]) => Promise<unknown>;
+/** The daemon's aide supervisor, found as in `Dg.spyStarts`. */
+const supOf = (x: Dg) => Object.values(x.p.daemon as unknown as Record<string, unknown>).find((v) => v !== null && typeof v === "object" && typeof (v as Record<string, unknown>).startSupervised === "function") as Record<string, Fn>;
 /**
  * RL-47-diff r1 M1: hold the supervisor's `name` (`startSupervised` or `openDigest`) until the test
  * calls `release()`; then the real method runs. The supervisor is found as in `Dg.spyStarts`.
  */
 function holdSup(x: Dg, name: "startSupervised" | "openDigest"): { release: () => void; calls: unknown[][] } {
-  const sup = Object.values(x.p.daemon as unknown as Record<string, unknown>).find((v) => v !== null && typeof v === "object" && typeof (v as Record<string, unknown>).startSupervised === "function") as Record<string, Fn>;
+  const sup = supOf(x);
   const real = (sup[name] as Fn).bind(sup);
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
@@ -280,6 +282,25 @@ describe("RL-47 AC-2 no digest while a gate holds", { timeout: 120_000 }, () => 
     expect((await x.digest()).pending).toBe(false);
     await x.after(15_000);
     expect(x.digestPastes()).toEqual([]);
+  });
+
+  it("test_AC2_a_throw_while_the_digest_turn_opens_puts_the_digest_back_to_pending", async () => {
+    // RL-47-diff r2 N1: the open fails once (a store error); the digest is pending with the reason,
+    // and the next tick delivers it.
+    await firstLook();
+    const x = d as Dg;
+    const spy = vi.spyOn(supOf(x), "openDigest").mockRejectedValueOnce(new Error("disk I/O error"));
+    await x.set("w1", "needs_you");
+    await x.after(15 * MIN);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(x.digestPastes()).toEqual([]);
+    expect(await x.digestTurns()).toEqual([]);
+    expect((await x.digest()).pending).toBe(true);
+    expect(await x.reason()).toBe("the digest turn did not open: disk I/O error");
+    await x.after(15_000);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(x.digestPastes()).toHaveLength(1);
+    expect(withSession(x.lastDigest(), "w1")).toHaveLength(1);
   });
 });
 
