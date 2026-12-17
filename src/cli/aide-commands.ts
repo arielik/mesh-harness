@@ -431,10 +431,10 @@ export const PROPOSAL_USAGE = [
   "       mesh proposal reject <id> [--reason R]     reject a proposal of the aide",
 ].join("\n");
 
-/** The id of a proposal: `p12` or `12`. */
 /** REQ-PR-8: `mesh proposal confirm` renews its hold as the TUI does. */
 const HOLD_RENEW_MS = 20_000;
 
+/** The id of a proposal: `p12` or `12`. */
 const proposalId = (a: string | undefined): number | undefined => (a !== undefined && /^p?\d{1,9}$/.test(a) ? Number(a.replace(/^p/, "")) : undefined);
 
 /** `mesh proposals [--all] [--json]`. */
