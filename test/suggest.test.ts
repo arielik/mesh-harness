@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { dispatch } from "../src/cli/commands.ts";
 import type { CliEnv } from "../src/cli/context.ts";
 import { meshCommands } from "../src/cli/mesh-commands.ts";
-import { resolvePaths, type DaemonConfig, type Session } from "../src/protocol/index.ts";
+import { resolvePaths, Session, type DaemonConfig } from "../src/protocol/index.ts";
 import { World, type Json, type Person } from "./helpers/world.ts";
 
 // Copied from the spec, not imported, so a changed text turns the tests red.
@@ -1665,5 +1665,51 @@ describe("AC-13 maxSessions gates the daemon's launch for an offer", () => {
     await live(d, [201, 202, 203, 204, 205]);
     for (let i = 0; i < 3; i++) await offerAndPull(d, d.next());
     expect(d.B.launches).toHaveLength(3);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// RL-45 AC-15 (docs/specs/RL-45.md REQ-AS-10): the suggest ranking skips a session with
+// `role: "aide"`, and `Session` of 0.1.63 (no `role` key) drops only that key.
+
+describe("RL-45 AC-15 the aide is never suggested", () => {
+  it("test_AC15_suggest_neither_names_nor_counts_the_aide", async () => {
+    await world();
+    const A = await bare("alice", "h-aide");
+    const G = await goal(A.token, [{ id: "s1", repo: R_A }]);
+    // The aide is the only idle session; it carries the labels the step wants.
+    const aide = sess(sid("aide"), { name: "aide", labels: ["alpha"], role: "aide" } as Partial<Session>);
+    await sync(A, { sessions: [aide] });
+    let s = byMachine(await view(A.token, `${G}.s1`), A.machine);
+    expect(s, "the machine is listed").toBeDefined();
+    expect(s.idle).toBe(0);
+    expect(s.sessionLabels).toEqual([]);
+    expect(JSON.stringify(s)).not.toContain(aide.sid);
+    expect(s.reason).toContain("no idle session");
+    // With an ordinary idle session too, only that one counts and names the machine's best.
+    const worker = sess(sid("work"), { name: "worker" });
+    await sync(A, { sessions: [aide, worker] });
+    s = byMachine(await view(A.token, `${G}.s1`), A.machine);
+    expect(s.idle).toBe(1);
+    expect(s.sessionLabels).toEqual([]);
+    expect(s.reason).toContain("1 idle session");
+    expect(s.reason).not.toContain("aide");
+    // Control: the same session without the role is counted and its labels rank it.
+    await sync(A, { sessions: [{ ...aide, role: undefined } as Session, worker] });
+    s = byMachine(await view(A.token, `${G}.s1`), A.machine);
+    expect(s.idle).toBe(2);
+  });
+
+  it("test_AC15_session_without_role_key_parses_a_session_with_role", () => {
+    const shape = Session as unknown as { shape: Record<string, unknown>; omit(m: Record<string, true>): { parse(v: unknown): Record<string, unknown> }; parse(v: unknown): Record<string, unknown> };
+    expect(Object.keys(shape.shape)).toContain("role");
+    w = undefined as unknown as World;
+    const v = { sid: "s-1", claudeSessionIds: ["c"], cwd: "/w", kind: "interactive", state: "idle", quiet: false, startedAt: 1, lastEventAt: 2, turns: 0, humanPrompts: 0, seenByReconciler: true, role: "aide" };
+    expect(shape.parse(v).role).toBe("aide");
+    const old = shape.omit({ role: true }).parse(v);
+    expect(old).not.toHaveProperty("role");
+    const { role: _drop, ...rest } = v;
+    expect(old).toEqual(rest);
+    expect(() => shape.parse({ ...v, role: "worker" })).toThrow();
   });
 });
