@@ -683,9 +683,21 @@ function notesSize(notes: AideNotes): string {
 
 /** REQ-TU-3: the top line of the panel. A field the daemon does not give is left out. */
 export function aideStateLine(a: AideView, notes: AideNotes | undefined): string {
+  const digests = digestsPart(a);
+  return digests ? `${aideStateBase(a, notes)} · ${digests}` : aideStateBase(a, notes);
+}
+
+/** RL-47 REQ-DT-2: `digests: <reason>` when the reply gives the reason of the digests. */
+function digestsPart(a: AideView): string | undefined {
+  return typeof a.digest === "object" && a.digest.reason ? `digests: ${cleanLine(a.digest.reason)}` : undefined;
+}
+
+/** REQ-TU-3: the state line without the reason of the digests. */
+function aideStateBase(a: AideView, notes: AideNotes | undefined): string {
   const k = (n: number) => Math.round(n / 1000);
   const parts = [`AIDE ${a.state}`];
   if (a.ctxTokens !== undefined) parts.push(`ctx ${k(a.ctxTokens)}k${a.maxContext !== undefined ? ` of ${k(a.maxContext)}k` : ""}`);
+  // RL-47 REQ-DT-2: the `digest` field is the signal. The RL-45 text form keeps its rule (not "off").
   const wakes = a.digest !== undefined && a.digest !== "off" && a.wakes ? `, ${a.wakes.usedDay} of ${a.wakes.day} digest wakes` : "";
   parts.push(`today: ${a.turnsToday} turns${wakes}`);
   if (notes) parts.push(`notes ${notesSize(notes)}`);
@@ -795,12 +807,24 @@ export interface AideFrame {
   proposalConfirm?: readonly string[] | undefined;
 }
 
+/**
+ * REQ-TU-3: the state line of the panel. RL-47 REQ-DT-2: when the line with the reason of the digests
+ * is wider than the panel, the reason goes on a second line, so the cut to the width does not remove it.
+ */
+function stateLines(v: AideFrame, prefix: string): string[] {
+  if (!v.aide) return [`${prefix}AIDE loading…`];
+  const full = `${prefix}${aideStateLine(v.aide, v.notes)}`;
+  const digests = digestsPart(v.aide);
+  if (!digests || textWidth(full) <= v.width) return [full];
+  return [`${prefix}${aideStateBase(v.aide, v.notes)}`, `  ${digests}`];
+}
+
 /** REQ-TU-3: the panel's lines and the largest scroll the turn text allows. */
 export function aideLayout(v: AideFrame): { lines: string[]; maxScroll: number } {
   const paint = (code: string, t: string) => (v.color ? `${code}${t}${C.reset}` : t);
   const cut = (t: string) => (textWidth(t) <= v.width ? t : cell(t, v.width).trimEnd());
   const sel = (i: number) => (i === v.cursor ? "› " : "  ");
-  const head = [panelHeader(v.header, v.headerAide, v.color, v.width), "", paint(C.bold, cut(`${sel(0)}${v.aide ? aideStateLine(v.aide, v.notes) : "AIDE loading…"}`))];
+  const head = [panelHeader(v.header, v.headerAide, v.color, v.width), "", ...stateLines(v, sel(0)).map((l) => paint(C.bold, cut(l)))];
   const pending = pendingInstructions(v.notes);
   if (pending.length) {
     head.push(`PENDING INSTRUCTIONS (${pending.length})`);

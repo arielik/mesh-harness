@@ -78,19 +78,31 @@ const SHARE_LINES: Record<ShareLevel, string> = {
   all: "Sessions without a step will be reported to the hub as metadata (state, repo, name, times; no paths or text). Restart the daemon to apply.",
 };
 
-type AideEdit = { aide: Record<string, unknown>; on?: boolean };
+type AideEdit = { aide: Record<string, unknown>; on?: boolean; digest?: number | "off" };
+
+/** RL-47 REQ-DG-1: `--aide-digest off|on|N`; `on` is 15 minutes (Q6). Undefined: not a valid value. */
+function digestArg(v: string | undefined): number | "off" | undefined {
+  if (v === "off") return "off";
+  if (v === "on") return 15;
+  if (v === undefined || !/^\d{1,3}$/.test(v)) return undefined;
+  const n = Number(v);
+  return n >= 10 && n <= 240 ? n : undefined;
+}
 
 /**
  * RL-45 REQ-AS-1: the `aide` value after `--aide`, `--aide-dir` and `--aide-model`, from the raw value
  * of daemon.json (other keys stay). Undefined: no such flag. A refusal writes nothing.
  */
 function aideFlags(a: ReturnType<typeof parseArgs>, c: CliEnv): AideEdit | { error: string; code: number } | undefined {
-  if (!a.has("aide") && !a.has("aide-dir") && !a.has("aide-model")) return undefined;
-  const usage = { error: "usage: mesh setup --aide on|off [--aide-dir DIR] [--aide-model M]", code: 2 };
+  if (!a.has("aide") && !a.has("aide-dir") && !a.has("aide-model") && !a.has("aide-digest")) return undefined;
+  const usage = { error: "usage: mesh setup --aide on|off [--aide-dir DIR] [--aide-model M] [--aide-digest off|on|N]", code: 2 };
   const onOff = a.has("aide") ? a.str("aide") : undefined;
   if (a.has("aide") && onOff !== "on" && onOff !== "off") return usage;
   if (a.has("aide-dir") && a.str("aide-dir") === undefined) return usage;
   if (a.has("aide-model") && a.str("aide-model") === undefined) return usage;
+  // RL-47 REQ-DG-1: `--aide-digest` changes only `digest`.
+  const digest = a.has("aide-digest") ? digestArg(a.str("aide-digest")) : undefined;
+  if (a.has("aide-digest") && digest === undefined) return { error: "--aide-digest is off, on or a number of minutes from 10 to 240", code: 1 };
   const raw = existsSync(c.paths.daemonConfig) ? rawAideKey(c.paths.daemonConfig) : undefined;
   if (raw !== undefined) {
     const reason = aideConfigReason(raw);
@@ -112,9 +124,24 @@ function aideFlags(a: ReturnType<typeof parseArgs>, c: CliEnv): AideEdit | { err
     if ([...model].length > 100) return { error: "--aide-model has 1 to 100 characters", code: 2 };
     aide.model = model;
   }
+  if (digest !== undefined) aide.digest = digest;
   const reason = aideConfigReason(aide);
   if (reason !== undefined) return { error: aideKeyText(reason), code: 1 };
-  return { aide, ...(onOff !== undefined ? { on: onOff === "on" } : {}) };
+  return { aide, ...(onOff !== undefined ? { on: onOff === "on" } : {}), ...(digest !== undefined ? { digest } : {}) };
+}
+
+/** RL-47 REQ-DG-1: what `mesh setup --aide-digest` prints. */
+function digestLines(e: AideEdit): string[] {
+  if (e.digest === undefined) return [];
+  if (e.digest === "off") return ["Digests are off."];
+  const w = (e.aide.wakes ?? {}) as { hour?: unknown; day?: unknown };
+  const hour = typeof w.hour === "number" ? w.hour : 4;
+  const day = typeof w.day === "number" ? w.day : 24;
+  const lines = [
+    `Digests are on: every ${e.digest} minutes, when something changed, mesh sends your aide a short list of ids and states (at most ${hour} an hour and ${day} a day). The aide acts on a digest only as your kept standing instructions say, and it only proposes. No digest is sent until you keep a standing instruction (mesh aide notes). Each digest uses model tokens of your Claude login.`,
+  ];
+  if (e.aide.enabled !== true) lines.push("! the supervised aide is off; digests need it: mesh setup --aide on");
+  return lines;
 }
 
 /** RL-45 REQ-AS-1: what `mesh setup --aide on|off` prints. */
@@ -134,7 +161,7 @@ export function setupCommand(c: CliEnv): Command {
     name: "setup",
     summary: "install mesh into Claude Code, or OpenCode with --agent opencode|all (--uninstall to remove)",
     async run(args) {
-      const a = parseArgs(args, ["port", "notify", "agent", "share-sessions", "share", "accept", "assignments", "max-sessions", "remote-stop", "team-offers", "update-check", "aide", "aide-dir", "aide-model"]);
+      const a = parseArgs(args, ["port", "notify", "agent", "share-sessions", "share", "accept", "assignments", "max-sessions", "remote-stop", "team-offers", "update-check", "aide", "aide-dir", "aide-model", "aide-digest"]);
       const notifyArg = a.str("notify");
       if (notifyArg !== undefined && !["desktop", "terminal", "both", "off"].includes(notifyArg)) {
         c.io.err("--notify must be desktop, terminal, both or off");
@@ -267,7 +294,7 @@ export function setupCommand(c: CliEnv): Command {
         if (reason !== undefined) c.io.err(`! aide: ${aideKeyText(reason)}`);
       }
       saveConfig(c.paths, config);
-      if (aideEdit) for (const l of await aideLines(aideEdit, c, runner)) c.io.out(l);
+      if (aideEdit) for (const l of [...(await aideLines(aideEdit, c, runner)), ...digestLines(aideEdit)]) c.io.out(l);
       const shareLine = shareArg !== undefined || fresh ? SHARE_LINES[config.shareSessions] : "";
       const acceptLine = !acceptArg
         ? ""

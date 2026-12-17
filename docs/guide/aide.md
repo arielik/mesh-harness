@@ -237,6 +237,70 @@ process that leaves its session's process tree or reports another pid, or a proc
 **What is never proposed.** The decisions of the forbidden list (the aide's decisions list, in its
 charter) are never proposed. When you ask for one, the aide gives you the command.
 
+## Digests
+
+A digest is a short list of what changed on this machine and in your attention list since the last
+digest. It holds ids, states and numbers only, never a message text: no last message of a session,
+no question text, no step title. Mesh gives the digest to the supervised aide as one turn. The aide
+acts on it only as your kept standing instructions say, and it only proposes.
+
+**Turn digests on or off.** Run `mesh setup --aide-digest off|on|N`. `on` is every 15 minutes; `N`
+is a number of minutes from 10 to 240. Digests are off by default. They need the supervised aide
+(`mesh setup --aide on`).
+
+**Nothing is sent until you keep a standing instruction.** The aide writes a standing instruction
+only when you ask for it. You keep it with `mesh aide notes --confirm <id>`, or with `T` in mesh,
+then Enter on the pending instruction, then `y`. An example instruction: "on a digest, propose a
+nudge for a stalled step of mine". When you forget the last kept instruction, digests stop; when you
+keep one again, the first check only takes a first look and sends nothing.
+
+**When a digest is sent.** A check runs once per interval. It reads your attention once and sends a
+digest only when something changed. A digest waits:
+
+- while the aide is not idle (it works, it waits at a dialog, or a confirm line is open);
+- for 2 minutes after your last question to the aide ended, and while a question of yours waits;
+- while the fleet is paused;
+- until at least 10 minutes passed since the last digest.
+
+A digest that waits keeps its items: the next digest that is sent has them. A digest is pasted into
+the aide's pane; it never joins a running turn. A digest that is not delivered within 2 minutes
+expires, and a question of yours that comes first drops it.
+
+**The wake budget.** Each digest that reaches the aide is a wake. The `wakes` key of the `aide` value
+in `daemon.json` sets the limits: `{"hour": 4, "day": 24}` by default (a rolling hour, and the UTC
+day). A check that finds the budget used sends nothing; the next digest that is sent says how many
+checks were held (`- budget`).
+
+**When a digest starts the aide.** A digest starts the supervised aide only at its first use or
+after its idle stop (`idleStop`). It never starts the aide after `mesh aide stop`, after you turned
+the aide off, or after `mesh kill`: then the next question or `mesh aide start` starts it.
+
+**What the aide does with a digest.** A proposal from a digest turn is marked `unprompted` and
+`after reading: digest` on the confirm line. When no kept instruction applies, the aide answers
+"nothing for you in this digest".
+
+**The back-off.** When three unprompted proposals in a row expire unread, mesh skips the next two
+digests that have items; their items go into the third. A proposal that you confirm after its
+expiry time counts as unread, as mesh cannot tell it from one that nobody saw. A confirm or a reject
+in time sets the count back to 0.
+
+**See it.** `mesh aide status` prints one more line: `digests every <N> min · <n> of <hour> this
+hour, <n> of <day> today · last <hh:mm> · next <hh:mm>` and the reason when a digest waits. A digest
+turn shows in `mesh aide log` with the origin `digest`.
+
+**Cost.** Each digest uses model tokens of your Claude login. With a subscription login, Claude Code
+keeps the 1-hour cache (spike S-i), so a digest within an hour of the last request is warm. In input
+token equivalents, with a context of 60k:
+
+| Case | Context | Tool calls | Cold (no request in the last hour) | Warm (1-h cache, within the hour) |
+|---|---|---|---|---|
+| digest wake, one proposal | 60k | 2 | about 135k | about 20k |
+| digest wake, "nothing for you" | 60k | 0 | about 126k | about 6k |
+
+The budget bounds a day at 24 wakes: about 0.5M token equivalents when every wake is warm, about
+3.2M when every wake is cold. An API key login was not measured. `maxContext` stays the main cost
+knob.
+
 ## Limits you must know
 
 The aide's role and the marks of its session are best effort. The daemon knows the aide by the

@@ -527,7 +527,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       const a = await client.aide();
       aideMissing = false;
       const key = a.lastTurn ? `${a.lastTurn.id}:${a.lastTurn.state}` : "";
-      if (aideBase !== null && key !== aideBase && a.lastTurn?.state === "answered" && !aideOpen) aideNoticeUntil = Date.now() + AIDE_NOTICE_MS;
+      // RL-47 REQ-DT-3: a digest turn is not the person's turn, so it shows no notice (its proposals show through the badge).
+      const answered = a.lastTurn?.state === "answered" && a.lastTurn.origin !== "digest";
+      if (aideBase !== null && key !== aideBase && answered && !aideOpen) aideNoticeUntil = Date.now() + AIDE_NOTICE_MS;
       aideBase = key;
       // RL-46 REQ-TP-4: more open proposals than at the last read, with the panel closed. The first read sets the base.
       const open = a.openProposals;

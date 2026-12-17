@@ -7,7 +7,7 @@
 // RL-44 still opens `aide.db`. The turn states of RL-45 are written into `aide.db`'s TEXT column.
 
 import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
-import type { Proposal } from "../protocol/index.ts";
+import type { Proposal, TurnOrigin } from "../protocol/index.ts";
 import { openSyncDb, openSyncDbNow, type SqliteCtor, type SyncDb } from "./db.ts";
 
 export const AIDE_MIGRATIONS: readonly string[] = [
@@ -83,7 +83,7 @@ export interface AideTurn {
   /** The launch: the delivering launch, or for a queued turn the newest launch when it was made (`""`: none). */
   launch: string;
   at: number;
-  origin: "person" | "agent";
+  origin: TurnOrigin;
   state: TurnState;
   /** The sources the turn read, in the order it first read them, each once. */
   after: string[];
@@ -182,8 +182,13 @@ function turnState(r: TurnRow): TurnState {
   return r.ended_at !== null ? "answered" : "running";
 }
 
+/** RL-47 A1 (b): `person`, `digest` and `agent` read as they are; any other origin reads as `agent`, never as `person`. */
+export function turnOrigin(raw: string): TurnOrigin {
+  return raw === "person" || raw === "digest" ? raw : "agent";
+}
+
 function toTurn(r: TurnRow): AideTurn {
-  return { id: r.id, launch: r.launch, at: r.at, origin: r.origin === "agent" ? "agent" : "person", state: turnState(r), after: list(r.after), reads: r.reads, endedAt: opt(r.ended_at) };
+  return { id: r.id, launch: r.launch, at: r.at, origin: turnOrigin(r.origin), state: turnState(r), after: list(r.after), reads: r.reads, endedAt: opt(r.ended_at) };
 }
 
 /** The SQL of a turn that runs (RL-44's `open`, RL-45's `running`). */
@@ -260,19 +265,19 @@ export class AideStore {
 
   // ---------- turns ----------
 
-  openTurn(launch: string, at: number, origin: "person" | "agent", after: readonly string[] = []): AideTurn {
+  openTurn(launch: string, at: number, origin: TurnOrigin, after: readonly string[] = []): AideTurn {
     const r = this.db.run("INSERT INTO turn (launch, at, origin, state, after, reads) VALUES (?, ?, ?, 'running', ?, 0)", launch, at, origin, JSON.stringify(after));
     return { id: r.lastId, launch, at, origin, state: "running", after: [...after], reads: 0 };
   }
 
   /** RL-45 REQ-AS-5: a turn in state `queued` (an ask not delivered yet). */
-  queueTurn(launch: string, at: number, origin: "person" | "agent", after: readonly string[] = []): AideTurn {
+  queueTurn(launch: string, at: number, origin: TurnOrigin, after: readonly string[] = []): AideTurn {
     const r = this.db.run("INSERT INTO turn (launch, at, origin, state, after, reads) VALUES (?, ?, ?, 'queued', ?, 0)", launch, at, origin, JSON.stringify(after));
     return { id: r.lastId, launch, at, origin, state: "queued", after: [...after], reads: 0 };
   }
 
   /** RL-45 REQ-AS-5: a queued turn is delivered: it runs, as a turn of the delivering launch. */
-  startTurn(id: number, launch: string, origin: "person" | "agent", after: readonly string[]): void {
+  startTurn(id: number, launch: string, origin: TurnOrigin, after: readonly string[]): void {
     this.db.run("UPDATE turn SET state = 'running', launch = ?, origin = ?, after = ? WHERE id = ?", launch, origin, JSON.stringify(after), id);
   }
 
@@ -344,6 +349,11 @@ export class AideStore {
   /** RL-45 REQ-AS-3: the time the last turn of a launch ended. */
   lastEnd(launch: string): number | undefined {
     return opt(this.db.get<{ t: number | null }>("SELECT MAX(ended_at) AS t FROM turn WHERE launch = ?", launch)?.t ?? null);
+  }
+
+  /** RL-47 send gate 3: the time the last delivered turn of an origin ended. */
+  lastEndOf(origin: TurnOrigin): number | undefined {
+    return opt(this.db.get<{ t: number | null }>(`SELECT MAX(ended_at) AS t FROM turn WHERE origin = ? AND ${DELIVERED}`, origin)?.t ?? null);
   }
 
   /** RL-45 REQ-AS-3: the time the last turn of a launch was opened or delivered. */
@@ -509,8 +519,9 @@ export type AskState = "queued" | "delivered" | "expired" | "dropped";
 export interface AideAsk {
   turn: number;
   text: string;
-  source: "tui" | "cli" | "restart";
-  origin: "person" | "agent";
+  /** RL-47: `digest` is the daemon's own ask of a digest. */
+  source: "tui" | "cli" | "restart" | "digest";
+  origin: TurnOrigin;
   askedFrom?: string | undefined;
   state: AskState;
   createdAt: number;
@@ -588,8 +599,8 @@ function toAsk(r: AskRow): AideAsk {
   return {
     turn: r.turn,
     text: r.text,
-    source: r.source === "restart" ? "restart" : r.source === "cli" ? "cli" : "tui",
-    origin: r.origin === "agent" ? "agent" : "person",
+    source: r.source === "restart" || r.source === "digest" || r.source === "cli" ? r.source : "tui",
+    origin: turnOrigin(r.origin),
     askedFrom: opt(r.asked_from),
     state: (["queued", "delivered", "expired", "dropped"].includes(r.state) ? r.state : "dropped") as AskState,
     createdAt: r.created_at,
@@ -912,6 +923,11 @@ export class AideProposalStore {
     return r ? toProposal(r) : undefined;
   }
 
+  /** RL-47 REQ-DG-8: every proposal, oldest first. */
+  all(): StoredProposal[] {
+    return this.db.all<ProposalRow>("SELECT * FROM proposal ORDER BY id").map(toProposal);
+  }
+
   /** The open proposals, oldest first. */
   open(): StoredProposal[] {
     return this.db.all<ProposalRow>("SELECT * FROM proposal WHERE state = 'open' ORDER BY id").map(toProposal);
@@ -960,5 +976,171 @@ export class AideProposalStore {
       this.db.run("UPDATE proposal SET state = 'failed', result = ? WHERE state = 'confirmed'", interrupted);
       this.db.run("DELETE FROM proposal WHERE created_at < ? AND id NOT IN (SELECT id FROM proposal ORDER BY id DESC LIMIT ?)", now - KEEP_MS, KEEP_NEWEST);
     });
+  }
+}
+
+// ---------- RL-47 REQ-DG-10: aide-digest.db ----------
+
+/**
+ * RL-47 REQ-DG-10 (docs/specs/RL-47.md): the digest state is in a fourth file, `aide-digest.db`, with
+ * its own migrations list, so an older daemon still opens the other files. The daemon makes the file
+ * at its first write only.
+ */
+export const AIDE_DIGEST_MIGRATIONS: readonly string[] = [
+  `CREATE TABLE digest_state (
+     id INTEGER PRIMARY KEY CHECK (id = 1),
+     baseline TEXT,
+     last_check_at INTEGER,
+     last_sent_at INTEGER,
+     held INTEGER NOT NULL DEFAULT 0,
+     held_by TEXT,
+     run INTEGER NOT NULL DEFAULT 0,
+     skip INTEGER NOT NULL DEFAULT 0
+   );
+   CREATE TABLE wake (
+     turn INTEGER PRIMARY KEY,
+     at INTEGER NOT NULL
+   );
+   CREATE TABLE proposal_seen (
+     id INTEGER PRIMARY KEY,
+     created_at INTEGER NOT NULL,
+     state TEXT NOT NULL,
+     unprompted INTEGER NOT NULL,
+     decided INTEGER NOT NULL,
+     seen_at INTEGER NOT NULL,
+     counted INTEGER NOT NULL DEFAULT 0
+   );`,
+];
+
+/** The row of `digest_state`. `baseline` is the JSON text of a snapshot (the store does not read it). */
+export interface DigestState {
+  baseline: string | null;
+  lastCheckAt?: number | undefined;
+  lastSentAt?: number | undefined;
+  held: number;
+  heldBy?: "hour" | "day" | undefined;
+  run: number;
+  skip: number;
+}
+
+/** One `proposal_seen` row: the time this daemon first saw a proposal in a final state. */
+export interface ProposalSeen {
+  id: number;
+  createdAt: number;
+  state: string;
+  unprompted: boolean;
+  decided: boolean;
+  seenAt: number;
+  counted: boolean;
+}
+
+interface DigestStateRow {
+  baseline: string | null;
+  last_check_at: number | null;
+  last_sent_at: number | null;
+  held: number;
+  held_by: string | null;
+  run: number;
+  skip: number;
+}
+
+interface ProposalSeenRow {
+  id: number;
+  created_at: number;
+  state: string;
+  unprompted: number;
+  decided: number;
+  seen_at: number;
+  counted: number;
+}
+
+const toSeen = (r: ProposalSeenRow): ProposalSeen => ({ id: r.id, createdAt: r.created_at, state: r.state, unprompted: r.unprompted === 1, decided: r.decided === 1, seenAt: r.seen_at, counted: r.counted === 1 });
+
+export const EMPTY_DIGEST_STATE: DigestState = { baseline: null, held: 0, run: 0, skip: 0 };
+
+export class AideDigestStore {
+  readonly db: SyncDb;
+
+  constructor(db: SyncDb) {
+    this.db = db;
+  }
+
+  /** Open (make) the file with mode 0600, synchronously (the constructor of `loadSqlite`). */
+  static open(Ctor: SqliteCtor, path: string): AideDigestStore {
+    if (!existsSync(path)) closeSync(openSync(path, "a", 0o600));
+    chmodSync(path, 0o600);
+    const db = openSyncDbNow(Ctor, path, AIDE_DIGEST_MIGRATIONS);
+    for (const f of dbFiles(path)) if (existsSync(f)) chmodSync(f, 0o600);
+    return new AideDigestStore(db);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  state(): DigestState {
+    const r = this.db.get<DigestStateRow>("SELECT * FROM digest_state WHERE id = 1");
+    if (!r) return { ...EMPTY_DIGEST_STATE };
+    return { baseline: r.baseline, lastCheckAt: opt(r.last_check_at), lastSentAt: opt(r.last_sent_at), held: r.held, heldBy: r.held_by === "hour" || r.held_by === "day" ? r.held_by : undefined, run: r.run, skip: r.skip };
+  }
+
+  saveState(s: DigestState): void {
+    this.db.run(
+      "INSERT INTO digest_state (id, baseline, last_check_at, last_sent_at, held, held_by, run, skip) VALUES (1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET baseline = excluded.baseline, last_check_at = excluded.last_check_at, last_sent_at = excluded.last_sent_at, held = excluded.held, held_by = excluded.held_by, run = excluded.run, skip = excluded.skip",
+      s.baseline,
+      s.lastCheckAt ?? null,
+      s.lastSentAt ?? null,
+      s.held,
+      s.heldBy ?? null,
+      s.run,
+      s.skip,
+    );
+  }
+
+  // ---------- wakes ----------
+
+  addWake(turn: number, at: number): void {
+    this.db.run("INSERT OR REPLACE INTO wake (turn, at) VALUES (?, ?)", turn, at);
+  }
+
+  wakeTimes(): number[] {
+    return this.db.all<{ at: number }>("SELECT at FROM wake ORDER BY at").map((r) => r.at);
+  }
+
+  pruneWakes(before: number): void {
+    this.db.run("DELETE FROM wake WHERE at < ?", before);
+  }
+
+  // ---------- proposal_seen ----------
+
+  seen(): ProposalSeen[] {
+    return this.db.all<ProposalSeenRow>("SELECT * FROM proposal_seen ORDER BY id").map(toSeen);
+  }
+
+  /** Write a new row, or replace a row of the same id with another `created_at`. */
+  putSeen(s: Omit<ProposalSeen, "counted">): void {
+    this.db.run("INSERT OR REPLACE INTO proposal_seen (id, created_at, state, unprompted, decided, seen_at, counted) VALUES (?, ?, ?, ?, ?, ?, 0)", s.id, s.createdAt, s.state, s.unprompted ? 1 : 0, s.decided ? 1 : 0, s.seenAt);
+  }
+
+  deleteSeen(ids: readonly number[]): void {
+    for (const id of ids) this.db.run("DELETE FROM proposal_seen WHERE id = ?", id);
+  }
+
+  deleteAllSeen(): void {
+    this.db.run("DELETE FROM proposal_seen");
+  }
+
+  /** The rows not counted yet, in (`seen_at`, `id`) order. */
+  uncounted(): ProposalSeen[] {
+    return this.db.all<ProposalSeenRow>("SELECT * FROM proposal_seen WHERE counted = 0 ORDER BY seen_at, id").map(toSeen);
+  }
+
+  markCounted(ids?: readonly number[]): void {
+    if (ids === undefined) this.db.run("UPDATE proposal_seen SET counted = 1");
+    else for (const id of ids) this.db.run("UPDATE proposal_seen SET counted = 1 WHERE id = ?", id);
+  }
+
+  transaction<T>(fn: () => T): T {
+    return this.db.transaction(fn);
   }
 }

@@ -155,6 +155,12 @@ export class AideProposals {
 
   /** The store; with `make`, the file is made when it does not exist (only at the first stored proposal). */
   private db(make: boolean): AideProposalStore | undefined {
+    // The person may delete the file (RL-47 AC-5): a store whose file is gone is closed, so the next
+    // proposal makes a new file and the ids start again.
+    if (this.store && !existsSync(this.file)) {
+      this.store.close();
+      this.store = undefined;
+    }
     if (this.store) return this.store;
     const Ctor = this.host.sqlite();
     if (!Ctor) return undefined;
@@ -182,6 +188,17 @@ export class AideProposals {
     if (!store) return;
     const now = this.host.now();
     for (const p of store.open()) if (p.id !== except && now >= p.expiresAt) store.set(p.id, { state: "expired" });
+  }
+
+  /**
+   * RL-47 REQ-DG-8 "The proposal read" steps 1 and 2: the expiry sweep, then every stored proposal
+   * (none when the file does not exist; the file is not made).
+   */
+  readAll(): { id: number; action: string; state: string; unprompted: boolean; createdAt: number; decidedAt?: number | undefined }[] {
+    this.expire();
+    const store = this.db(false);
+    if (!store) return [];
+    return store.all().map((p) => ({ id: p.id, action: p.action, state: p.state, unprompted: p.unprompted, createdAt: p.createdAt, decidedAt: p.decided?.at }));
   }
 
   /** The number of open proposals, after the expiry sweep (`GET /local/aide`). */
