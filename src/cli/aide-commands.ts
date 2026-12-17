@@ -196,7 +196,7 @@ async function notesSub(args: readonly string[], c: CliEnv): Promise<number> {
       return 0;
     }
     if (flag === "--reject") {
-      await client.aideDecide(id, "reject");
+      await client.instructionDecide(id, "reject");
       c.io.out(`rejected i${id}`);
       return 0;
     }
@@ -213,7 +213,7 @@ async function notesSub(args: readonly string[], c: CliEnv): Promise<number> {
     const answer = await ask(c, "Keep this standing instruction? [y/N] ");
     if (answer === undefined) return 2;
     if (!/^(y|yes)$/i.test(answer.trim())) return 1;
-    const r = await client.aideDecide(id, "keep");
+    const r = await client.instructionDecide(id, "keep");
     c.io.out(r.result === "forgotten" ? `forgot i${String(entry.target)}` : `kept i${id}`);
     return 0;
   } catch (e) {

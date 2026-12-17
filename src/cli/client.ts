@@ -91,19 +91,12 @@ export class DaemonClient {
     return (await this.call("POST", "/local/aide/ticket", body)) as { ticket: string; sessionId: string; argv: string[]; env: Record<string, string>; cwd: string; notices: string[] };
   }
 
-  /** RL-44 REQ-AD-15. */
+  /**
+   * RL-44 REQ-AD-15: the reply of `GET /local/aide` as the daemon sends it, with no field removed
+   * (`mesh aide status --json` prints it). `aide()` gives the same reply, checked.
+   */
   async aideStatus(): Promise<Record<string, unknown>> {
     return (await this.call("GET", "/local/aide")) as Record<string, unknown>;
-  }
-
-  /** RL-44 REQ-AD-13. */
-  async aideNotes(): Promise<{ instructions: Record<string, unknown>[]; notes: Record<string, unknown>[] }> {
-    return (await this.call("GET", "/local/aide/notes")) as { instructions: Record<string, unknown>[]; notes: Record<string, unknown>[] };
-  }
-
-  /** RL-44 REQ-AD-13. */
-  async aideDecide(id: number, decision: "keep" | "reject"): Promise<{ instruction: Record<string, unknown>; result: string }> {
-    return (await this.call("POST", "/local/aide/instruction-decide", { id, decision })) as { instruction: Record<string, unknown>; result: string };
   }
 
   async health(): Promise<{ ok: boolean; sessions: number }> {
@@ -218,9 +211,9 @@ export class DaemonClient {
     return ((await this.call("GET", "/local/runs")) as { runs?: RunFile[] }).runs ?? [];
   }
 
-  // ----- RL-45 begin (docs/specs/RL-45.md REQ-TU-1): the aide routes. One block, for the merge with RL-44. -----
-  // `aide`, `aideNotes` and `instructionDecide` are RL-44 routes (REQ-AD-13, REQ-AD-15). RL-44 may add
-  // methods with the same names: at the merge keep one of each, with the schemas of this block.
+  // ----- RL-45 begin (docs/specs/RL-45.md REQ-TU-1): the aide routes. -----
+  // `aide`, `aideNotes` and `instructionDecide` are RL-44 routes (REQ-AD-13, REQ-AD-15), checked with
+  // the schemas of this block. `mesh aide notes` uses them too (RL-45-diff-tui r3 M1).
 
   /** Parse a reply with `schema`; a reply that does not parse is a 502 (REQ-TU-1). */
   private parsed<T>(schema: z.ZodType<T>, body: unknown, path: string): T {
@@ -231,7 +224,7 @@ export class DaemonClient {
 
   /** RL-44 REQ-AD-15 and RL-45 REQ-AS-9: `GET /local/aide`. */
   async aide(): Promise<AideView> {
-    return this.parsed(AideView, await this.call("GET", "/local/aide"), "/local/aide");
+    return this.parsed(AideView, await this.aideStatus(), "/local/aide");
   }
 
   /** RL-44 REQ-AD-13: `GET /local/aide/notes`. */
