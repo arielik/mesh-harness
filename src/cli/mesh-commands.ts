@@ -1,7 +1,7 @@
 // The M1 commands: setup, doctor, ls, say, jump, run, tui (plan §6.2, §7, §9).
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
   claudeMdInstalled,
   claudeStatePath,
@@ -78,12 +78,63 @@ const SHARE_LINES: Record<ShareLevel, string> = {
   all: "Sessions without a step will be reported to the hub as metadata (state, repo, name, times; no paths or text). Restart the daemon to apply.",
 };
 
+type AideEdit = { aide: Record<string, unknown>; on?: boolean };
+
+/**
+ * RL-45 REQ-AS-1: the `aide` value after `--aide`, `--aide-dir` and `--aide-model`, from the raw value
+ * of daemon.json (other keys stay). Undefined: no such flag. A refusal writes nothing.
+ */
+function aideFlags(a: ReturnType<typeof parseArgs>, c: CliEnv): AideEdit | { error: string; code: number } | undefined {
+  if (!a.has("aide") && !a.has("aide-dir") && !a.has("aide-model")) return undefined;
+  const usage = { error: "usage: mesh setup --aide on|off [--aide-dir DIR] [--aide-model M]", code: 2 };
+  const onOff = a.has("aide") ? a.str("aide") : undefined;
+  if (a.has("aide") && onOff !== "on" && onOff !== "off") return usage;
+  if (a.has("aide-dir") && a.str("aide-dir") === undefined) return usage;
+  if (a.has("aide-model") && a.str("aide-model") === undefined) return usage;
+  const raw = existsSync(c.paths.daemonConfig) ? rawAideKey(c.paths.daemonConfig) : undefined;
+  if (raw !== undefined) {
+    const reason = aideConfigReason(raw);
+    if (reason !== undefined) return { error: aideKeyText(reason), code: 1 };
+  }
+  const aide: Record<string, unknown> = { ...((raw as Record<string, unknown> | undefined) ?? {}) };
+  if (onOff !== undefined) aide.enabled = onOff === "on";
+  const dirArg = a.str("aide-dir");
+  if (dirArg === "") delete aide.cwd;
+  else if (dirArg !== undefined) {
+    const dir = isAbsolute(dirArg) ? dirArg : resolve(c.cwd, dirArg);
+    if (!existsSync(dir)) return { error: `the aide folder ${dir} does not exist`, code: 1 };
+    if (aideFolderInState(dir, c.paths)) return { error: `the aide folder must be outside ${c.paths.stateDir} and ${c.paths.configDir}`, code: 1 };
+    aide.cwd = dir;
+  }
+  const model = a.str("aide-model");
+  if (model === "") delete aide.model;
+  else if (model !== undefined) {
+    if ([...model].length > 100) return { error: "--aide-model has 1 to 100 characters", code: 2 };
+    aide.model = model;
+  }
+  const reason = aideConfigReason(aide);
+  if (reason !== undefined) return { error: aideKeyText(reason), code: 1 };
+  return { aide, ...(onOff !== undefined ? { on: onOff === "on" } : {}) };
+}
+
+/** RL-45 REQ-AS-1: what `mesh setup --aide on|off` prints. */
+async function aideLines(e: AideEdit, c: CliEnv, runner: NonNullable<CliEnv["runner"]>): Promise<string[]> {
+  if (e.on === false) return ["The aide is off. A running supervised aide stops at the next daemon check (within a minute); stop it now with: mesh aide stop."];
+  if (e.on !== true) return [];
+  const folder = typeof e.aide.cwd === "string" ? e.aide.cwd : c.paths.aideHome;
+  const lines = [
+    `The aide is on: on first use (t in mesh, mesh aide ask) mesh starts one confined Claude Code session in tmux (window aide of session mesh) in ${folder}. It reads your mesh state through mesh and answers; it has no shell, no write and no web tool, and it never decides. Each question uses model tokens of your Claude login.`,
+  ];
+  if ((await runner("tmux", ["-V"], { timeoutMs: 5_000 })).code !== 0) lines.push("! tmux not found; the supervised aide needs it (mesh aide in a terminal does not).");
+  return lines;
+}
+
 export function setupCommand(c: CliEnv): Command {
   return {
     name: "setup",
     summary: "install mesh into Claude Code, or OpenCode with --agent opencode|all (--uninstall to remove)",
     async run(args) {
-      const a = parseArgs(args, ["port", "notify", "agent", "share-sessions", "share", "accept", "assignments", "max-sessions", "remote-stop", "team-offers", "update-check"]);
+      const a = parseArgs(args, ["port", "notify", "agent", "share-sessions", "share", "accept", "assignments", "max-sessions", "remote-stop", "team-offers", "update-check", "aide", "aide-dir", "aide-model"]);
       const notifyArg = a.str("notify");
       if (notifyArg !== undefined && !["desktop", "terminal", "both", "off"].includes(notifyArg)) {
         c.io.err("--notify must be desktop, terminal, both or off");
@@ -137,6 +188,12 @@ export function setupCommand(c: CliEnv): Command {
       if (remoteStopArg === "bad" || teamOffersArg === "bad" || updateCheckArg === "bad") {
         c.io.err(`--${remoteStopArg === "bad" ? "remote-stop" : teamOffersArg === "bad" ? "team-offers" : "update-check"} must be on or off`);
         return 2;
+      }
+      // RL-45 REQ-AS-1: `--aide on|off`, `--aide-dir`, `--aide-model` change only `enabled`, `cwd`, `model`.
+      const aideEdit = aideFlags(a, c);
+      if (aideEdit && "error" in aideEdit) {
+        c.io.err(aideEdit.error);
+        return aideEdit.code;
       }
       const agent = a.has("agent") ? agentChoice(a.str("agent")) : a.has("uninstall") ? "all" : "claude";
       if (!agent) {
@@ -203,13 +260,14 @@ export function setupCommand(c: CliEnv): Command {
         config = rest;
       } else if (maxArg !== undefined) config = { ...config, maxSessions: maxArg };
       // RL-44 REQ-AD-4: the raw `aide` value goes back unchanged, whatever the parse gave.
-      const rawAide = fresh ? undefined : rawAideKey(c.paths.daemonConfig);
+      const rawAide = aideEdit ? aideEdit.aide : fresh ? undefined : rawAideKey(c.paths.daemonConfig);
       if (rawAide !== undefined) {
         config = { ...config, aide: rawAide as DaemonConfig["aide"] };
         const reason = aideConfigReason(rawAide);
         if (reason !== undefined) c.io.err(`! aide: ${aideKeyText(reason)}`);
       }
       saveConfig(c.paths, config);
+      if (aideEdit) for (const l of await aideLines(aideEdit, c, runner)) c.io.out(l);
       const shareLine = shareArg !== undefined || fresh ? SHARE_LINES[config.shareSessions] : "";
       const acceptLine = !acceptArg
         ? ""
@@ -423,6 +481,15 @@ export function doctorCommand(c: CliEnv): Command {
           const u = ds.update;
           if (u?.target !== undefined && compareSemver(u.target, c.version) === 1) warn(`mesh ${u.target} is available (this is ${c.version}); run: mesh upgrade`);
           else if (u?.held !== undefined && compareSemver(u.latest, c.version) === 1) warn(`mesh ${u.latest} is available; it waits for your hub (${u.hubVersion ?? "version unknown"}) to be upgraded`);
+          // RL-45 REQ-AS-12: with the aide on, what the daemon finds for the supervised aide.
+          if (rawAide !== undefined && aideReason === undefined && AideConfig.parse(rawAide).enabled) {
+            const pf = (await d.aideStatus().catch(() => undefined))?.preflight as { tmux?: boolean; claude?: string; claudeOk?: boolean } | undefined;
+            if (pf) {
+              if (pf.tmux !== true) warn("aide: the mesh daemon finds no tmux on its PATH");
+              else if (pf.claudeOk !== true) warn(`aide: the mesh daemon finds no claude on its PATH (or an older one than ${MIN_AIDE_CLAUDE_VERSION})`);
+              else ok(`aide: the daemon finds tmux and claude ${String(pf.claude)}`);
+            }
+          }
           if (oldPlugin > 0) warn(`${oldPlugin} open OpenCode session${oldPlugin === 1 ? "" : "s"} run an older mesh plugin; restart ${oldPlugin === 1 ? "it" : "them"} (exit, then opencode --continue)`);
           const creds = loadCredentials(c.paths);
           if (!creds) {
