@@ -31,6 +31,22 @@ afterEach(async () => {
 
 const kinds = (lines: string[]) => lines.map((l) => l.split(" ")[1]);
 
+type Fn = (...a: unknown[]) => Promise<unknown>;
+/**
+ * RL-47-diff r1 M1: hold the supervisor's `name` (`startSupervised` or `openDigest`) until the test
+ * calls `release()`; then the real method runs. The supervisor is found as in `Dg.spyStarts`.
+ */
+function holdSup(x: Dg, name: "startSupervised" | "openDigest"): { release: () => void; calls: unknown[][] } {
+  const sup = Object.values(x.p.daemon as unknown as Record<string, unknown>).find((v) => v !== null && typeof v === "object" && typeof (v as Record<string, unknown>).startSupervised === "function") as Record<string, Fn>;
+  const real = (sup[name] as Fn).bind(sup);
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const spy = vi.spyOn(sup, name).mockImplementation(async (...a: unknown[]) => {
+    await held;
+    return real(...a);
+  });
+  return { release, calls: spy.mock.calls };
+}
 const withSession = (lines: string[], name: string) => lines.filter((l) => l.includes(` session=${name}`));
 
 /** Started with digests every `every` minutes; the first look is taken at the first tick. Returns the first-look time. */
@@ -242,6 +258,29 @@ describe("RL-47 AC-2 no digest while a gate holds", { timeout: 120_000 }, () => 
     expect(withSession(x.lastDigest(), "w1")).toHaveLength(1);
   });
 
+  it("test_AC2_a_gate_that_holds_while_the_digest_turn_opens_drops_its_ask", async () => {
+    // RL-47-diff r1 M1, the deliver path: the fleet pause comes in while the turn and the ask open.
+    await firstLook();
+    const x = d as Dg;
+    const h = holdSup(x, "openDigest");
+    await x.set("w1", "needs_you");
+    await x.after(15 * MIN);
+    expect(h.calls).toHaveLength(1);
+    expect((await x.digest()).pending).toBe(true);
+    await x.pauseFleet();
+    await x.tick();
+    expect(await x.reason()).toBe(PAUSED);
+    h.release();
+    await sleep(150);
+    const t = await x.digestTurns();
+    expect(t).toHaveLength(1);
+    expect(t[0]).toMatchObject({ state: "dropped", reason: PAUSED });
+    expect(x.digestPastes()).toEqual([]);
+    expect(await x.digestRows("SELECT * FROM wake")).toEqual([]);
+    expect((await x.digest()).pending).toBe(false);
+    await x.after(15_000);
+    expect(x.digestPastes()).toEqual([]);
+  });
 });
 
 // =============================================================================================
@@ -1036,6 +1075,61 @@ describe("RL-47 AC-13 a digest starts the aide only after a first use or an idle
     await x.after(15 * MIN);
     expect(starts.calls).toHaveLength(3);
     expect(x.s.windows.length).toBeGreaterThan(1);
+  });
+
+  it("test_AC13_a_gate_that_holds_while_a_digest_starts_the_aide_stops_the_digest", async () => {
+    // RL-47-diff r1 M1, the start path: the fleet pause comes in while the start runs.
+    const x = await idleStopped();
+    const h = holdSup(x, "startSupervised");
+    const n = x.s.windows.length;
+    await x.set("w1", "needs_you");
+    await x.after(15 * MIN);
+    expect(h.calls.map((c) => c[0])).toEqual(["digest"]);
+    await x.pauseFleet();
+    await x.tick();
+    expect(await x.reason()).toBe(PAUSED);
+    h.release();
+    await sleep(150);
+    expect(x.s.windows).toHaveLength(n + 1);
+    await x.bind(AIDE_PID + 1);
+    await x.tick();
+    expect(await x.digestTurns()).toEqual([]);
+    expect(await rows(x.s.aideSessionDb(), "SELECT * FROM ask WHERE source = 'digest'")).toEqual([]);
+    expect(x.digestPastes()).toEqual([]);
+    expect(await x.digestRows("SELECT * FROM wake")).toEqual([]);
+    expect((await x.digest()).pending).toBe(false);
+  });
+
+  it("test_AC13_a_person_ask_while_a_digest_starts_the_aide_comes_first", async () => {
+    // RL-47-diff r1 N3: the person's ask joins the start; the digest goes back to pending and waits
+    // 2 minutes after the person's turn (send gate 3).
+    const x = await idleStopped();
+    const h = holdSup(x, "startSupervised");
+    await x.set("w1", "needs_you");
+    await x.after(15 * MIN);
+    const asked = x.s.asked("what is on me");
+    await sleep(50);
+    h.release();
+    const r = await asked;
+    expect(r.origin).toBe("person");
+    await sleep(100);
+    // The digest turn was not opened, or it was opened and dropped for the person's ask.
+    for (const t of await x.digestTurns()) expect(t).toMatchObject({ state: "dropped", reason: DROPPED_BY_PERSON });
+    expect(await x.reason()).toBe(PERSON_FIRST);
+    expect((await x.digest()).pending).toBe(true);
+    const b = await x.bind(AIDE_PID + 1);
+    expect(x.s.pastesTo(b.win.pane).some((t) => t.endsWith("\nwhat is on me"))).toBe(true);
+    expect(x.digestPastes()).toEqual([]);
+    await x.s.prompt(b, "what is on me");
+    await x.s.stopHook(b, "w1 needs you");
+    await x.idle();
+    const ended = x.w.clock;
+    await x.tick();
+    expect(x.digestPastes()).toEqual([]);
+    x.w.clock = ended + 2 * MIN + 1;
+    await x.tick();
+    expect(x.digestPastes()).toHaveLength(1);
+    expect(withSession(x.lastDigest(), "w1")).toHaveLength(1);
   });
 
   it("test_AC13_a_terminal_aide_live_gets_no_digest_and_no_window_opens", async () => {

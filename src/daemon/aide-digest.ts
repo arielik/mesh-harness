@@ -9,7 +9,7 @@ import { BACKOFF_RUN, backoffStep, buildDigest, snapshotOf, wakeLeft, type Diges
 import { AideConfig, aideConfigReason, type Attention, type MeshPaths, type Session } from "../protocol/index.ts";
 import { AideDigestStore, EMPTY_DIGEST_STATE, type DigestState, type SqliteCtor } from "../store/index.ts";
 import type { DigestWake } from "./aide-asks.ts";
-import type { DigestGate } from "./aide-supervisor.ts";
+import { DIGEST_DROPPED_BY_PERSON, type DigestGate } from "./aide-supervisor.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -47,6 +47,7 @@ export interface DigestSupervisor {
   digestGate(): DigestGate;
   turnedOff(): void;
   startSupervised(cause: "digest"): Promise<"started" | "waiting">;
+  /** Opens the digest's turn and ask only; the first delivery try is the caller's `deliver()`. */
   openDigest(text: string, wake: DigestWake): Promise<number>;
   digestAsk(turn: number): { state: string; createdAt: number } | undefined;
   endDigest(turn: number, state: "expired" | "dropped", reason: string): void;
@@ -78,6 +79,15 @@ interface DigestConfig {
   wakes: Wakes;
 }
 
+/** A digest whose start runs, or whose turn and ask are open. `dropped`: the reason of a gate that ended it. */
+interface Delivering {
+  turn?: number | undefined;
+  fresh: Snapshot;
+  digest: Digest;
+  attention: SnapAttention[] | null;
+  dropped?: string | undefined;
+}
+
 const FINAL = (state: string) => state !== "open" && state !== "confirmed";
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -96,7 +106,7 @@ export class AideDigests {
   /** A digest that a check built and that waits for the send gates (memory only). */
   private pending: { digest: Digest; attention: SnapAttention[] | null } | undefined;
   /** A digest whose turn and ask are open (or whose start runs), until the paste or its end. */
-  private delivering: { turn?: number | undefined; fresh: Snapshot; digest: Digest; attention: SnapAttention[] | null } | undefined;
+  private delivering: Delivering | undefined;
   private checking = false;
   /** The error of a start from a digest refused after the latest check (memory only). */
   private refusal: string | undefined;
@@ -248,6 +258,8 @@ export class AideDigests {
     this.pending = undefined;
     const d = this.delivering;
     if (!d) return;
+    // With no turn yet (the start or the open runs), `send()` reads `dropped` when its await returns.
+    d.dropped = reason;
     if (d.turn !== undefined) this.deps.supervisor()?.endDigest(d.turn, "dropped", reason);
     this.delivering = undefined;
   }
@@ -429,29 +441,59 @@ export class AideDigests {
       return;
     }
     this.pending = undefined;
-    this.delivering = { fresh, digest: d2, attention: p.attention };
+    const d: Delivering = { fresh, digest: d2, attention: p.attention };
+    this.delivering = d;
     if (g.kind === "start") {
       let r: "started" | "waiting";
       try {
         r = await sup.startSupervised("digest");
       } catch (e) {
         // A refused start: back to pending; no turn, no ask, no wake; the baseline does not move.
+        if (!this.live(d)) return;
         this.delivering = undefined;
         this.pending = p;
         this.refusal = errText(e);
         this.gateReason = `the aide did not start: ${this.refusal}`;
         return;
       }
+      if (!this.live(d)) return;
       if (r !== "started") {
         this.delivering = undefined;
         this.pending = p;
         return;
       }
+      // Gates 1 to 3 and send gate 3 again: the start took time, and the person comes first.
+      if (!this.gates(this.config())) return;
+      if (sup.personFirst()) {
+        this.delivering = undefined;
+        this.pending = p;
+        this.gateReason = PERSON_FIRST;
+        return;
+      }
     }
     const wake: DigestWake = { usedHour: use.usedHour, hour: cfg.wakes.hour, usedDay: use.usedDay, day: cfg.wakes.day };
-    const d = this.delivering as NonNullable<typeof this.delivering>;
     const turn = await sup.openDigest(d2.text, wake);
-    if (this.delivering === d) d.turn = turn;
+    if (!this.live(d)) {
+      // A gate held while the turn and the ask were opened: the ask ends `dropped` with its reason.
+      sup.endDigest(turn, "dropped", d.dropped ?? DIGESTS_OFF);
+      return;
+    }
+    if (sup.personFirst()) {
+      // A person's ask was queued while the turn opened (it joined a start): the person comes first;
+      // the digest goes back to pending and waits for send gate 3.
+      sup.endDigest(turn, "dropped", DIGEST_DROPPED_BY_PERSON);
+      this.delivering = undefined;
+      this.pending = p;
+      this.gateReason = PERSON_FIRST;
+      return;
+    }
+    d.turn = turn;
+    await sup.deliver();
+  }
+
+  /** The delivering digest `d` was not ended by a gate (or by another end) while `send()` waited. */
+  private live(d: Delivering): boolean {
+    return this.delivering === d && d.dropped === undefined;
   }
 
   /** REQ-DG-5 "Deliver" step 3: the digest's turn runs (the paste). */

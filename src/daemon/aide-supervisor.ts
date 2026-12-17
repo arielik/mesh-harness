@@ -722,10 +722,11 @@ export class AideSupervisor {
     const hour = (sess0?.asksSince(now - HOUR) ?? []).filter((a) => a.source !== "digest");
     const rate = askRateError({ queued: sess0?.queuedAsks().filter((a) => a.source !== "digest").length ?? 0, lastHour: hour.length, agentLastHour: hour.filter((a) => a.origin === "agent").length }, origin);
     if (rate !== undefined) throw new HttpError(429, rate, "ask-rate");
-    // RL-47 REQ-DG-5 "Deliver" step 5: a person's ask drops a queued digest ask.
-    if (origin === "person") for (const a of sess0?.queuedAsks() ?? []) if (a.source === "digest") this.endDigest(a.turn, "dropped", DIGEST_DROPPED_BY_PERSON);
     // 4. Start on first use.
     if ((!role || !this.supervised(role.launch.id)) && this.running().length === 0) await this.startSupervised("ask");
+    // RL-47 REQ-DG-5 "Deliver" step 5: a person's ask drops a queued digest ask. After the start, so a
+    // digest ask opened while the start ran is dropped too.
+    if (origin === "person") for (const a of this.sess()?.queuedAsks() ?? []) if (a.source === "digest") this.endDigest(a.turn, "dropped", DIGEST_DROPPED_BY_PERSON);
     // 5. The turn and the ask.
     const store = await this.host.openStore();
     const sess = this.sess(true) as AideSessionStore;
@@ -760,12 +761,14 @@ export class AideSupervisor {
   /**
    * The ask to deliver next: the notes ask during a restart, else the oldest queued one. RL-47: a
    * digest ask is delivered by paste only, so for a `Stop` reply (`stop`) it is passed over and does
-   * not block the asks behind it.
+   * not block the asks behind it. It is passed over too while send gate 3 holds.
    */
   private nextAsk(sess: AideSessionStore, stop = false): AideAsk | undefined {
     const q = sess.queuedAsks();
     if (this.restart) return q.find((a) => a.turn === this.restart?.turn);
-    return q.find((a) => a.source !== "restart" && !(stop && a.source === "digest"));
+    // A digest ask also waits while send gate 3 holds (a person turn ran in the last 2 minutes, or a
+    // person's ask came in while the digest was opened); it expires after 2 minutes as before.
+    return q.find((a) => a.source !== "restart" && !(a.source === "digest" && (stop || this.personFirst())));
   }
 
   private envelope(a: AideAsk, now: number): string {
@@ -930,8 +933,9 @@ export class AideSupervisor {
 
   /**
    * RL-47 REQ-DG-5 "Deliver" step 1: the digest's turn (state `queued`, origin `digest`, sources
-   * starting with `digest`) and its ask (source `digest`), not through the ask route. Then the first
-   * delivery try. Returns the turn id.
+   * starting with `digest`) and its ask (source `digest`), not through the ask route. Returns the turn
+   * id. The first delivery try is the caller's `deliver()`, so the caller holds the turn id before a
+   * paste can run (a gate that holds in between ends the ask).
    */
   async openDigest(text: string, wake: DigestWake): Promise<number> {
     const store = await this.host.openStore();
@@ -941,7 +945,6 @@ export class AideSupervisor {
     this.digestWakes.set(t.id, wake);
     sess.addAsk({ turn: t.id, text, source: "digest", origin: "digest", state: "queued", createdAt: at });
     this.host.setText(t.id, { question: text, source: "digest" });
-    await this.deliver();
     return t.id;
   }
 
