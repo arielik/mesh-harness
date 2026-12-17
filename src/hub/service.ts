@@ -4787,6 +4787,12 @@ export class HubService {
       if (m.userId !== actor.userId) throw new HubError(403, "not your machine", undefined, "machine-not-yours");
       const now = this.now();
       let rows = await this.store.lockUserMachines(actor.userId);
+      if (actor.machineId === id) {
+        // A claim, move or release of the caller's own machine is a sign of life, as a sync is
+        // (review RL-48-diff-r1 N1): else a machine not seen for 24 h gets 200 {aide: null}.
+        await this.store.seeMachine(id, now);
+        rows = rows.map((r) => (r.id === id ? { ...r, lastSeen: now } : r));
+      }
       const change = pinChange(rows, id, op, now);
       if (change.kind === "refuse") {
         const view = HubService.pinView(rows, now) as AidePin;

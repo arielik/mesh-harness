@@ -153,6 +153,29 @@ describe("RL-48 AC-3 hub: the 24 h rule, the sync reply and the fleet", () => {
     expect(await withPin(desk.machine, lap.machine)).toStrictEqual([desk.machine]);
   });
 
+  it("test_AC3_claim_from_a_machine_not_seen_for_25h_is_a_sign_of_life", async () => {
+    // Review RL-48-diff-r1 N1: the claim sets `last_seen` of the caller's own row, so the claim
+    // answers the new pin (not null) and a second machine gets 409.
+    await setSeen(lap.machine, w.clock - 25 * H);
+    const c = await claim(lap, lap.machine);
+    expect(c.status, JSON.stringify(c.json)).toBe(200);
+    expect(c.json.aide).toStrictEqual({ machine: lap.machine, since: w.clock, name: "ann-laptop" });
+    const seen = await w.hubStore.db.get<{ last_seen: number }>("SELECT last_seen FROM machine WHERE id = ?", lap.machine);
+    expect(seen?.last_seen).toBe(w.clock);
+    const d = await claim(desk, desk.machine);
+    expect(d.status, JSON.stringify(d.json)).toBe(409);
+    expect(d.json.code).toBe("aide-elsewhere");
+    expect(await withPin(desk.machine, lap.machine)).toStrictEqual([lap.machine]);
+  });
+
+  it("test_AC3_claim_for_another_machine_does_not_touch_its_last_seen", async () => {
+    // Only the caller's own row gets the sign of life: a release of another machine changes nothing.
+    await setSeen(lap.machine, w.clock - 25 * H);
+    expect((await release(desk, lap.machine, {})).status).toBe(200);
+    const seen = await w.hubStore.db.get<{ last_seen: number }>("SELECT last_seen FROM machine WHERE id = ?", lap.machine);
+    expect(seen?.last_seen).toBe(w.clock - 25 * H);
+  });
+
   it("test_AC3_sync_of_the_holder_keeps_it_fresh", async () => {
     expect((await claim(desk, desk.machine)).status).toBe(200);
     w.clock += 20 * H;

@@ -771,6 +771,11 @@ export class HubStore {
     return rows.map(machineFrom);
   }
 
+  /** RL-48 (review RL-48-diff-r1 N1): set `last_seen` of a machine only; a pin claim is a sign of life, as a sync is. */
+  async seeMachine(id: string, now: number): Promise<void> {
+    await this.db.run("UPDATE machine SET last_seen = ? WHERE id = ?", now, id);
+  }
+
   /** RL-48 REQ-PIN-1: set or (undefined) remove the aide pin of a machine; every other key of `extra` stays. An unknown id changes nothing. */
   async setMachineAide(id: string, aide: { since: number } | undefined): Promise<void> {
     await this.tx(async () => {
