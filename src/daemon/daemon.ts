@@ -57,6 +57,7 @@ import {
   TOOL_NAMES,
   AIDE_TOOL_NAMES,
   type AideToolName,
+  type Attention,
   type MeshPaths,
   type AgentOutcome,
   type AgentRun,
@@ -128,6 +129,7 @@ import { AideHost, NOT_FOR_AIDE } from "./aide.ts";
 import { AideSupervisor, inSession } from "./aide-supervisor.ts";
 import { HttpError } from "./http-error.ts";
 import { AideProposals, NextReadError, OfflineBeforeSend } from "./aide-proposals.ts";
+import { AideDigests } from "./aide-digest.ts";
 
 export interface DaemonDeps {
   listAgents(): Promise<AgentEntry[] | null>;
@@ -483,6 +485,8 @@ export class Daemon {
   readonly proposals: AideProposals | undefined;
   /** RL-45: the supervised aide (with the aide). */
   readonly supervisor: AideSupervisor | undefined;
+  /** RL-47: the digests (with the aide). */
+  readonly digests: AideDigests | undefined;
   /**
    * RL-1: a headless run's session: no messages reach it (no Stop reply, paste, nudge or escalation).
    * RL-44 REQ-AD-9: nor an aide session.
@@ -691,6 +695,32 @@ export class Daemon {
             },
           })
         : undefined;
+    const sup = this.supervisor;
+    this.digests =
+      this.aide && sup && paths
+        ? new AideDigests({
+            paths,
+            now: () => this.deps.now(),
+            sqlite: () => this.aide?.sqliteCtor(),
+            readAideConfig: () => (this.deps.readAideConfig ? this.deps.readAideConfig() : rawAideKey(paths.daemonConfig)),
+            sessions: () => this.sessions,
+            isAideSession: (sid) => this.aideSession(sid),
+            kept: () =>
+              this.aide?.aideStore
+                ?.instructions()
+                .filter((i) => i.op === "instruct" && i.state === "kept")
+                .map((i) => i.id) ?? [],
+            fleetPaused: () => this.fleetPaused != null,
+            readAttention: () => this.readAttention(),
+            proposals: () => this.proposals?.readAll() ?? [],
+            supervisor: () => sup,
+            log: (l) => this.deps.log(l),
+          })
+        : undefined;
+    if (sup && this.digests) {
+      const digests = this.digests;
+      sup.onDigestRunning = (turn, at) => digests.onRunning(turn, at);
+    }
   }
 
   /** RL-45 REQ-AS-10: set or remove the role on a session record (only the daemon sets it). */
@@ -897,6 +927,7 @@ export class Daemon {
     }
     this.server = undefined;
     this.supervisor?.close();
+    this.digests?.close();
     this.proposals?.close();
     this.aide?.close();
   }
@@ -1895,6 +1926,21 @@ export class Daemon {
   }
 
   /**
+   * RL-47 REQ-DG-4 step 5: one `GET /v1/attention` (the personal form) through the hub link, with the
+   * read deadline. No link, offline, a deadline or any error: null.
+   */
+  private async readAttention(): Promise<Attention[] | null> {
+    const link = this.link;
+    if (!link?.credentials()) return null;
+    try {
+      const r = await this.withReadDeadline(link.rpc<{ attention?: unknown }>("GET", "/v1/attention", undefined, undefined, { strictJson: true, probe: true }));
+      return Array.isArray(r.attention) ? (r.attention as Attention[]) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * RL-43: `p`, or 502 `hub-unreachable` when the read passes its deadline (a real timer). At the
    * deadline `onTimeout` gets the error first.
    */
@@ -2445,6 +2491,8 @@ export class Daemon {
     this.autopilot();
     // RL-46 REQ-PR-8: open proposals past their time expire.
     this.proposals?.expire();
+    // RL-47 REQ-DG-4: the digest check and the send gates.
+    this.digests?.tick();
     // Forget long-ended sessions in memory; the store keeps them a week. RL-14: a session whose final
     // state time the hub has not accepted yet stays (at most the week).
     const sent = this.link?.stateTimeSent;
@@ -2717,7 +2765,11 @@ export class Daemon {
     const aide = this.aide;
     const sup = this.supervisor;
     if (!aide || !sup) throw new HttpError(404, "this daemon has no aide");
-    if (req.method === "GET" && path === "/local/aide") return send(res, 200, await sup.status());
+    if (req.method === "GET" && path === "/local/aide") {
+      const st = await sup.status();
+      this.digests?.decorate(st);
+      return send(res, 200, st);
+    }
     if (req.method === "POST" && path === "/local/aide/ask") return send(res, 202, await sup.ask(await readJson(req)));
     if (req.method === "GET" && path === "/local/aide/turns") return send(res, 200, sup.turns(q));
     if (req.method === "GET" && path.startsWith("/local/aide/turns/")) return send(res, 200, sup.turn(path.slice("/local/aide/turns/".length)));

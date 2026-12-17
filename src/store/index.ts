@@ -4,11 +4,17 @@ export { describeDbTarget, isPostgresUrl, LOCKS, POSTGRES, SQLITE, toPgPlacehold
 export { openPgDb, PgDb } from "./pg.ts";
 export { copyHubToPostgres, type HubCopyReport } from "./hub-copy.ts";
 export {
+  AIDE_DIGEST_MIGRATIONS,
   AIDE_MIGRATIONS,
   AIDE_PROPOSAL_MIGRATIONS,
   AIDE_SESSION_MIGRATIONS,
+  AideDigestStore,
   AideProposalStore,
   AideSessionStore,
+  EMPTY_DIGEST_STATE,
+  turnOrigin,
+  type DigestState,
+  type ProposalSeen,
   AideStore,
   type AideAsk,
   type AideInstruction,

@@ -85,8 +85,15 @@ export type ActionArgs = { [A in ProposalAction]: z.infer<(typeof ACTION_ARGS)[A
 /** REQ-PR-1: the `run` prompt rule beyond plain text (`prompt` reason of REQ-PR-3). */
 export const isRunPrompt = (p: string): boolean => p.startsWith("/") && codePoints(p) >= 2 && codePoints(p) <= 300 && !p.includes("\n");
 
-export const ProposalOrigin = z.enum(["person", "digest", "agent"]);
-export type ProposalOrigin = z.infer<typeof ProposalOrigin>;
+/**
+ * RL-47 REQ-DG-7 (C-7): the origin of a turn, highest first: `person`, `digest`, `agent`. A note, an
+ * instruction and a proposal take the origin of their turn.
+ */
+export const TurnOrigin = z.enum(["person", "digest", "agent"]);
+export type TurnOrigin = z.infer<typeof TurnOrigin>;
+/** RL-46 REQ-PR-1: the origin of a proposal is the origin of its turn. */
+export const ProposalOrigin = TurnOrigin;
+export type ProposalOrigin = TurnOrigin;
 
 /** REQ-PR-1: the stored proposal as the routes return it (C-5). */
 export const Proposal = z.object({

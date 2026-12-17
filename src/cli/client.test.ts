@@ -178,3 +178,56 @@ describe("RL-46 REQ-TP-1 DaemonClient proposal methods", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// RL-47 REQ-DT-1 (docs/specs/RL-47.md): the client reads an origin and a source as text, and the
+// `digest` field and `lastTurn.origin` of `GET /local/aide`. AC-4 (the notes read with a note of
+// origin `digest` and an instruction `from: "digest"`) and review r6 N1 (an `AideAskReply` of origin
+// `digest`: a person's ask delivered at the `Stop` of a digest turn).
+
+describe("RL-47 REQ-DT-1 DaemonClient reads origin digest", () => {
+  it("r6 N1: aideAsk on a person's ask queued behind a running digest turn returns origin digest with no error", async () => {
+    const { client } = await stub({ "POST /local/aide/ask": [202, { turn: 9, origin: "digest", queued: true }] });
+    expect(await client.aideAsk("and the reviews?", "tui")).toEqual({ turn: 9, origin: "digest", queued: true });
+  });
+
+  it("AC-4: aideNotes reads a note of origin digest and an instruction from digest", async () => {
+    const notes = {
+      instructions: [{ id: 3, op: "instruct", text: "on a digest, propose a nudge", at: 1, from: "digest", state: "pending" }],
+      notes: [{ id: 2, text: "seen G4 stalled", origin: "digest", after: ["digest", "read:stuck"], at: 1 }],
+    };
+    const { client } = await stub({ "GET /local/aide/notes": [200, notes] });
+    const n = await client.aideNotes();
+    expect(n.instructions[0]?.from).toBe("digest");
+    expect(n.notes[0]?.origin).toBe("digest");
+  });
+
+  it("a turn of origin and source digest, and a later origin, parse (A1)", async () => {
+    const digestTurn = { ...turn, id: 4, origin: "digest", source: "digest", question: "- needs_you session=svc sub=question" };
+    const later = { ...turn, id: 5, origin: "robot", source: "pulse" };
+    const { client } = await stub({ "GET /local/aide/turns": [200, { turns: [digestTurn, later] }], "GET /local/aide/turns/4": [200, { turn: digestTurn }] });
+    const r = await client.aideTurns();
+    expect(r.turns.map((t) => [t.origin, t.source])).toEqual([
+      ["digest", "digest"],
+      ["robot", "pulse"],
+    ]);
+    expect((await client.aideTurn(4)).turn.origin).toBe("digest");
+  });
+
+  it("aide keeps the digest field and lastTurn.origin; wakes as before", async () => {
+    const digest = { every: 15, reason: "waiting: the aide is busy", lastAt: 1_000, nextAt: 2_000, skip: 1, pending: true };
+    const v44 = { ...aide44, state: "idle", mode: "supervised", queued: 0, wakes: { hour: 4, day: 24, usedHour: 2, usedDay: 2 }, lastTurn: { id: 3, state: "answered", endedAt: 2_000, origin: "digest" }, digest };
+    const { client } = await stub({ "GET /local/aide": [200, v44] });
+    const v = (await client.aide()) as unknown as Record<string, unknown> & { lastTurn?: { origin?: string }; wakes?: unknown };
+    expect(v.digest).toEqual(digest);
+    expect(v.lastTurn?.origin).toBe("digest");
+    expect(v.wakes).toEqual({ hour: 4, day: 24, usedHour: 2, usedDay: 2 });
+  });
+
+  it("a reply without digest or lastTurn.origin (an RL-45 daemon) parses as before", async () => {
+    const { client } = await stub({ "GET /local/aide": [200, { ...aide44, state: "idle", lastTurn: { id: 3, state: "answered" } }] });
+    const v = (await client.aide()) as unknown as Record<string, unknown>;
+    expect("digest" in v).toBe(false);
+    expect(v.state).toBe("idle");
+  });
+});

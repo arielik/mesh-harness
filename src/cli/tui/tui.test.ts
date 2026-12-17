@@ -1547,3 +1547,52 @@ describe("RL-45 AC-11 AC-13 AC-14 the AIDE row, keys that do nothing, an older d
     expect(count(f, "aideTurns")).toBe(0);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// RL-47 AC-18 (docs/specs/RL-47.md REQ-DT-3): the notice `aide answered (T)` is not shown for a turn
+// of origin `digest`; for origin `person` it shows as in RL-45.
+
+describe("RL-47 AC-18 the notice and a digest turn", () => {
+  beforeEach(() => {
+    restore = [];
+  });
+
+  it("no notice when lastTurn becomes answered with origin digest; the notice as before for origin person", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
+    const base = { enabled: true, state: "idle", turnsToday: 1, packs: [], openProposals: 0, wakes: { hour: 4, day: 24, usedHour: 1, usedDay: 1 }, digest: { every: 15, skip: 0, pending: false } };
+    const f = aideFake({ view: { ...base, lastTurn: { id: 1, state: "answered", endedAt: NOW, origin: "person" } } });
+    const { t, stop } = await start(f);
+    await sleep(80);
+    f.view = { ...base, lastTurn: { id: 2, state: "answered", endedAt: NOW, origin: "digest" } };
+    t.mark();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await sleep(60);
+    const afterDigest = t.since();
+    await vi.advanceTimersByTimeAsync(10_500);
+    f.view = { ...base, lastTurn: { id: 3, state: "answered", endedAt: NOW, origin: "person" } };
+    t.mark();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await sleep(60);
+    const afterPerson = t.since();
+    await stop();
+    expect(count(f, "aide")).toBeGreaterThan(2);
+    expect(afterDigest).not.toContain("aide answered (T)");
+    expect(afterPerson).toContain("aide answered (T)");
+  });
+
+  it("the panel shows the digest wakes, the reason and the digest turn", async () => {
+    const f = aideFake({
+      view: { enabled: true, state: "idle", sid: "aide-1", pane: "%9", turnsToday: 2, packs: [], openProposals: 0, wakes: { hour: 4, day: 24, usedHour: 2, usedDay: 2 }, digest: { every: 15, skip: 0, pending: true, reason: "waiting: the aide is busy" } },
+      turns: [{ id: 7, at: NOW - 60_000, origin: "digest", source: "digest", question: "- stalled session=svc step=G4.api for=2h", answer: "nothing for you in this digest", state: "answered", views: ["digest"] }],
+    });
+    const { t, stop } = await start(f);
+    (process.stdout as unknown as { columns: number }).columns = 200;
+    await t.press("T");
+    await sleep(100);
+    const text = t.since();
+    await stop();
+    expect(text).toContain("2 of 24 digest wakes");
+    expect(text).toContain("digests: waiting: the aide is busy");
+    expect(text).toMatch(/#7 \d\d:\d\d digest digest answered/);
+  });
+});

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { secondsText } from "../core/aide-views.ts";
-import { KEY_HEADER, Proposal, SayResponse, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult } from "../protocol/index.ts";
+import { KEY_HEADER, Proposal, SayResponse, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult, type TurnOrigin } from "../protocol/index.ts";
 
 export class DaemonUnreachable extends Error {
   constructor(port: number) {
@@ -304,12 +304,20 @@ const AideProposalReply = z.object({ proposal: AideProposal });
 export const AideState = z.enum(["off", "stopped", "starting", "idle", "working", "suspended", "terminal", "down"]);
 export type AideState = z.infer<typeof AideState>;
 
+/**
+ * RL-47 REQ-DT-1, A1 (a): an origin and a source are read as text, so an origin or a source of a
+ * later release does not make a reply fail. The types name the values of this release.
+ */
+const OriginText = z.string() as unknown as z.ZodType<TurnOrigin>;
+export type AideTurnSource = "tui" | "cli" | "restart" | "digest";
+const SourceText = z.string() as unknown as z.ZodType<AideTurnSource>;
+
 /** RL-45 REQ-AS-9: a turn of the aide. `question` and `answer` are null when retention removed them. */
 export const AideTurn = z.object({
   id: z.number().int(),
   at: z.number(),
-  origin: z.enum(["person", "agent"]),
-  source: z.enum(["tui", "cli", "restart"]).optional(),
+  origin: OriginText,
+  source: SourceText.optional(),
   question: z.string().nullish(),
   answer: z.string().nullish(),
   state: z.enum(["queued", "running", "answered", "failed", "expired", "dropped"]),
@@ -320,6 +328,10 @@ export const AideTurn = z.object({
   askedFrom: z.string().optional(),
 });
 export type AideTurn = z.infer<typeof AideTurn>;
+
+/** RL-47 REQ-DG-9: the `digest` field of `GET /local/aide`. */
+export const AideDigestView = z.object({ every: z.number(), reason: z.string().optional(), lastAt: z.number().optional(), nextAt: z.number().optional(), skip: z.number(), pending: z.boolean() });
+export type AideDigestView = z.infer<typeof AideDigestView>;
 
 /**
  * RL-44 REQ-AD-15 `GET /local/aide`, with the additions of RL-45 REQ-AS-9 (all optional, so the reply
@@ -339,12 +351,16 @@ export const AideView = z.object({
   packs: z.array(z.string()),
   openProposals: z.number(),
   maxContext: z.number().optional(),
-  digest: z.string().optional(),
+  /**
+   * RL-47 REQ-DG-9: present only when digests are on. RL-45 typed this field as text, which no daemon
+   * sent; the text form stays in the type, so the TUI of RL-45 reads as before (REQ-DT-3).
+   */
+  digest: z.union([AideDigestView, z.string()]).optional(),
   mode: z.enum(["terminal", "supervised"]).optional(),
   tmuxSocket: z.string().optional(),
   queued: z.number().optional(),
   turn: z.object({ id: z.number(), startedAt: z.number() }).optional(),
-  lastTurn: z.object({ id: z.number(), state: AideTurn.shape.state, endedAt: z.number().optional() }).optional(),
+  lastTurn: z.object({ id: z.number(), state: AideTurn.shape.state, endedAt: z.number().optional(), origin: OriginText.optional() }).optional(),
   restartAt: z.number().optional(),
   notices: z.array(z.string()).optional(),
   preflight: z.object({ tmux: z.boolean(), claude: z.string().optional(), claudeOk: z.boolean() }).optional(),
@@ -358,7 +374,7 @@ export const AideInstruction = z.object({
   text: z.string(),
   target: z.number().int().optional(),
   at: z.number(),
-  from: z.enum(["person", "agent"]),
+  from: OriginText,
   state: z.enum(["pending", "kept"]),
 });
 export type AideInstruction = z.infer<typeof AideInstruction>;
@@ -366,7 +382,7 @@ export type AideInstruction = z.infer<typeof AideInstruction>;
 /** RL-44 REQ-AD-13 `GET /local/aide/notes`. */
 export const AideNotes = z.object({
   instructions: z.array(AideInstruction),
-  notes: z.array(z.object({ id: z.number().int(), text: z.string(), origin: z.enum(["person", "agent"]), after: z.array(z.string()), at: z.number() })),
+  notes: z.array(z.object({ id: z.number().int(), text: z.string(), origin: OriginText, after: z.array(z.string()), at: z.number() })),
 });
 export type AideNotes = z.infer<typeof AideNotes>;
 
@@ -375,7 +391,7 @@ export const AideDecision = z.object({ instruction: AideInstruction, result: z.e
 export type AideDecision = z.infer<typeof AideDecision>;
 
 /** RL-45 REQ-AS-5: the reply of `POST /local/aide/ask`. */
-export const AideAskReply = z.object({ turn: z.number().int(), origin: z.enum(["person", "agent"]), queued: z.boolean() });
+export const AideAskReply = z.object({ turn: z.number().int(), origin: OriginText, queued: z.boolean() });
 export type AideAskReply = z.infer<typeof AideAskReply>;
 
 const AideTurns = z.object({ turns: z.array(AideTurn) });
