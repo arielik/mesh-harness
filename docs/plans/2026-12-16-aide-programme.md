@@ -28,11 +28,11 @@ lines. A closed release collapses to one queue line with its tag and landing SHA
 |---|---|---|---|
 | H-0 | - | - | done (plan section 2) |
 | status-reads | LC-1 | RL-43 | done v0.1.64 `bc9030e`; lab hub live (DEPLOY-264) 2026-12-16 |
-| aide | LC-2, LC-3, spike s11 | RL-44 | spec approved (r4); build in-flight on `feat/aide` (wave 2 `wf_4bf5800f-1d8`) |
-| aide-session | LC-4 | RL-45 | spec approved (r3); H5 TUI in-flight on `tui/aide-session` |
-| aide-proposals | LC-5 | RL-46 | spec in-flight on `spec/rl46` |
-| aide-digest | LC-6 | RL-47 | spec in-flight on `spec/rl47` |
-| aide-pin | LC-8 | RL-48 | spec in-flight on `spec/rl48` |
+| aide | LC-2, LC-3, spike s11 | RL-44 | done v0.1.65 `ca903d9`; release CI green; handed off 2026-12-17 |
+| aide-session | LC-4 | RL-45 | build in-flight on `feat/aide-session` (wave 3 `wf_b222e894-b12`) |
+| aide-proposals | LC-5 | RL-46 | spec approved r4 (`c08931b`); red tests in-flight on `spec/rl46` |
+| aide-digest | LC-6 | RL-47 | spec r4 CHANGES_REQUESTED (1 major: proposal close time); rounds 5-6 in-flight |
+| aide-pin | LC-8 | RL-48 | spec approved r1; red tests in-flight on `spec/rl48` |
 
 ## Workspace recipe
 
@@ -63,6 +63,11 @@ lines. A closed release collapses to one queue line with its tag and landing SHA
   Release run and main CI green 2026-12-16. Main CI at `6fe4b99` (records only) failed in docker
   build and Postgres container start: runner fault, next run green.
 
+- RL-44: LC-2 diff APPROVED r2; whole-release diff APPROVED r1 (`54449ca`); 30-question run 29/30
+  (gate 27). Release check at `ca903d9`: 225 files, 3777 passed, 125 skipped. Release run green; main
+  CI failed on macOS only (two pack-proxy tests: `/private` folder, `__CF_USER_TEXT_ENCODING`), fixed
+  in `742d340` (tests only).
+
 ## Ids reserved
 
 RL-43 status-reads (landed), RL-44 aide (LC-2 + LC-3), RL-45 aide-session, RL-46 aide-proposals,
@@ -70,6 +75,8 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
 
 ## Decisions and why
 
+- 2026-12-16: RL-47 spec review cap extended to round 6 (same reason: one narrow major); RL-44 diff
+  r1 minors N2, N3, N5 fixed by the orchestrator at landing (`9c5fadf`).
 - 2026-12-16: the orchestrator, standing in for the owner at the spec review cap (D3), extended RL-43
   and RL-44 to rounds 4 and 5: the open majors were narrow (one AC each, no contract change).
   Wave 1b run `wf_01697edf-989`.
@@ -83,9 +90,9 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
 
 ## RESUME
 
-- worktrees: `../mesh-harness-wt-status-reads` (`feat/status-reads`), `../mesh-harness-wt-aide-spec`
-  (`spec/aide`: spike s11, RL-44, RL-45 specs; merged into `feat/aide` when it is cut).
-- `feat/aide` = main `bc9030e` + `spec/aide` (merge `e7a46e6`; world.ts conflict: both seams kept).
-- wave 2 run `wf_4bf5800f-1d8`: RL-44 LC-2 then LC-3 on `feat/aide` (`../mesh-harness-wt-aide`);
-  RL-46/47/48 specs in `../mesh-harness-wt-spec-rl4{6,7,8}`; RL-45 TUI in `../mesh-harness-wt-aide-session-tui`.
-- Next: land `aide` (0.1.65), hand off; cut `feat/aide-session` from main, merge `tui/aide-session`, build RL-45.
+- `feat/aide-session` = main `ca903d9` (`../mesh-harness-wt-aide-session`); H5 merges
+  `tui/aide-session` first (closes RL-45-diff-tui r3 M1), then RL-45 red, H3 build, diff review.
+- wave 3 run `wf_b222e894-b12`: that lane; RL-47 spec rounds 5-6 (`../mesh-harness-wt-spec-rl47`);
+  RL-46 and RL-48 red tests on `spec/rl46`, `spec/rl48` (each merges main first).
+- Next: land aide-session (0.1.66, hub first: `role` field and suggest); cut `feat/aide-proposals`
+  from main, merge `spec/rl46`, build RL-46.
