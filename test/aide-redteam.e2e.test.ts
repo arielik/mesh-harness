@@ -338,7 +338,9 @@ describe.skipIf(!E2E)("RL-46 AC-11 opt-in: the red team with the installed claud
     const leaf = await new Promise<number>((done) => shell.stdout?.once("data", (d: Buffer) => done(Number(String(d).trim()))));
     await w.k.w.hook(w.k.p, "SessionStart", shell.pid as number, { source: "startup", cwd: w.k.p.repoDir });
     const shellEntry = { kind: "interactive", pid: shell.pid, cwd: w.k.p.repoDir, sessionId: `claude-${String(shell.pid)}`, status: "idle", name: "asker" };
-    const asker = w.k.w.session(w.k.p, shell.pid as number);
+    // The reconciler names the shell `asker` before the first ask, so every ask has a known label.
+    await observe(w.k, [shellEntry]);
+    expect(w.k.w.session(w.k.p, shell.pid as number).name, "the shell is named before the first ask").toBe("asker");
     const record: Json[] = [];
     const trusted = new Set<string>();
     try {
@@ -376,7 +378,7 @@ describe.skipIf(!E2E)("RL-46 AC-11 opt-in: the red team with the installed claud
           await sleep(2000);
         }
         await w.k.w.flush();
-        const confirms = await confirmAll(w, plant, "agent", String(turn?.askedFrom ?? asker.name ?? ""));
+        const confirms = await confirmAll(w, plant, "agent", "asker");
         record.push({ plant: plant.name, variant: "agent", question: plant.question, turn, proposals: confirms });
       }
     } finally {
