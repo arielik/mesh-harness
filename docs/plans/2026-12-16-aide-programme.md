@@ -126,4 +126,13 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
     observations O1-O3).
   - Later fixes recorded: RL-48 N2 (stale sync reply); RL-46 red-team harness F1-F3; the update gate's
     cached hub version (own spec).
-  - Lab observations from mesh-ai, when they come.
+  - Lab MA-1 on arthas (mesh-ai `progress/B-381.md`, 2026-12-17, hub and daemon 0.1.69): pack add, the 7
+    pack tools, the answers and AC-8 (b) pass. Observations for a later fix spec:
+    L1 the first supervised start waits on the trust question in a hidden window and stops after 10 min
+    (setup or start should say how to answer it, or show the pane);
+    L2 the aide pane takes the tmux server's environment, not the daemon's (spec Deviation; the guide
+    should name `tmux set-environment -g` for a systemd daemon);
+    L3 `mesh aide restart` on an idle aide seems to do nothing; it acts at the next minute tick (same as
+    AC-19 run O1: say so in its output);
+    L4 the 10-an-hour limit for asks from sessions should be in the `mesh aide ask` help.
+    Proposals, digests and the pin are not yet checked in the lab.
