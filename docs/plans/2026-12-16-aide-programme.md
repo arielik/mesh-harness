@@ -122,7 +122,8 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
 - Lab: hub v0.1.67 (DEPLOY-267) and v0.1.69 (DEPLOY-268, v0.1.68 skipped) live; arthas daemon at 0.1.69.
   MA-1 lab checks wait for the owner's `meshctl login`.
 - **Releases 1-6 done.** Open after release:
-  - RL-45 AC-19 manual tmux run with a logged-in Claude: ask the owner before using their login.
+  - RL-45 AC-19: done 2026-12-17 with the owner's approval, PASS (`RL-45-tmux-run.md` "Run 2"; minor
+    observations O1-O3).
   - Later fixes recorded: RL-48 N2 (stale sync reply); RL-46 red-team harness F1-F3; the update gate's
     cached hub version (own spec).
   - Lab observations from mesh-ai, when they come.

@@ -144,3 +144,42 @@ $ ss -ltn | grep -c ':31877 '
 ```
 
 No process of the run is left.
+
+## Run 2: with a logged-in Claude (after the release, 2026-12-17)
+
+The owner moved AC-19 to a check after the release and approved this run with their Claude login.
+Build: `main` at 7361991 (mesh 0.1.69, `node src/main.ts`), tmux 3.4, Claude Code 2.1.351. The
+isolation is the same as in run 1 (`$SCR`, `TMUX_TMPDIR`, port 31877, `--no-solo`). The only change:
+`$SCR/claude/.credentials.json` is a symlink to the person's credentials file, not a copy. It was
+removed after the run. The hooks and the MCP server are in `$SCR/claude`, so the aide reported to
+the scratch daemon only. The box's running daemon, its config and the person's tmux server were not
+touched.
+
+**Result: PASS** for every step of AC-19.
+
+| Step | Result |
+|---|---|
+| `mesh setup --aide on` | pass |
+| `t` in the TUI asks "what is on me" | pass: the TUI shows `asked the aide (queued)`; the window `aide` starts and the row `aide` shows `starting Claude…` |
+| The trust question | shown in the window (after the scratch config's theme and security screens); while open, the row is `NEEDS YOU`, `accept Claude's folder trust prompt` (AC-20); answered `Yes` |
+| The answer | the aide read `status` and `sessions`; with no hub login it said so and gave the local state and `mesh login` |
+| The notice | `aide answered (T)` in the TUI; the row moves to the group `AIDE` with `done: <answer>` |
+| `T` | the panel shows `#1 11:07 person tui answered · read: read:status, read:sessions`, the question and the full answer |
+| Enter on the `AIDE` row | pass with an attached tmux client (the client moved to the window `aide`). With no client attached, the TUI says `could not switch to %1` |
+| `mesh aide restart` | prints `aide idle`; at the next minute tick: `restarting launch …: you asked`, the notes turn #3 (source `restart`) answered, note `n1` written, the old launch ended `restart: you asked`, a new launch in a new pane (`%3`) |
+| `mesh aide stop` | `aide stopped: stopped by mesh aide stop`; the window `aide` is closed; state `stopped` |
+
+Observations (minor, not AC failures):
+- O1: `mesh aide restart` prints the current state (`aide idle`) and the restart happens at the next
+  minute tick, up to 1 minute later. This is as the spec says (a trigger waits for the tick), but the
+  person sees no sign that a restart is pending. A line such as `aide idle: restarts at the next idle
+  moment` would help.
+- O2: in one stop, the CLI printed `the mesh daemon did not answer within 5 s`, but the stop
+  completed (the window closed, state `stopped`). That aide's input box held a large unsent paste (a
+  fault of this run's test client, which sent NUL bytes for a few seconds), so its Claude was slow to
+  end. A later stop of a clean aide returned at once. The CLI timeout of the stop route is shorter
+  than the time End can take.
+- O3: the jump needs an attached tmux client; the message `could not switch to %1` does not say why.
+
+Cleanup: the scratch tmux server killed, the scratch daemon stopped (port 31877 free), the
+credentials symlink removed. No process of the run is left.
