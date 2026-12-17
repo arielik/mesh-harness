@@ -104,9 +104,17 @@ describe("RL-46 AC-14 the hub mark", { timeout: 60_000 }, () => {
     c = await cast();
     await everyRoute(c, MARK);
     const msgs = await messagesOf(c, c.bob);
-    const offers = msgs.filter((m: Json) => m.kind === "offer");
     const stops = msgs.filter((m: Json) => m.kind === "run_stop");
+    // The offer of the stopped run's step is made by `runOn` without the mark: it has no suffix.
+    const runStep = stops[0]?.data?.step as string;
+    const offers = msgs.filter((m: Json) => m.kind === "offer" && m.data?.step !== runStep);
+    const unmarked = msgs.filter((m: Json) => m.kind === "offer" && m.data?.step === runStep);
     expect(offers.length).toBeGreaterThan(0);
+    expect(unmarked).toHaveLength(1);
+    for (const m of unmarked) {
+      expect((m.text as string).endsWith(SUFFIX), m.text).toBe(false);
+      expect(m.data ?? {}, m.kind).not.toHaveProperty("proposedBy");
+    }
     expect(stops).toHaveLength(1);
     for (const m of [...offers, ...stops]) {
       expect((m.text as string).endsWith(SUFFIX), m.text).toBe(true);
@@ -157,8 +165,11 @@ describe("RL-46 AC-14 the hub mark", { timeout: 60_000 }, () => {
     const G2 = await goal(c, [{ id: "a" }]);
     const st = await ann(c, "POST", `/v1/goals/${G2}/assign`, { to: c.bob.machine, stick: true });
     expect(st.status, JSON.stringify(st.json)).toBe(200);
-    // Bob's machine accepts the offer, so only the stick is left to withdraw.
-    for (const m of (await messagesOf(c, c.bob)).filter((x: Json) => x.kind === "offer" && x.goal === G2)) await c.k.w.call(c.bob.token, "POST", `/v1/steps/${m.data.step}/accept`, {});
+    // Bob's machine accepts the offer, so only the stick is left to withdraw. The goal of an offer
+    // message is in its `data`.
+    const toAccept = (await messagesOf(c, c.bob)).filter((x: Json) => x.kind === "offer" && x.data?.goal === G2);
+    expect(toAccept).toHaveLength(1);
+    for (const m of toAccept) expect((await c.k.w.call(c.bob.token, "POST", `/v1/steps/${m.data.step}/accept`, {})).status).toBe(200);
     const s2 = await lastSeq(c);
     const wd = await ann(c, "POST", `/v1/goals/${G2}/withdraw`, {}, MARK);
     expect(wd.status, JSON.stringify(wd.json)).toBe(200);
