@@ -152,7 +152,7 @@ export function proposalReads(action: ProposalAction, args: Record<string, unkno
 }
 
 export type CheckResult =
-  | { ok: true; args: Record<string, unknown>; line: string; key: string; target: string; verb: string }
+  | { ok: true; args: Record<string, unknown>; line: string; key: string; target: string; verb: string; label?: string | undefined }
   | { ok: false; reason: string; message: string };
 
 const fail = (reason: string, message: string): CheckResult => ({ ok: false, reason, message });
@@ -255,13 +255,15 @@ function stepOfferable(step: Step | null | undefined, id: string): CheckResult |
   return undefined;
 }
 
-const ok = (action: ProposalAction, args: Record<string, unknown>, line: string, target: string): CheckResult => ({
+/** A passed check; `label` is the session that the action names, as the result shows it. */
+const ok = (action: ProposalAction, args: Record<string, unknown>, line: string, target: string, label?: string): CheckResult => ({
   ok: true,
   args,
   line,
   key: `${action}:${canonicalJson(args)}`,
   target: `${action}:${target}`,
   verb: proposalVerb(action, args),
+  ...(label !== undefined ? { label } : {}),
 });
 
 /** The labels of a session after `mode` (the merge of the daemon's `labels()`). */
@@ -284,21 +286,21 @@ export function checkProposal(action: ProposalAction, args: Record<string, unkno
       if (!to.includes("/")) {
         const r = localSession(w, to, "say");
         if ("fail" in r) return r.fail;
-        return ok(action, { to: r.s.sid, text }, sayLine(labelOf(r.s), nameOf(w.thisMachine), text), r.s.sid);
+        return ok(action, { to: r.s.sid, text }, sayLine(labelOf(r.s), nameOf(w.thisMachine), text), r.s.sid, labelOf(r.s));
       }
       const r = resolveTo(w, to, true);
       if ("fail" in r) return r.fail;
-      if (r.local) return ok(action, { to: r.local.sid, text }, sayLine(labelOf(r.local), machineName(r.machine), text), r.local.sid);
+      if (r.local) return ok(action, { to: r.local.sid, text }, sayLine(labelOf(r.local), machineName(r.machine), text), r.local.sid, labelOf(r.local));
       const remote = r.remote as WorldMachine["sessions"][number];
       const stored = `${r.machine.id}/${remote.sid}`;
-      return ok(action, { to: stored, text }, sayLine(remoteLabel(remote), machineName(r.machine), text), stored);
+      return ok(action, { to: stored, text }, sayLine(remoteLabel(remote), machineName(r.machine), text), stored, `${remoteLabel(remote)} on ${machineName(r.machine)}`);
     }
     case "nudge": {
       const r = localSession(w, str("session"), "say");
       if ("fail" in r) return r.fail;
       if (!r.s.step) return fail("no-step", `${labelOf(r.s)} holds no step`);
       if (r.s.state !== "idle" && r.s.state !== "stalled") return fail("not-idle", `${labelOf(r.s)} is ${r.s.state}, not idle`);
-      return ok(action, { session: r.s.sid }, `Nudge ${labelOf(r.s)} to go on with step ${nameOf(r.s.step, 64)}`, r.s.sid);
+      return ok(action, { session: r.s.sid }, `Nudge ${labelOf(r.s)} to go on with step ${nameOf(r.s.step, 64)}`, r.s.sid, labelOf(r.s));
     }
     case "label": {
       const r = localSession(w, str("session"), "label");
@@ -311,12 +313,12 @@ export function checkProposal(action: ProposalAction, args: Record<string, unkno
       const list = parsed.labels.join(", ");
       const l = labelOf(r.s);
       const line = mode === "set" ? `Set the labels of ${l} to ${list}` : mode === "add" ? `Add the labels ${list} to ${l}` : `Remove the labels ${list} from ${l}`;
-      return ok(action, { session: r.s.sid, labels: parsed.labels, mode }, line, r.s.sid);
+      return ok(action, { session: r.s.sid, labels: parsed.labels, mode }, line, r.s.sid, l);
     }
     case "autopilot": {
       const r = localSession(w, str("session"), "label");
       if ("fail" in r) return r.fail;
-      return ok(action, { session: r.s.sid, level: str("level") }, `Set the autopilot of ${labelOf(r.s)} to ${str("level")}`, r.s.sid);
+      return ok(action, { session: r.s.sid, level: str("level") }, `Set the autopilot of ${labelOf(r.s)} to ${str("level")}`, r.s.sid, labelOf(r.s));
     }
     case "next": {
       const r = localSession(w, str("session"), "say");
@@ -324,7 +326,7 @@ export function checkProposal(action: ProposalAction, args: Record<string, unkno
       if (r.s.step) return fail("has-step", `${labelOf(r.s)} holds ${nameOf(r.s.step, 64)} already`);
       if (r.s.state !== "idle") return fail("not-idle", `${labelOf(r.s)} is ${r.s.state}, not idle`);
       if (!w.loggedIn) return fail("not-logged-in", "not logged in to a hub; run: mesh login");
-      return ok(action, { session: r.s.sid }, `Claim the next ready step of ${r.s.repo ? nameOf(r.s.repo.name) : "any repo"} for ${labelOf(r.s)}`, r.s.sid);
+      return ok(action, { session: r.s.sid }, `Claim the next ready step of ${r.s.repo ? nameOf(r.s.repo.name) : "any repo"} for ${labelOf(r.s)}`, r.s.sid, labelOf(r.s));
     }
     case "assign": {
       const target = str("target");
@@ -401,7 +403,7 @@ export function checkProposal(action: ProposalAction, args: Record<string, unkno
       if (s.holderUser !== w.me) return fail("not-yours", `${nameOf(s.id, 64)} is held by another person`);
       const holder = holderOf(w, s);
       if (holder.state === "active") return fail("holder-active", `${holder.label} works on ${nameOf(s.id, 64)}`);
-      return ok(action, { step: s.id, session: r.s.sid }, `Take over step ${titled(s.id, s.title)} from ${holder.label} (${holder.state}) into ${labelOf(r.s)}`, s.id);
+      return ok(action, { step: s.id, session: r.s.sid }, `Take over step ${titled(s.id, s.title)} from ${holder.label} (${holder.state}) into ${labelOf(r.s)}`, s.id, labelOf(r.s));
     }
     case "stop-run": {
       const step = str("step");
@@ -416,7 +418,7 @@ export function checkProposal(action: ProposalAction, args: Record<string, unkno
       const r = localSession(w, str("session"), "label");
       if ("fail" in r) return r.fail;
       if (!r.s.suspended || r.s.pid === undefined) return fail("not-suspended", `${labelOf(r.s)} is not suspended`);
-      return ok(action, { session: r.s.sid }, `Kill the suspended session ${labelOf(r.s)} (pid ${r.s.pid})`, r.s.sid);
+      return ok(action, { session: r.s.sid }, `Kill the suspended session ${labelOf(r.s)} (pid ${r.s.pid})`, r.s.sid, labelOf(r.s));
     }
     case "pulse": {
       const p = w.pulse;
