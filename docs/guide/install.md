@@ -31,7 +31,7 @@ A yellow `▲ not logged in to <hub> … · l logs in` line (above the update li
 
 Only an install made by the installer or `npm install -g` into a prefix you own, as a user other than root, upgrades itself. A source checkout, a system prefix you cannot write, mesh run as root and an install by another tool (Homebrew, Nix, pnpm, a container image) still get the notice, ending in `this install does not upgrade itself (<kind>)`; update those the way they were installed. mesh never downgrades.
 
-**Upgrade the hub first.** On a team hub, a daemon is offered a release only when the hub already runs that version or a newer one; until then the notice is the dim "waits for your hub" line, and Ctrl+R says so. `mesh upgrade --force` skips the wait. In Solo there is no wait.
+**Upgrade the hub first.** On a team hub, a daemon is offered a release only when the hub already runs that version or a newer one; until then the notice is the dim "waits for your hub" line, and Ctrl+R says so. `mesh upgrade --force` skips the wait. In Solo there is no wait. From 0.1.74, `mesh upgrade` checks the hub's version again before it says "waits for your hub" (the daemon's answer can be up to an hour old); offline, it uses the daemon's last answer.
 
 **Running work survives.** The daemon restarts in place (same process id, same service unit, same terminal): headless runs in flight and the tmux sessions the daemon launched keep running, and the new daemon loads the runs again. For the minute the package is replaced, the daemon starts no new headless run and launches no session; those start right after. Open Claude Code and OpenCode sessions keep their old hooks and their `mesh mcp` until you restart them; `mesh doctor` lists how many. An upgrade ignores Ctrl+C and a closed terminal while it installs; a `mesh upgrade` run later repairs one that was cut short (a power cut, `kill -9`).
 
@@ -215,6 +215,9 @@ The daemon log names the folder and `HEAD` of each run:
 `checkout of <repo>: <dir> at <HEAD> (main, 1 of 3; next: <dir>)` and
 `run <id>: started <step> (pid <n>) in <dir> at <HEAD>`. `mesh runs` shows
 `from <dir> @<HEAD>`, and `mesh runs --json` gives `checkoutPick` in each run file.
+From 0.1.74, the daemon logs the `checkout of` line and the `behind` line of a folder when they
+change, and at least once an hour, not at each retry of an offer. A `refused` line is logged each
+time.
 
 On the hub, `artifacts` in `mesh-hub.yaml` sets the limits of hub-stored artifacts:
 
