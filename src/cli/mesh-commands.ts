@@ -55,6 +55,7 @@ import { install, installInfo, installKindLabel, installText, processUpgradeDeps
 import { reexec, selfArgv } from "./reexec.ts";
 import { killCommand } from "./kill-command.ts";
 import { newCommand } from "./new-session.ts";
+import { restartCommand } from "./restart.ts";
 import { bootstrapTmux, tmuxStartDecision, tuiArgsForTmux } from "./tui-tmux.ts";
 import { watchCommand } from "./watch-command.ts";
 
@@ -1096,6 +1097,7 @@ export function meshCommands(c: CliEnv): Command[] {
     sayCommand(c),
     labelCommand(c),
     jumpCommand(c),
+    restartCommand(c),
     killCommand(c),
     watchCommand(c),
     runCommand(c),
