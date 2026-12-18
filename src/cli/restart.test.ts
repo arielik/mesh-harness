@@ -164,6 +164,27 @@ async function restartOne(s: Session, sim: PaneSim, o: Partial<RestartDeps> = {}
   return { r, w, launches: d.launches };
 }
 
+describe("RL-57 restart log (plan §4.3: the daemon logs restart <sid> <code>)", () => {
+  it("test_RL57_restart_log: every outcome and refusal is reported to the daemon; a failing report changes nothing", async () => {
+    for (const [s, sim, code] of [
+      [session(), SHELL, "ok"],
+      [session({ state: "working" }), SHELL, "busy"],
+      [session(), { ...SHELL, command: "vim" }, "not-shell"],
+    ] as [Session, PaneSim, string][]) {
+      const w = world({ [s.pane ?? "%5"]: sim });
+      const d = fakeDaemon([s], w);
+      const logged: [string, string][] = [];
+      const r = await restartSession(s, deps(w, { ...d.daemon, restartLog: async (sid, c) => void logged.push([sid, c]) }));
+      expect(r.code).toBe(code);
+      expect(logged).toEqual([[s.sid, code]]);
+    }
+    const w = world({ "%5": SHELL });
+    const d = fakeDaemon([session()], w);
+    const r = await restartSession(session(), deps(w, { ...d.daemon, restartLog: async () => Promise.reject(new Error("404")) }));
+    expect(r.code).toBe("ok");
+  });
+});
+
 describe("RL-57 restart preconditions (REQ-R-1..R-9, R-18)", () => {
   it("test_RL57_R1_busy: working, needs-you, stalled, a running shell or a suspended session are refused, nothing typed", async () => {
     for (const o of [{ state: "working" as const }, { state: "needs_you" as const }, { state: "stalled" as const }, { shells: 1 }, { suspended: true }]) {

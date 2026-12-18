@@ -95,6 +95,8 @@ import {
   type RunActivityView,
   PROPOSED_BY_HEADER,
   AideConfig,
+  RESTART_OUTCOMES,
+  RESTART_REFUSALS,
 } from "../protocol/index.ts";
 import type { DaemonStore } from "../store/index.ts";
 import { MESSAGE_TTL_MS, planDelivery } from "./delivery.ts";
@@ -2296,6 +2298,17 @@ export class Daemon {
     return this.update(s.sid, { autopilot: level }) as Session;
   }
 
+  /** RL-57 §4.3: a CLI or TUI restart reports its outcome; the log line holds the sid and code only. */
+  claudeRestartLog(body: unknown): { ok: true } {
+    const b = (body ?? {}) as { sid?: unknown; code?: unknown };
+    const codes: readonly string[] = [...RESTART_REFUSALS, ...RESTART_OUTCOMES];
+    if (typeof b.sid !== "string" || !/^[\w.-]{1,80}$/.test(b.sid) || typeof b.code !== "string" || !codes.includes(b.code)) {
+      throw new HttpError(400, "expected {sid, code} with a restart code");
+    }
+    this.deps.log(`restart ${b.sid} ${b.code}`);
+    return { ok: true };
+  }
+
   status(): {
     /** RL-33: this daemon's version, process id and Node, and a newer release when one is known. */
     version: string;
@@ -2941,6 +2954,7 @@ export class Daemon {
         return send(res, 200, await this.updates.checkNow());
       }
       if (req.method === "POST" && path === "/local/restart") return this.restartRoute(req, res);
+      if (req.method === "POST" && path === "/local/claude-restart") return send(res, 200, this.claudeRestartLog(await readJson(req)));
       if (req.method === "GET" && path === "/local/goals") {
         if (!this.link?.credentials()) throw new HttpError(409, "not logged in to a hub; run: mesh login");
         const live = await this.link.rpc<{ goals: unknown[] }>("GET", "/v1/live");

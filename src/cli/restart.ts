@@ -160,7 +160,7 @@ export interface RestartDeps {
   /** tmux runner and timeout; the server is the session's `tmuxSocket`. */
   tmux: Pick<TmuxOpts, "runner" | "timeoutMs">;
   /** Fresh read of the session (`sessions`, also gives the aide sids) and registering the new process (`launch`, §4.3.7). */
-  daemon: Pick<DaemonClient, "sessions" | "launch">;
+  daemon: Pick<DaemonClient, "sessions" | "launch"> & Partial<Pick<DaemonClient, "restartLog">>;
   /** The installed Claude (D2); undefined when unknown. */
   installed: InstalledClaude | undefined;
   /** D7/D8 resolved by the caller (config, env, --no-remote-control): add `--remote-control <name>` when the installed Claude has it. */
@@ -184,6 +184,14 @@ export interface RestartDeps {
  * Never throws for an expected failure: the code says what happened.
  */
 export async function restartSession(s: Session, deps: RestartDeps): Promise<RestartResult> {
+  const r = await restartSteps(s, deps);
+  // §4.3: the daemon logs `restart <sid> <code>` for every outcome (no prompt text). Best effort: an
+  // older daemon has no route, and the restart already happened.
+  if (deps.daemon.restartLog) await deps.daemon.restartLog(s.sid, r.code).catch(() => undefined);
+  return r;
+}
+
+async function restartSteps(s: Session, deps: RestartDeps): Promise<RestartResult> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const pidAlive = deps.pidAlive ?? defaultPidAlive;

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { RunResult, Runner } from "../src/claude/index.ts";
+import { DaemonClient } from "../src/cli/client.ts";
 import { meshCommands, type CliEnv } from "../src/cli/mesh-commands.ts";
 import {
   InstalledClaudeCache,
@@ -416,5 +417,20 @@ describe("RL-57 §4.1, §4.4: mesh ls --json and mesh doctor", () => {
     const out = t.out.join("\n");
     expect(out).toMatch(/✓ claude 2\.1\.352$/m);
     expect(out).not.toContain("older Claude Code");
+  });
+});
+
+describe("RL-57 restart log route (plan §4.3)", () => {
+  it("test_RL57_restart_log_route: POST /local/claude-restart logs restart <sid> <code>; anything else is a 400", async () => {
+    const log: string[] = [];
+    const config = { port: await freePort(), key: "k".repeat(32), notify: false, workspaceRoots: [], autopilot: "off", shareSessions: "steps", accept: ["self"], assignments: "deliver", remoteStop: false, teamOffers: false, updateCheck: false, tuiTmux: true, claudeRemoteControl: true } as DaemonConfig;
+    await daemonWith({ config, fs: fakeFs({}), installed: undefined, agents: () => [], log });
+    const client = new DaemonClient(config);
+    await client.restartLog("s-aaaa1111", "ok");
+    await client.restartLog("s-aaaa1111", "draft");
+    expect(log.filter((l) => l.startsWith("restart "))).toEqual(["restart s-aaaa1111 ok", "restart s-aaaa1111 draft"]);
+    await expect(client.restartLog("s-aaaa1111", "nonsense" as never)).rejects.toThrow();
+    await expect(client.restartLog("s 1; rm", "ok")).rejects.toThrow();
+    expect(log.filter((l) => l.startsWith("restart "))).toHaveLength(2);
   });
 });

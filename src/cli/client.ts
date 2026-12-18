@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { secondsText } from "../core/aide-views.ts";
-import { KEY_HEADER, Proposal, SayResponse, type RunActivityView, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult, type TurnOrigin } from "../protocol/index.ts";
+import { KEY_HEADER, Proposal, SayResponse, type RunActivityView, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult, type TurnOrigin, type RestartCode } from "../protocol/index.ts";
 
 export class DaemonUnreachable extends Error {
   constructor(port: number) {
@@ -196,6 +196,11 @@ export class DaemonClient {
   /** Tell the daemon about a window `mesh run` opened for Claude. */
   async launch(l: LaunchRequest): Promise<{ session: Session | null }> {
     return (await this.call("POST", "/local/launch", l)) as { session: Session | null };
+  }
+
+  /** RL-57 §4.3: the daemon logs `restart <sid> <code>` (no prompt text). An older daemon: DaemonHttpError 404. */
+  async restartLog(sid: string, code: RestartCode): Promise<void> {
+    await this.call("POST", "/local/claude-restart", { sid, code });
   }
 
   async status(): Promise<DaemonStatus> {

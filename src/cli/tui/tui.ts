@@ -206,16 +206,18 @@ export function installedOf(st: DaemonStatus | undefined, now = Date.now()): Ins
 /**
  * RL-57 REQ-R-16 (plan §4.2, D5): why U refuses a session row without asking, from the record alone
  * (the pane checks, draft and dialog, come in `restartSession`, which reads the session afresh).
+ * `installed`: the installed Claude's version; `current` needs it and a known running version.
  * `aideSid`: the live aide's sid when the daemon names it.
  */
-export function upgradeRefusal(s: Session, aideSid?: string): RestartRefusal | undefined {
+export function upgradeRefusal(s: Session, aideSid?: string, installed?: string): RestartRefusal | undefined {
   if (isAide(s) || (aideSid !== undefined && s.sid === aideSid)) return "aide";
   if (s.agent === "opencode") return "opencode";
   if (s.kind !== "interactive" || s.bgId !== undefined) return "headless";
   if (s.state !== "idle" || (s.shells ?? 0) > 0) return "busy";
   if (!s.pane) return "no-pane";
   if (!s.transcriptPath && s.claudeSessionIds.length === 0) return "no-id";
-  if (s.claudeOutdated !== true) return "current";
+  // `current` only when both versions are known (as restartRefusal): an unknown version may restart.
+  if (s.claudeOutdated !== true && s.claudeVersion !== undefined && installed !== undefined) return "current";
   return undefined;
 }
 
@@ -1617,7 +1619,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           return draw();
         }
         const installed = installedOf(daemonStatus)?.version;
-        const why = upgradeRefusal(s, aide?.sid);
+        const why = upgradeRefusal(s, aide?.sid, installed);
         if (why) {
           status = refusalText(why, s, { installed });
           return draw();

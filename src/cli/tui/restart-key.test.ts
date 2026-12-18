@@ -311,7 +311,6 @@ describe("RL-57 REQ-R-16 U restarts the selected session", () => {
     ["headless", { kind: "print", pane: undefined }],
     ["opencode", { agent: "opencode" }],
     ["current", { claudeOutdated: false }],
-    ["current", { claudeVersion: undefined, claudeOutdated: undefined }],
   ] as [string, Partial<Session>][]) {
     it(`test_RL57_U_refusal_without_asking: ${why} ${JSON.stringify(o)}`, async () => {
       const f = fakeClient([sess(o)]);
@@ -328,6 +327,20 @@ describe("RL-57 REQ-R-16 U restarts the selected session", () => {
       expect(r.mock).not.toHaveBeenCalled();
     });
   }
+
+  it("test_RL57_U_unknown_version_restarts: a row whose running version is unknown is not refused as current", async () => {
+    expect(upgradeRefusal(sess({ claudeVersion: undefined, claudeOutdated: undefined }), undefined, "2.1.352")).toBeUndefined();
+    expect(upgradeRefusal(sess({ claudeOutdated: false }), undefined, undefined)).toBeUndefined();
+    const f = fakeClient([sess({ claudeVersion: undefined, claudeOutdated: undefined })]);
+    const r = fakeRestart();
+    const { t, stop } = await start(f.client, { restart: r.fn });
+    t.mark();
+    await t.press("U");
+    const text = t.since();
+    await stop();
+    expect(text).toContain("? y/n");
+    expect(r.mock).not.toHaveBeenCalled();
+  });
 
   it("test_RL57_U_aide_refused: the aide (role or the sid the daemon names) is refused", () => {
     expect(upgradeRefusal({ ...sess({}), role: "aide" } as Session)).toBe("aide");

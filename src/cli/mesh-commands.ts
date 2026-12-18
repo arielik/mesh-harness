@@ -792,6 +792,8 @@ export function tuiCommand(c: CliEnv): Command {
         upgrade: { install: () => install({ fromTui: true }, deps()), restartOnly: () => restartOnly({ fromTui: true }, deps()) },
         reexec: (argv, env) => reexec(argv, env),
         argv: selfArgv(),
+        // RL-57 D7: U restarts with Remote Control unless daemon.json or MESH_REMOTE_CONTROL turns it off.
+        remoteControl: remoteControlWanted({ config, env: c.env }),
         // `l`: the login notice's key runs `mesh login`'s flow against the hub the daemon names.
         login: async (hub, cancel) => ({ user: (await loginAndSave(c, { hub, cancel, choose: true })).user.id }),
         columns,
