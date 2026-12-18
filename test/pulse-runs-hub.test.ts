@@ -162,7 +162,8 @@ describe("RL-12 AC-01 a full card", { timeout: 90_000 }, () => {
     expect(c.sinks).toHaveLength(1);
     expect(c.sinks[0]).toMatchObject({ repo: "alpha", topic: "ci", steps: 1 });
     const stages = c.stages as Json[];
-    expect(stages.map((x) => x.step)).toStrictEqual(["audit", "validate", "file", "debrief"].map((x) => `${G}.${x}`));
+    // RL-51: the validator decided A and B, so the hub split the debrief; C waits in debrief-rest.
+    expect(stages.map((x) => x.step)).toStrictEqual(["audit", "validate", "file", "debrief", "debrief-rest"].map((x) => `${G}.${x}`));
     expect(stages[0]).toMatchObject({ kind: "review", mode: "headless", state: "done", agent: AUD.key, rounds: 1, outcome: "done", readyAt: g.createdAt, finishedAt: t.audit, runs: 1, durationMs: 1_000, turns: 5, costUsd: 0.5, exit: "success" });
     expect(stages[0].waitMs).toBe(Math.max(0, (stages[0].startedAt as number) - g.createdAt));
     expect(stages[1]).toMatchObject({ mode: "headless", agent: VAL.key, readyAt: t.audit, finishedAt: t.validate, runs: 1, durationMs: 2_000, turns: 3 });
@@ -170,9 +171,10 @@ describe("RL-12 AC-01 a full card", { timeout: 90_000 }, () => {
     expect(stages[1].waitMs).toBe((stages[1].startedAt as number) - t.audit);
     expect(stages[2]).toMatchObject({ agent: "filer", runs: 0, durationMs: 0, turns: 0, readyAt: t.validate });
     expect(stages[2].exit).toBeUndefined();
-    expect(stages[3]).toMatchObject({ mode: "debrief", state: "ready", rounds: 0, readyAt: t.file, waitingMs: t.now - t.file });
-    expect(stages[3].waitMs).toBeUndefined();
-    expect(stages[3].cycleReadyAt).toBeUndefined();
+    expect(stages[3]).toMatchObject({ mode: "debrief", state: "done", rounds: 0, readyAt: t.file });
+    expect(stages[4]).toMatchObject({ mode: "debrief", state: "ready", rounds: 0, readyAt: t.file, waitingMs: t.now - t.file });
+    expect(stages[4].waitMs).toBeUndefined();
+    expect(stages[4].cycleReadyAt).toBeUndefined();
   });
 });
 

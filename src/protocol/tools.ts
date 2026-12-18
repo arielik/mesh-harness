@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { AcState, ArtifactKind, ArtifactMediaType, Failure, Findings, PlanAc, PlanStep, Verdict } from "./goal.ts";
 import { DisposeRequest, SpotCheckRequest, StageDecideRequest } from "./hub.ts";
-import { ReviewRecord } from "./review.ts";
+import { Escalations, ReviewRecord } from "./review.ts";
 
 export const TOOLS = {
   mesh_context: {
@@ -67,8 +67,11 @@ export const TOOLS = {
   },
   mesh_review: {
     description:
-      "Submit the review record of your step (a step with output: review-record), before mesh_done. Each item has key {rule, path?, symbol?}, title, severity S1-S4, category and evidence [{path, lines?: [start, end], note?}]. The hub fingerprints each item by its key and folds the record against the previous record of the same lineage (new, repeat, regression, resolved). key.rule should be one of the rules your agent declares (others are recorded as other:<slug>); reuse the keys of the previous record for the same finding. Each item may carry repo: the repo the finding is about when it is not the repo the audit runs in (keep that repo in the key too, e.g. in path). Line numbers never matter for identity. Dispositions (confirmed, dismissed, deferred with until, accepted) belong only in the record of a consuming step (one with consumes), each with a reason and the item's fingerprint; an accepted one may carry requires: the fingerprints of findings this fix cannot land before. coverage: complete when you looked at everything in scope (only then are missing items resolved). The record never fails the step: finish with mesh_done.",
-    input: ReviewRecord.shape,
+      "Submit the review record of your step (a step with output: review-record), before mesh_done. Each item has key {rule, path?, symbol?}, title, severity S1-S4, category and evidence [{path, lines?: [start, end], note?}]. The hub fingerprints each item by its key and folds the record against the previous record of the same lineage (new, repeat, regression, resolved). key.rule should be one of the rules your agent declares (others are recorded as other:<slug>); reuse the keys of the previous record for the same finding. Each item may carry repo: the repo the finding is about when it is not the repo the audit runs in (keep that repo in the key too, e.g. in path). Line numbers never matter for identity. Dispositions (confirmed, dismissed, deferred with until, accepted) belong only in the record of a consuming step (one with consumes), each with a reason and the item's fingerprint; an accepted one may carry requires: the fingerprints of findings this fix cannot land before. coverage: complete when you looked at everything in scope (only then are missing items resolved). The record never fails the step: finish with mesh_done. A stage may list escalations: items it leaves to a person on purpose, each with the item's fingerprint and a short reason. If the hub refuses a record with escalations as an invalid request (an older hub), call mesh_review again without escalations.",
+    input: {
+      ...ReviewRecord.shape,
+      escalations: Escalations.optional().describe("a deciding stage only: [{fingerprint, reason}] for each item it leaves to a person on purpose (no disposition for those items)"),
+    },
   },
   mesh_ask: {
     description: "Ask your person (and the goal owner) a question. After calling it, end your turn and wait: the answer arrives as a message.",

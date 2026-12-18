@@ -37,7 +37,10 @@ async function world(stage: unknown[] = []): Promise<{ v: Dk; R: Run }> {
   await v.pulse("ann");
   const R = await v.run();
   await v.deputy(R, stage);
-  expect((await v.step(R.RV)).state, "control: the review is ready").toBe("ready");
+  // RL-51: a deputy that decided part of the review splits it; the items left wait in its residual debrief.
+  const rv = await v.step(R.RV);
+  if (rv.split) expect((await v.step(rv.split.residual as string)).state, "control: the residual review is ready").toBe("ready");
+  else expect(rv.state, "control: the review is ready").toBe("ready");
   return { v, R };
 }
 

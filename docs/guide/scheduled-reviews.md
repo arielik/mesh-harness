@@ -659,6 +659,21 @@ later audit no longer raised it, a stage or another debrief decided it), the hub
 for you: `done`, summary `auto-closed: no items left to decide (<n> decided elsewhere)`, and a note
 with the cause. A debrief you hold, or one where you already decided an item, waits for you.
 
+**Residual debrief.** When a deciding stage (a Deputy that may accept or defer) decided some items
+of your debrief and left others, the hub splits the debrief (feature `debrief-split`). The decided
+part closes at once: `file` and `land-rows` run on it with no person. The items left go to a new
+debrief step `debrief-rest` (title `<title> (<m> left)`), which waits for you. It is the only step
+that waits for you; `mesh debriefs` lists it with `residualOf`, the debrief it came from. Its brief
+lists each item left with the reason: `escalated by <stage>: <reason>` when the stage escalated it,
+`not decided` when the stage left it with no reason. The pre-read (`GET /v1/steps/<id>/debrief`)
+gives the same reason as `escalation.reason`. When you finish it, `file-rest` and `land-rows-rest`
+file and land only the items you accepted there. The hub never splits a debrief you hold or one
+where you already decided an item.
+
+Before you roll the hub back to a release without `debrief-split`, finish every open
+`debrief-rest`, `file-rest` and `land-rows-rest`, or drop their goals. An older hub treats
+`file-rest` as an ordinary step and files the decided part again.
+
 ## Clean-audit goals
 
 A relay ends at its filer: each accepted finding has a tracking row and is **filed**. To make the

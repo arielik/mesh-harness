@@ -9,6 +9,7 @@ import { AgentReport } from "./roster.ts";
 import { PresetSnapshot, PulseParams, SlotReason, SlotState } from "./pulse.ts";
 import {
   Disposition,
+  Escalations,
   Fold,
   Requires,
   ReviewItem,
@@ -329,6 +330,8 @@ export const ReviewUpload = ReviewRecord.extend({
   redactions: z.number().int().min(0).default(0),
   agent: z.object({ key: z.string().max(200), hash: z.string().max(64).optional() }).optional(),
   sid: z.string().optional(),
+  /** RL-51 REQ-SPL-1: the items a stage leaves to a person on purpose (a stage only). */
+  escalations: Escalations.optional(),
 });
 export type ReviewUpload = z.infer<typeof ReviewUpload>;
 
@@ -676,6 +679,8 @@ export type ConsumedItem = ItemView & { evidence: ReviewEvidence[]; proposal?: s
 export type DebriefItem = ItemView & {
   evidence: { path: string; lines?: [number, number] }[];
   nearMatches: { fp: string; state: ItemState; title: string; symbol?: string }[];
+  /** RL-51: in a residual debrief, why a decider stage left the item (its reason and the stage's full id). */
+  escalation?: { reason: string; step: string };
 };
 
 /** RL-4: body of `POST /v1/steps/:id/read`. */
@@ -696,6 +701,10 @@ export interface DebriefView {
   items: DebriefItem[];
   decided: DecidedView[];
   read?: { user: string; at: number; round: number };
+  /** RL-51: a residual debrief: the full id of the split debrief it holds the items left of. */
+  residualOf?: string;
+  /** RL-51: a split debrief: the step field `split`. */
+  split?: NonNullable<Step["split"]>;
 }
 
 /** RL-4: one debrief in `GET /v1/debriefs`. */
@@ -709,6 +718,8 @@ export interface DebriefSummary {
   items: number;
   /** Read in the current round. */
   read: boolean;
+  /** RL-51: a residual debrief: the full id of the split debrief. */
+  residualOf?: string;
 }
 
 /** RL-4: reply of `GET /v1/debriefs`. */
@@ -1066,7 +1077,7 @@ export interface FleetView {
 }
 
 /** RL-11: the feature names `GET /healthz` reports (sorted; a release adds names, never removes one). */
-export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "aide-pin", "alert-notify", "changes", "commits", "debrief-auto-close", "debrief-sla", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "proposed-by", "pulse-runs", "questions-list", "review-decisions", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-caps-s2", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
+export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "aide-pin", "alert-notify", "changes", "commits", "debrief-auto-close", "debrief-sla", "debrief-split", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "proposed-by", "pulse-runs", "questions-list", "review-decisions", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-caps-s2", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
 
 /** RL-30: how a subagent run ended, from its workflow state (REQ-AGRUN-6). */
 export const AgentOutcome = z.enum(["ok", "failed", "cancelled", "unknown"]);

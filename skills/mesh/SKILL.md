@@ -66,6 +66,14 @@ reason, belong only in the record of a consuming step (a step with `consumes`; i
 `accepted` disposition may carry `requires`: the fingerprints of findings this fix cannot land
 before. The record never fails the step: finish with `mesh_done`.
 
+A deciding stage (a stage that may set `accepted` or `deferred`) may list `escalations`:
+the items it leaves to a person on purpose, each as `{fingerprint, reason}` with a short reason
+(1 to 500 characters). An escalated item has no disposition in the same record. The hub keeps the
+reasons and shows them to the person in the debrief that takes the items left (feature
+`debrief-split`). If the hub refuses the record as an invalid request because of
+`escalations` (an older hub), call `mesh_review` again without `escalations`; the items
+then reach the person with no reason.
+
 ## Debriefs
 
 A step with `mode: debrief` is run only by its assignee (the goal owner by default), never

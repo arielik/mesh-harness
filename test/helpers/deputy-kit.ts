@@ -209,13 +209,18 @@ export class Dk {
     if (claim) await this.k.k.claim(this.ann, id);
     return this.k.k.review(this.ann, id, { coverage: "complete", assessment: "issues", items: [], dispositions, summary: "s", agent });
   }
-  /** The filer files `fps` (accepted with a link). */
-  async file(R: Run, fps: string[]): Promise<Json> {
-    return record(this.k, R.F, { dispositions: fps.map((f) => acc(f, "filed", { link: `https://tracker.example/${f}` })), agent: FILER });
+  /** The filer (`step`, default `file`; RL-51: `file-rest` after a split) files `fps` (accepted with a link). */
+  async file(R: Run, fps: string[], step = R.F): Promise<Json> {
+    return record(this.k, step, { dispositions: fps.map((f) => acc(f, "filed", { link: `https://tracker.example/${f}` })), agent: FILER });
   }
-  /** ann decides the review with RL-29's route. */
+  /**
+   * ann decides the review with RL-29's route. RL-51: when the deputy decided only part of the
+   * review, the hub split it, and the items left wait in its residual debrief (`split.residual`).
+   */
   async decide(R: Run, decisions: unknown[], who = "ann"): Promise<Json> {
-    const res = await this.w.call(this.tok(who), "POST", `/v1/steps/${R.RV}/decisions`, { decisions });
+    const rv = await this.step(R.RV);
+    const id = (rv.split?.residual as string | undefined) ?? R.RV;
+    const res = await this.w.call(this.tok(who), "POST", `/v1/steps/${id}/decisions`, { decisions });
     expect(res.status, JSON.stringify(res.json)).toBe(200);
     return res.json;
   }
