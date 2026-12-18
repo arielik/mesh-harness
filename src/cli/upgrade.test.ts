@@ -800,7 +800,7 @@ describe("RL-55 AC-4 the update gate reads a fresh hub version", () => {
     });
   const WAITS = "mesh 0.1.52 waits for your hub (0.1.51). Upgrade the hub first, or run: mesh upgrade --force";
 
-  it("RL-55 AC-4 test_RL54_held_answer_is_checked_again", async () => {
+  it("RL-55 AC-4 test_RL55_held_answer_is_checked_again", async () => {
     // The hub was upgraded after the daemon's check: the CLI checks again and installs.
     const w = team({ hubVersion: "0.1.52" }, {});
     const r = await install({}, w.deps);
