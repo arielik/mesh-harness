@@ -130,5 +130,7 @@ describe("RL-33 setup, status and doctor", () => {
     expect(up?.help).toMatch(/^usage: mesh upgrade \[--check\] \[--json\] \[--restart\] \[--package FILE\] \[--force\] \[--no-setup\] \[--no-restart\]/);
     const setup = meshCommands(t.c).find((x) => x.name === "setup");
     expect(setup?.help).toContain("[--update-check on|off]");
+    // The aide flags are in the help (docs-standalone-team-r1 m6).
+    for (const f of ["[--aide on|off]", "[--aide-dir DIR]", "[--aide-model M]", "[--aide-digest off|on|N]", "[--aide-scope person|machine]"]) expect(setup?.help).toContain(f);
   });
 });
