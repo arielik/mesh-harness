@@ -47,6 +47,8 @@ export interface RunsDeps {
   findCheckout(repo: string): Promise<CheckoutChoice | undefined>;
   /** RL-52: the `staleCheckout` key of daemon.json, with its defaults. */
   staleCheckout(): StaleCheckout;
+  /** RL-54 REQ-FU-6: a checkout line that repeats is logged once (absent: `log`). */
+  logChoice?(key: string, line: string): void;
   link(): HubLink | undefined;
   /** This machine's id at the hub. */
   machineId(): string | undefined;
@@ -536,7 +538,9 @@ export class HeadlessRuns {
     // no folder (the hub never gets a path).
     const cfg = this.deps.staleCheckout();
     const verdict = await checkStale(checkout, this.deps.runner.git.bind(this.deps.runner), cfg, remoteNameForCwd);
-    if (verdict.line) this.deps.log(verdict.line);
+    // RL-54 REQ-FU-6: a refusal is logged at each call; a line that does not refuse, once.
+    if (verdict.line && !verdict.refuse && this.deps.logChoice) this.deps.logChoice(`stale:${checkout}`, verdict.line);
+    else if (verdict.line) this.deps.log(verdict.line);
     if (verdict.refuse && verdict.stale) {
       return await decline(`the checkout of ${repo} on this machine is ${verdict.stale.count} commits behind ${verdict.stale.ref} (limit ${verdict.stale.behind})`);
     }
