@@ -127,6 +127,7 @@ closes such a window, and the new one opens in `mesh-aide`. Those releases may a
 mesh setup --aide on                      # the folder is the aide's own empty folder
 mesh setup --aide on --aide-dir ~/notes   # or a folder that you trust
 mesh setup --aide-model <model>           # a model for the aide; --aide-model "" removes it
+mesh setup --aide-scope machine           # this machine has its own aide (default: person)
 mesh setup --aide off
 ```
 
@@ -352,6 +353,29 @@ wrote them. A move does not copy them.
 
 **See it.** `mesh aide status` prints a `pin:` line. `mesh fleet` shows ` · aide` on the machine
 that holds the pin; `mesh fleet --json` has the `aide` field.
+
+**One aide per machine instead.** To give a machine its own aide, whatever your other machines
+run, set its aide scope to `machine`:
+
+```
+mesh setup --aide-scope machine   # this machine: its own aide
+mesh setup --aide-scope person    # back to one aide across your machines (the default)
+```
+
+This writes `"scope"` in the `aide` key of `daemon.json` (`"person"` or `"machine"`) and applies
+without a daemon restart. With `machine`, the daemon does not use the pin: it never claims or moves
+it, a pin on another machine does not stop its aide, and a pin it holds is released at its next sync,
+so your other machines can claim it. `mesh aide move --here` answers `aide-scope-machine`;
+`mesh aide release` still works. `mesh aide status` prints
+`pin: one aide per daemon (aide scope machine: this machine has its own aide)`. Your machines with
+scope `person` keep one aide among them. `mesh fleet` marks only the machine that holds the pin, so
+it does not show a machine-scoped aide.
+
+The scope is a setting of each daemon. Two daemons that log in as the same person (for example two
+OS users on one host) are two machines to the hub, so each can have its own aide this way.
+
+Back to `person`: when another machine holds the pin, a supervised aide here stops at the next sync,
+as after a move. With no holder, this machine claims the pin.
 
 **Before you go back to an older release.** Run `mesh aide release` on a machine before you move its
 daemon back to an older release. An older daemon does not claim the pin, so the pin stays there and

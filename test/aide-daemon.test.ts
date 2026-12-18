@@ -675,6 +675,8 @@ describe("RL-44 AC-11 stores and the config key", { timeout: 30_000 }, () => {
     auto: [],
     autoLimits: { nudgePerSessionHour: 1, nudgeDay: 6, labelDay: 10 },
     answers: "self",
+    // RL-53: the aide scope.
+    scope: "person",
   };
 
   it("test_AC11_daemon_config_parses_the_aide_key", async () => {

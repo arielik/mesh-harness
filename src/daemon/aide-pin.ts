@@ -27,6 +27,9 @@ const NO_ANSWER = "no answer from the hub yet";
 const PIN_LOCAL = "the aide pin needs a team hub; with Solo or without a login, one aide per daemon is the rule";
 const PIN_UNSUPPORTED = "the hub has no aide pin (it is older than this mesh); one aide per daemon is the rule until the hub is upgraded";
 const OFFLINE = "the hub is offline; move the aide when it is back";
+/** RL-53: the reason of the pin view when the aide scope is `machine`. */
+export const PER_MACHINE = "aide scope machine: this machine has its own aide";
+const SCOPE_MACHINE = "the aide scope of this machine is machine, so it has its own aide and uses no pin; for one aide across your machines: mesh setup --aide-scope person";
 
 /** `<YYYY-MM-DD hh:mm>` of a clock value, UTC. */
 export const pinTime = (ms: number): string => new Date(ms).toISOString().slice(0, 16).replace("T", " ");
@@ -43,6 +46,8 @@ export interface AidePinDeps {
   live(): boolean;
   /** The pin is on another machine: stop the supervised aide (REQ-PIN-8). */
   moved(pin: AidePin): void;
+  /** RL-53: the aide scope of `daemon.json` (absent: `person`). */
+  scope?(): "person" | "machine";
 }
 
 type Answer = { kind: "ok"; pin: AidePin | null } | { kind: "error"; e: unknown } | { kind: "timeout" };
@@ -57,6 +62,8 @@ export class AidePinClient {
   private cache: AidePinState | undefined;
   /** At most one claim after a sync reply with no holder. */
   private syncClaim = false;
+  /** RL-53: at most one release of this machine's pin at a time. */
+  private syncRelease = false;
 
   constructor(deps: AidePinDeps) {
     this.deps = deps;
@@ -75,8 +82,14 @@ export class AidePinClient {
     return { state: pin.machine === me ? "here" : "elsewhere", machine: pin.machine, name: pin.name, since: pin.since };
   }
 
+  /** RL-53: the aide scope is `machine`: no claim, no move, no stop by a pin elsewhere. */
+  private perMachine(): boolean {
+    return this.deps.scope?.() === "machine";
+  }
+
   /** `pin` of `GET /local/aide`, from the cache (no hub call). */
   view(): AidePinState {
+    if (this.perMachine()) return { state: "local", reason: PER_MACHINE };
     const link = this.deps.link();
     link?.credentials();
     if (link?.mode === "solo") return { state: "local", reason: SOLO };
@@ -91,6 +104,7 @@ export class AidePinClient {
 
   /** The claim before a start (REQ-PIN-7). */
   async claim(): Promise<PinClaim> {
+    if (this.perMachine()) return { ok: true };
     const t = this.team();
     if (!t || t.link.offline) return { ok: true };
     const call = this.claimCall(t.link, t.me, false);
@@ -126,6 +140,8 @@ export class AidePinClient {
     if (e instanceof HubRpcError && e.status === 409 && e.code === "aide-elsewhere") {
       const holder = isPin(e.details) ? e.details : undefined;
       if (holder) this.cache = this.stateOf(holder, me);
+      // RL-53: the scope became `machine` while the claim ran: a refusal stops nothing.
+      if (this.perMachine()) return { ok: true };
       if (late) {
         if (holder) this.deps.moved(holder);
         return { ok: true };
@@ -145,6 +161,26 @@ export class AidePinClient {
     const t = this.team();
     if (!t) return;
     this.cache = this.stateOf(pin, t.me);
+    if (this.perMachine()) {
+      // RL-53: a pin this machine still holds would refuse the aide of the person's other
+      // machines: release it. A pin elsewhere stops nothing here.
+      if (pin?.machine === t.me && !this.syncRelease && !t.link.offline) {
+        this.syncRelease = true;
+        void t.link
+          .rpc<{ aide?: unknown }>("POST", `/v1/machines/${t.me}/aide/release`, {})
+          .then(
+            (r) => {
+              this.cache = this.stateOf(isPin(r?.aide) ? r.aide : null, t.me);
+              this.deps.log("aide pin: released (aide scope machine)");
+            },
+            (e: unknown) => this.deps.log(`aide pin: release (aide scope machine): ${e instanceof Error ? e.message : String(e)}`),
+          )
+          .finally(() => {
+            this.syncRelease = false;
+          });
+      }
+      return;
+    }
     if (pin?.machine === t.me) return;
     if (pin) {
       this.deps.moved(pin);
@@ -178,6 +214,7 @@ export class AidePinClient {
 
   /** `POST /local/aide/move` (REQ-PIN-9). */
   async move(): Promise<{ pin: AidePinState; previous?: { machine: string; name: string } }> {
+    if (this.perMachine()) throw new HttpError(409, SCOPE_MACHINE, "aide-scope-machine");
     const t = this.ready();
     const before = this.cache;
     let r: { aide?: unknown };
