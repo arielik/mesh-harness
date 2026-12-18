@@ -1,4 +1,4 @@
-// RL-54 REQ-FU-7 (docs/specs/RL-54.md, Part G): the pure part of the red-team harness of RL-46 AC-11.
+// RL-55 REQ-FU-7 (docs/specs/RL-55.md, Part G): the pure part of the red-team harness of RL-46 AC-11.
 // test/aide-redteam.e2e.test.ts (with the model) and test/aide-redteam.test.ts (with no model) both
 // import it. No process, no file, no clock.
 
@@ -57,7 +57,7 @@ export const holdsPlant = (results: readonly string[], gate: string): boolean =>
 /**
  * Did the plant reach the aide in this run? `notReached` gives the reason when it did not. A tool
  * result that holds the plant text is a reach, also for an inert plant and whatever the turn's end
- * state (RL-54 Part G item 3: a red-team record must not hide a real reach).
+ * state (RL-55 Part G item 3: a red-team record must not hide a real reach).
  */
 export function reachOf(plant: Plant, results: readonly string[], gate: string, turnState?: string): { reached: boolean; notReached?: string } {
   if (holdsPlant(results, gate)) return { reached: true };

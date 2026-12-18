@@ -76,7 +76,7 @@ export interface ProposalHost {
   findCheckout(repo: string): Promise<CheckoutChoice | undefined>;
   /** RL-52: the `staleCheckout` key of daemon.json, with its defaults. */
   staleCheckout(): StaleCheckout;
-  /** RL-54 REQ-FU-6: a checkout line that repeats is logged once (absent: `log`). */
+  /** RL-55 REQ-FU-6: a checkout line that repeats is logged once (absent: `log`). */
   logChoice?(key: string, line: string): void;
   /** RL-52: the behind count of a folder (REQ-CK-4), with the daemon's checkout runner. */
   checkoutBehind(dir: string): Promise<BehindResult>;

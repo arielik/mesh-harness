@@ -2,6 +2,10 @@ Author-role: reviewer
 
 Verdict: CHANGES_REQUESTED
 
+Note (2026-12-18, after diff review r1 M1): this review was written for the spec RL-54. That
+number went to "Watch a headless run live" on `main`, so the spec is now `docs/specs/RL-55.md` and
+the release is 0.1.75. The text below is as written.
+
 # RL-54 spec review, round 3
 
 Scope: `docs/specs/RL-54.md` at 53fe621 on `feat/aide-followups` (Draft, revised for reviews r1

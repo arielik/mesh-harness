@@ -170,7 +170,7 @@ export class HubLink {
   private sent = 0;
   private again: Promise<void> | undefined;
   mode: LinkMode = "none";
-  /** RL-54 REQ-FU-3: the count of `POST /v1/sync` requests that this process sent (memory only). */
+  /** RL-55 REQ-FU-3: the count of `POST /v1/sync` requests that this process sent (memory only). */
   get syncSent(): number {
     return this.sent;
   }

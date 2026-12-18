@@ -59,10 +59,10 @@ interface WorldOpts {
   tamper?: string[];
   /** What the daemon's POST /local/update-check answers, or the HTTP error it throws. */
   check?: { answer?: { checkedAt: number; update?: UpdateInfo; error?: string }; fail?: { status: number; body?: Record<string, unknown> } };
-  /** RL-54 AC-4: the version of the fake hub's /healthz (default 0.1.0); `healthzFails`: it answers 503. */
+  /** RL-55 AC-4: the version of the fake hub's /healthz (default 0.1.0); `healthzFails`: it answers 503. */
   hubVersion?: string;
   healthzFails?: boolean;
-  /** RL-54 AC-4: the manifest of the latest release answers 503 (offline). */
+  /** RL-55 AC-4: the manifest of the latest release answers 503 (offline). */
   latestFails?: boolean;
 }
 
@@ -783,9 +783,9 @@ describe("mesh upgrade command (RL-33)", () => {
   });
 });
 
-// RL-54 AC-4 (docs/specs/RL-54.md, REQ-FU-2): a fresh `held` answer of the daemon is checked again
+// RL-55 AC-4 (docs/specs/RL-55.md, REQ-FU-2): a fresh `held` answer of the daemon is checked again
 // with a fresh hub version. Written from the spec only.
-describe("RL-54 AC-4 the update gate reads a fresh hub version", () => {
+describe("RL-55 AC-4 the update gate reads a fresh hub version", () => {
   const LATEST = `${BASE}/latest/download/mesh-harness.json`;
   const HEALTHZ = "https://hub.invalid/healthz";
   const team = (o: Partial<WorldOpts>, u: Partial<UpdateInfo>) =>
@@ -800,7 +800,7 @@ describe("RL-54 AC-4 the update gate reads a fresh hub version", () => {
     });
   const WAITS = "mesh 0.1.52 waits for your hub (0.1.51). Upgrade the hub first, or run: mesh upgrade --force";
 
-  it("RL-54 AC-4 test_RL54_held_answer_is_checked_again", async () => {
+  it("RL-55 AC-4 test_RL54_held_answer_is_checked_again", async () => {
     // The hub was upgraded after the daemon's check: the CLI checks again and installs.
     const w = team({ hubVersion: "0.1.52" }, {});
     const r = await install({}, w.deps);

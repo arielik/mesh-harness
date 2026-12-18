@@ -287,7 +287,7 @@ describe("RL-52 AC-8 orderCheckouts", () => {
 });
 
 // =============================================================================================
-// RL-54 AC-10 (docs/specs/RL-54.md, REQ-FU-6): ChoiceLog. Written from the spec only. The class is
+// RL-55 AC-10 (docs/specs/RL-55.md, REQ-FU-6): ChoiceLog. Written from the spec only. The class is
 // read at run time, so a missing export fails each test here. The spec says that it "takes
 // `log(line)` and `now()`"; the deps value below is both a log function and a {log, now} object,
 // so the test does not fix the form of the constructor.
@@ -305,8 +305,8 @@ const choiceLog = async () => {
   return { cl: new C(log, now), lines, clock };
 };
 
-describe("RL-54 AC-10 ChoiceLog", () => {
-  it("RL-54 AC-10 one line for three equal says, again on a change, again after an hour, A B A gives three lines", async () => {
+describe("RL-55 AC-10 ChoiceLog", () => {
+  it("RL-55 AC-10 one line for three equal says, again on a change, again after an hour, A B A gives three lines", async () => {
     const { cl, lines, clock } = await choiceLog();
     cl.say("choice:svc", "A");
     cl.say("choice:svc", "A");
@@ -327,7 +327,7 @@ describe("RL-54 AC-10 ChoiceLog", () => {
     expect(lines).toHaveLength(5);
   });
 
-  it("RL-54 AC-10 at 257 keys the first key is dropped, so its next line logs", async () => {
+  it("RL-55 AC-10 at 257 keys the first key is dropped, so its next line logs", async () => {
     const { cl, lines } = await choiceLog();
     for (let k = 1; k <= 256; k++) cl.say(`k${k}`, `line ${k}`);
     expect(lines).toHaveLength(256);
@@ -340,7 +340,7 @@ describe("RL-54 AC-10 ChoiceLog", () => {
     expect(lines.at(-1)).toBe("line 1");
   });
 
-  it("RL-54 AC-10 the order is by the last say: say k1 again before k257 drops k2, not k1", async () => {
+  it("RL-55 AC-10 the order is by the last say: say k1 again before k257 drops k2, not k1", async () => {
     const { cl, lines } = await choiceLog();
     for (let k = 1; k <= 256; k++) cl.say(`k${k}`, `line ${k}`);
     cl.say("k1", "line 1");

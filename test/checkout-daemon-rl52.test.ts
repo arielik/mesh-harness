@@ -372,17 +372,17 @@ describe("RL-52 AC-18 the chooser scans at each offer", { timeout: 60_000 }, () 
 });
 
 // =============================================================================================
-// RL-54 AC-11 (docs/specs/RL-54.md, REQ-FU-6): a retried headless offer logs the checkout lines
+// RL-55 AC-11 (docs/specs/RL-55.md, REQ-FU-6): a retried headless offer logs the checkout lines
 // once; a refusal logs at each try. The kit of RL-52 AC-9 (`realCheckouts`). Written from the spec
 // only. The hub refuses a call with 503 (`failOnce`); the daemon handles the offer again at the
 // next pull.
 // =============================================================================================
 
-describe("RL-54 AC-11 the checkout lines of a retried offer", { timeout: 60_000 }, () => {
+describe("RL-55 AC-11 the checkout lines of a retried offer", { timeout: 60_000 }, () => {
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const tries = (k: K, id: string, what: "accept" | "decline") => k.ann.sent.filter((x) => x.method === "POST" && x.path === `/v1/steps/${id}/${what}`).length;
 
-  it("RL-54 AC-11 the accept refused with 503 three times: one checkout line, one behind line, one start line after the fourth try", async () => {
+  it("RL-55 AC-11 the accept refused with 503 three times: one checkout line, one behind line, one start line after the fourth try", async () => {
     const k = await kit();
     behindBy(k.main, 250);
     const id = await step(k, { id: "h", mode: "headless" });
@@ -403,7 +403,7 @@ describe("RL-54 AC-11 the checkout lines of a retried offer", { timeout: 60_000 
     expect(k.ann.logs.filter((l) => startLine(id, k.main).test(l))).toHaveLength(1);
   });
 
-  it("RL-54 AC-11 refuse with the decline refused with 503 twice: three refused lines; a second offer within the hour logs its refused line", async () => {
+  it("RL-55 AC-11 refuse with the decline refused with 503 twice: three refused lines; a second offer within the hour logs its refused line", async () => {
     const k = await kit({ config: { staleCheckout: STALE_REFUSE } });
     behindBy(k.main, 250);
     const refusedLines = () => k.ann.logs.filter((l) => l.startsWith(`checkout ${k.main} is 250 commits behind origin/main`) && l.endsWith("; refused"));

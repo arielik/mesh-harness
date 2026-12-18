@@ -25,7 +25,7 @@ export function groupOf(s: Session): Group {
 }
 
 /**
- * RL-54 REQ-FU-8: after an aide restart, a cursor that was on the `AIDE` row (`onAide`) goes to the
+ * RL-55 REQ-FU-8: after an aide restart, a cursor that was on the `AIDE` row (`onAide`) goes to the
  * new live aide. Else, or with no live aide, it stays on `selected`. Pure.
  */
 export function followAide(list: readonly Session[], selected: string | undefined, onAide: boolean): string | undefined {

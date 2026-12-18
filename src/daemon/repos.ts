@@ -246,12 +246,12 @@ export interface CheckoutChoice {
   head?: string;
 }
 
-/** RL-54 REQ-FU-6: a line that repeats is logged again after this long. */
+/** RL-55 REQ-FU-6: a line that repeats is logged again after this long. */
 export const CHOICE_LOG_MS = 3_600_000;
 const CHOICE_LOG_KEYS = 256;
 
 /**
- * RL-54 REQ-FU-6: logs a line of a key only when it is new, when it differs from the last line of
+ * RL-55 REQ-FU-6: logs a line of a key only when it is new, when it differs from the last line of
  * the key, or when the last line of the key is an hour old. Keeps at most 256 keys, in the order of
  * their last `say` call; the key with the oldest `say` call goes first. Memory only.
  */
@@ -285,7 +285,7 @@ export class ChoiceLog {
 /**
  * RL-52 REQ-CK-2: the checkout of `query` on this machine. A valid map entry wins; else a new scan
  * of the roots, ranked. Reads HEAD times (`git log -1 --format=%ct HEAD`) only for candidates that
- * tie on the main flag and the depth. Logs one line for each choice. RL-54 REQ-FU-6: each line has a
+ * tie on the main flag and the depth. Logs one line for each choice. RL-55 REQ-FU-6: each line has a
  * key (`choice:<query>`, `map:<entry key>`), so the caller can log a repeated line once.
  */
 export async function chooseCheckout(

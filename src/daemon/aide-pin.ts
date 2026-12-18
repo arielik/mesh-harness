@@ -65,11 +65,11 @@ export class AidePinClient {
   /** RL-53: at most one release of this machine's pin at a time. */
   private syncRelease = false;
   /**
-   * RL-54 REQ-FU-3: the `syncSent` of the link when an answer put the pin on this machine. A sync
+   * RL-55 REQ-FU-3: the `syncSent` of the link when an answer put the pin on this machine. A sync
    * reply to a request with a `seq` up to this was sent before that answer, so it can be stale.
    */
   private fence = 0;
-  /** RL-54: the last `seq` whose stale reply was logged (one line for each `seq`). */
+  /** RL-55: the last `seq` whose stale reply was logged (one line for each `seq`). */
   private fenceLogged: number | undefined;
 
   constructor(deps: AidePinDeps) {
@@ -110,7 +110,7 @@ export class AidePinClient {
     this.fence = 0;
   }
 
-  /** RL-54 REQ-FU-3: an answer of this machine's claim or move put the pin here. */
+  /** RL-55 REQ-FU-3: an answer of this machine's claim or move put the pin here. */
   private setFence(link: HubLink, pin: AidePin | null, me: string): void {
     if (pin?.machine === me) this.fence = link.syncSent;
   }
@@ -175,7 +175,7 @@ export class AidePinClient {
   onSync(pin: AidePin | null, seq?: number): void {
     const t = this.team();
     if (!t) return;
-    // RL-54 REQ-FU-3: a reply to a request sent before this machine's claim or move answer.
+    // RL-55 REQ-FU-3: a reply to a request sent before this machine's claim or move answer.
     if (pin && pin.machine !== t.me && this.cache?.state === "here" && typeof seq === "number" && seq <= this.fence) {
       if (this.fenceLogged !== seq) {
         this.fenceLogged = seq;

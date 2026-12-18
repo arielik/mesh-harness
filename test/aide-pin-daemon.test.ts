@@ -675,12 +675,12 @@ describe("RL-48 AC-10 the claim runs for every start", { timeout: 60_000 }, () =
 });
 
 // =============================================================================================
-// RL-54 AC-6 (docs/specs/RL-54.md, REQ-FU-3): a stale sync reply with the real HubLink and the World
+// RL-55 AC-6 (docs/specs/RL-55.md, REQ-FU-3): a stale sync reply with the real HubLink and the World
 // hub. Written from the spec only. The test holds the *reply* of one sync request: the hub has
 // written it (the pin names B) and the daemon reads it only after A's claim is answered.
 // =============================================================================================
 
-describe("RL-54 AC-6 a stale sync reply does not stop the aide", { timeout: 30_000 }, () => {
+describe("RL-55 AC-6 a stale sync reply does not stop the aide", { timeout: 30_000 }, () => {
   /** Hold the reply of the next `POST /v1/sync` of the box after the hub wrote it, until `free()`. */
   const holdNextSyncReply = (b: Box) => {
     const link = b.p.daemon.link as unknown as { deps: { fetch?: typeof fetch } };
@@ -704,7 +704,7 @@ describe("RL-54 AC-6 a stale sync reply does not stop the aide", { timeout: 30_0
   };
   const IGNORED = (to: Box) => `aide pin: a sync reply names ${to.nick} (${to.machine}), but it was sent before this machine's claim; ignored`;
 
-  it("RL-54 AC-6 the held reply that names B is ignored; the next reply keeps the aide; a later move to B with a smaller since ends it", async () => {
+  it("RL-55 AC-6 the held reply that names B is ignored; the next reply keeps the aide; a later move to B with a smaller since ends it", async () => {
     k = await Pk.start();
     const A = await k.box("desk", { hubTimeoutMs: 60_000 });
     const B = await k.box("lap");
@@ -745,7 +745,7 @@ describe("RL-54 AC-6 a stale sync reply does not stop the aide", { timeout: 30_0
     expect((await k.state(A)).reason).toBe(movedAway(B));
   });
 
-  it("RL-54 AC-6 HubLink.syncSent goes up by one for each POST /v1/sync, and onAidePin gets the seq of its request", async () => {
+  it("RL-55 AC-6 HubLink.syncSent goes up by one for each POST /v1/sync, and onAidePin gets the seq of its request", async () => {
     k = await Pk.start();
     const A = await k.box("desk");
     const link = A.p.daemon.link as unknown as { syncSent?: unknown; flush(): Promise<void> };

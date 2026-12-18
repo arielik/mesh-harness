@@ -335,7 +335,7 @@ async function stateSub(sub: "start" | "stop" | "restart", args: readonly string
     const raw = st && st.state === r.state && typeof st.reason === "string" ? st.reason : undefined;
     const reason = raw !== undefined ? `: ${clean(raw)}` : "";
     // RL-49 REQ-TS-7: a start with no reason yet says where the window is and how to answer the trust
-    // question. RL-54 REQ-FU-4: also when the reason is only the daemon's "starting in pane" hint.
+    // question. RL-55 REQ-FU-4: also when the reason is only the daemon's "starting in pane" hint.
     if (r.state === "starting" && (raw === undefined || raw.startsWith(AIDE_STARTING_PREFIX)) && sub !== "stop") c.io.out(`aide starting: in tmux session mesh-aide; ${TRUST_HINT}`);
     else c.io.out(`aide ${r.state}${reason}`);
     return 0;

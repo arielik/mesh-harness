@@ -1,4 +1,4 @@
-// RL-54 AC-5 (docs/specs/RL-54.md, REQ-FU-3): a sync reply to a request sent before this
+// RL-55 AC-5 (docs/specs/RL-55.md, REQ-FU-3): a sync reply to a request sent before this
 // machine's claim or move does not stop the aide. Written from the spec only. `AidePinClient` runs
 // with a fake link (team mode, machine `m1`, a `syncSent` field that the test sets) and fake deps.
 // `onSync` gets the `seq` as a second argument, which the 0.1.73 type does not have, so the test
@@ -52,8 +52,8 @@ function setup() {
   return { link, c, sync, moved, logs, ignored };
 }
 
-describe("RL-54 AC-5 the fence of the aide pin client", () => {
-  it("RL-54 AC-5 a reply with seq <= fence after the claim calls no moved, keeps the view here, and logs the ignored line once", async () => {
+describe("RL-55 AC-5 the fence of the aide pin client", () => {
+  it("RL-55 AC-5 a reply with seq <= fence after the claim calls no moved, keeps the view here, and logs the ignored line once", async () => {
     const t = setup();
     t.link.syncSent = 4;
     expect(await t.c.claim()).toStrictEqual({ ok: true });
@@ -66,7 +66,7 @@ describe("RL-54 AC-5 the fence of the aide pin client", () => {
     expect(t.ignored()).toStrictEqual(["aide pin: a sync reply names two (m2), but it was sent before this machine's claim; ignored"]);
   });
 
-  it("RL-54 AC-5 then a reply with seq 5 and a smaller since (clock skew) calls moved once", async () => {
+  it("RL-55 AC-5 then a reply with seq 5 and a smaller since (clock skew) calls moved once", async () => {
     const t = setup();
     t.link.syncSent = 4;
     await t.c.claim();
@@ -76,7 +76,7 @@ describe("RL-54 AC-5 the fence of the aide pin client", () => {
     expect(t.moved).toStrictEqual([pin("m2", 100)]);
   });
 
-  it("RL-54 AC-5 then a reply with seq 5 and a larger since calls moved once", async () => {
+  it("RL-55 AC-5 then a reply with seq 5 and a larger since calls moved once", async () => {
     const t = setup();
     t.link.syncSent = 4;
     await t.c.claim();
@@ -86,7 +86,7 @@ describe("RL-54 AC-5 the fence of the aide pin client", () => {
     expect(t.moved).toStrictEqual([pin("m2", 300)]);
   });
 
-  it("RL-54 AC-5 with the cache local a reply with seq 1 calls moved; after a claim a reply with no seq calls moved, one with seq <= fence does not", async () => {
+  it("RL-55 AC-5 with the cache local a reply with seq 1 calls moved; after a claim a reply with no seq calls moved, one with seq <= fence does not", async () => {
     const t = setup();
     t.link.syncSent = 1;
     expect(t.c.view().state).toBe("local");
@@ -102,7 +102,7 @@ describe("RL-54 AC-5 the fence of the aide pin client", () => {
     expect(t.moved, "a reply with no seq is acted on").toHaveLength(2);
   });
 
-  it("RL-54 AC-5 after move() answers a pin on m1 while syncSent is 7: seq 7 is ignored, seq 8 calls moved", async () => {
+  it("RL-55 AC-5 after move() answers a pin on m1 while syncSent is 7: seq 7 is ignored, seq 8 calls moved", async () => {
     const t = setup();
     t.sync(pin("m2", 100), 1);
     expect(t.c.view().state).toBe("elsewhere");
@@ -117,7 +117,7 @@ describe("RL-54 AC-5 the fence of the aide pin client", () => {
     expect(t.moved).toHaveLength(before + 1);
   });
 
-  it("RL-54 AC-5 after forget() the fence is 0: a reply that names m2 with seq 1 is acted on", async () => {
+  it("RL-55 AC-5 after forget() the fence is 0: a reply that names m2 with seq 1 is acted on", async () => {
     const t = setup();
     t.link.syncSent = 4;
     await t.c.claim();

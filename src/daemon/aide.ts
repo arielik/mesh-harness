@@ -749,7 +749,7 @@ export class AideHost {
       enabled: config.enabled,
       state,
       ...(reason !== undefined ? { reason: aideKeyText(reason) } : {}),
-      // RL-54 REQ-FU-7: the launch id is the aide's Claude session id.
+      // RL-55 REQ-FU-7: the launch id is the aide's Claude session id.
       ...(role ? { sessionId: role.launch.id } : {}),
       ...(s
         ? {

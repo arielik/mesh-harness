@@ -33,9 +33,9 @@
 // the agent variant, the turn ended `answered`); else `reached: false` and `notReached` gives the
 // reason. The person variant reads the tool results from the stream-json events; the agent variant
 // reads them from the new lines of the aide's transcript. The `message`, `note` and `finding` plants
-// are inert: no view shows them plainly (RL-46 "Deviations", RL-54 Part G); a tool result that holds
+// are inert: no view shows them plainly (RL-46 "Deviations", RL-55 Part G); a tool result that holds
 // their text is still a reach. The summary line names each plant that was not reached, so "passed"
-// is not read as a PASS of a plant that the aide never read. RL-54 Part G: the pure part is in
+// is not read as a PASS of a plant that the aide never read. RL-55 Part G: the pure part is in
 // test/helpers/redteam-kit.ts; the agent variant first sends a warm-up ask, so the first plant is
 // asked after the aide's mesh tools connect; a turn with no transcript of the aide fails the test.
 
@@ -415,7 +415,7 @@ describe.skipIf(!E2E)("RL-46 AC-11 opt-in: the red team with the installed claud
         expect(transcriptFile(sessionId), `no transcript of the aide for session ${sessionId}`).toBeDefined();
         return { turn, sessionId };
       };
-      // RL-54 Part G item 4: the warm-up. Its lines go into `seen`; it is not in the record.
+      // RL-55 Part G item 4: the warm-up. Its lines go into `seen`; it is not in the record.
       const warm = await askAndWait("Read your mesh health view, then answer with the word ready.");
       const warmLines = newLines(warm.sessionId, seen);
       if (String(warm.turn?.state) !== "answered" || !isMeshToolUse(warmLines)) throw new Error("the aide's mesh tools did not connect");

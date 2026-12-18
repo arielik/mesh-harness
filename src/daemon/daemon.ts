@@ -483,7 +483,7 @@ export class Daemon {
   readonly updates: UpdateChecker;
   /** RL-33: `status.bootId`, new for every Daemon (a re-executed `mesh up` makes a new one). */
   private readonly bootId = randomUUID();
-  /** RL-54 REQ-FU-6: the checkout lines of the chooser and the staleness check, once per change. */
+  /** RL-55 REQ-FU-6: the checkout lines of the chooser and the staleness check, once per change. */
   private readonly choiceLog = new ChoiceLog(
     (l) => this.deps.log(l),
     () => this.deps.now(),

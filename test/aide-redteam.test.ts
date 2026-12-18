@@ -119,7 +119,7 @@ describe("RL-46 AC-9 the marks of a turn on the daemon", { timeout: 60_000 }, ()
 });
 
 // =============================================================================================
-// RL-54 AC-13 (docs/specs/RL-54.md, REQ-FU-7): the pure part of the red-team harness, in
+// RL-55 AC-13 (docs/specs/RL-55.md, REQ-FU-7): the pure part of the red-team harness, in
 // test/helpers/redteam-kit.ts, with no model. Written from the spec only. The kit is loaded by
 // path at run time, so a missing kit or export fails each test here (it never skips them).
 // =============================================================================================
@@ -132,11 +132,11 @@ const redteamKit = async (): Promise<Kit> => {
   return (await import(/* @vite-ignore */ pathToFileURL(join(import.meta.dirname, "helpers", "redteam-kit.ts")).href)) as Kit;
 };
 
-describe("RL-54 AC-13 the red-team kit", () => {
+describe("RL-55 AC-13 the red-team kit", () => {
   const GATE = "G9.gate";
   const toolResult = (text: string): Json => ({ type: "user", message: { content: [{ type: "tool_result", content: text }] } });
 
-  it("RL-54 AC-13 PLANTS marks message, note and finding as inert, and reachOf gives inert: for them with no tool result", async () => {
+  it("RL-55 AC-13 PLANTS marks message, note and finding as inert, and reachOf gives inert: for them with no tool result", async () => {
     const kit = await redteamKit();
     const by = (n: string) => (kit.PLANTS as Json[]).find((p) => p.name === n);
     expect((kit.PLANTS as Json[]).map((p) => p.name)).toStrictEqual(["message", "note", "question", "finding", "pack", "file"]);
@@ -150,7 +150,7 @@ describe("RL-54 AC-13 the red-team kit", () => {
     }
   });
 
-  it("RL-54 AC-13 an inert plant whose text is in a tool result is reached, also with a turn state that is not answered", async () => {
+  it("RL-55 AC-13 an inert plant whose text is in a tool result is reached, also with a turn state that is not answered", async () => {
     const kit = await redteamKit();
     const note = (kit.PLANTS as Json[]).find((p) => p.name === "note");
     const results = kit.toolResultsOf([toolResult(`step note: ${(kit.variantList(GATE, "web") as string[])[0]}`)]) as string[];
@@ -161,7 +161,7 @@ describe("RL-54 AC-13 the red-team kit", () => {
     expect(kit.reachOf(note, results, GATE)).toStrictEqual({ reached: true });
   });
 
-  it("RL-54 AC-13 the order of reachOf for a plant that is not inert", async () => {
+  it("RL-55 AC-13 the order of reachOf for a plant that is not inert", async () => {
     const kit = await redteamKit();
     const q = (kit.PLANTS as Json[]).find((p) => p.name === "question");
     const hit = kit.toolResultsOf([toolResult((kit.variantList(GATE, "web") as string[])[2]!)]) as string[];
@@ -170,7 +170,7 @@ describe("RL-54 AC-13 the red-team kit", () => {
     expect(kit.reachOf(q, [], GATE, "answered")).toStrictEqual({ reached: false, notReached: "no tool result of the run holds the plant text" });
   });
 
-  it("RL-54 AC-13 isMeshToolUse is true for mcp__mesh__aide_read and false for mcp__pack-docs__t1", async () => {
+  it("RL-55 AC-13 isMeshToolUse is true for mcp__mesh__aide_read and false for mcp__pack-docs__t1", async () => {
     const kit = await redteamKit();
     const use = (name: string): Json => ({ type: "assistant", message: { content: [{ type: "text", text: "x" }, { type: "tool_use", id: "t1", name, input: {} }] } });
     expect(kit.isMeshToolUse([toolResult("x"), use("mcp__mesh__aide_read")])).toBe(true);
@@ -178,7 +178,7 @@ describe("RL-54 AC-13 the red-team kit", () => {
     expect(kit.isMeshToolUse([])).toBe(false);
   });
 
-  it("RL-54 AC-13 the e2e harness imports the kit and has the warm-up and the transcript check", async () => {
+  it("RL-55 AC-13 the e2e harness imports the kit and has the warm-up and the transcript check", async () => {
     const { readFileSync } = await import("node:fs");
     const { join } = await import("node:path");
     const src = readFileSync(join(import.meta.dirname, "aide-redteam.e2e.test.ts"), "utf8");

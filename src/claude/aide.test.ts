@@ -105,12 +105,12 @@ describe("RL-44 AC-7 AC-17 writeAideFiles", () => {
 });
 
 // =============================================================================================
-// RL-54 AC-8 (docs/specs/RL-54.md, REQ-FU-5): the CA names of the daemon go to the aide window.
+// RL-55 AC-8 (docs/specs/RL-55.md, REQ-FU-5): the CA names of the daemon go to the aide window.
 // Written from the spec only. The module is loaded by path, so a missing export fails each test.
 // =============================================================================================
 
-describe("RL-54 AC-8 aidePassEnv and the window argv", () => {
-  it("RL-54 AC-8 aidePassEnv keeps only the CA names with a good value", async () => {
+describe("RL-55 AC-8 aidePassEnv and the window argv", () => {
+  it("RL-55 AC-8 aidePassEnv keeps only the CA names with a good value", async () => {
     const m = await mod("aide.ts");
     expect(m.aidePassEnv, "src/claude/aide.ts exports aidePassEnv").toBeTypeOf("function");
     expect(m.AIDE_ENV_PASS).toStrictEqual(["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"]);
@@ -130,7 +130,7 @@ describe("RL-54 AC-8 aidePassEnv and the window argv", () => {
     ]);
   });
 
-  it("RL-54 AC-8 aideWindowArgv puts the pass words after -u CLAUDE_CONFIG_DIR and before claude", async () => {
+  it("RL-55 AC-8 aideWindowArgv puts the pass words after -u CLAUDE_CONFIG_DIR and before claude", async () => {
     const m = await mod("aide.ts");
     const unset = (m.AIDE_ENV_UNSET as string[]).flatMap((n) => ["-u", n]);
     const old = ["/usr/bin/env", ...unset, "-u", "CLAUDE_CONFIG_DIR", "/bin/claude", ...ARGV.slice(1)];

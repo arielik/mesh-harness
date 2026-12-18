@@ -254,7 +254,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
 
   let data: SessionsResponse = { sessions: [], messages: [] };
   let selected: string | undefined;
-  /** RL-54 REQ-FU-8: the cursor is on the `AIDE` row (after a move or the first-row default), so it follows a restart. */
+  /** RL-55 REQ-FU-8: the cursor is on the `AIDE` row (after a move or the first-row default), so it follows a restart. */
   let onAide = false;
   let status: string | undefined = upgradedPending ? upgradedLine(opts.version as string, undefined) : undefined;
   /** RL-33: the daemon's last status (version, update) and the open Ctrl+R confirm line. */
@@ -1266,7 +1266,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       const s = current();
       if (!s) return;
       if (key === "\r") {
-        // RL-54 REQ-FU-8: Enter on an ended aide goes to the live aide, if there is one.
+        // RL-55 REQ-FU-8: Enter on an ended aide goes to the live aide, if there is one.
         const target = isAide(s) && s.state === "ended" ? aideSession() : s;
         if (!target) status = `the aide is ${aide?.state ?? "unknown"}`;
         else {

@@ -131,7 +131,7 @@ export class As {
   gone = new Set<string>();
   claudeV: string | undefined = CLAUDE_V;
   claudeVersionCalls = 0;
-  /** RL-54 AC-7: each `paneText` call (the pane it read), in order. */
+  /** RL-55 AC-7: each `paneText` call (the pane it read), in order. */
   paneReads: string[] = [];
   binDir!: string;
   private panes = 900;
@@ -139,7 +139,7 @@ export class As {
   get w() {
     return this.k.w;
   }
-  /** RL-54 AC-7: the pane that the next `openAideWindow` call gives. */
+  /** RL-55 AC-7: the pane that the next `openAideWindow` call gives. */
   nextPane(): string {
     return `%${this.panes + 1}`;
   }
@@ -346,7 +346,7 @@ export class As {
   }
 
   /**
-   * The role session ends (a `SessionEnd`: a crash when the daemon did not ask for it). RL-54 AC-3:
+   * The role session ends (a `SessionEnd`: a crash when the daemon did not ask for it). RL-55 AC-3:
    * the default reason is `other`; `prompt_input_exit` (the person's own exit) is a stop.
    */
   async end(a: Sup, reason = "other"): Promise<void> {

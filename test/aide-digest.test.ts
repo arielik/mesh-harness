@@ -1431,12 +1431,12 @@ describe("RL-47 AC-19 mesh skill --aide", () => {
   });
 });
 
-// RL-54 AC-1 (docs/specs/RL-54.md, REQ-FU-1), the digest part: after the person's own exit
+// RL-55 AC-1 (docs/specs/RL-55.md, REQ-FU-1), the digest part: after the person's own exit
 // (`prompt_input_exit`) the digest send gate answers `wait` with the stopped reason and opens no
 // window; the next ask starts the aide. Written from the spec only. (The spec puts AC-1 in
 // test/aide-session.test.ts; this part needs the digest kit, so it is here.)
-describe("RL-54 AC-1 a digest after the person's own exit", { timeout: 120_000 }, () => {
-  it("RL-54 AC-1 the digest waits with the stopped reason, no window opens, then an ask opens one", async () => {
+describe("RL-55 AC-1 a digest after the person's own exit", { timeout: 120_000 }, () => {
+  it("RL-55 AC-1 the digest waits with the stopped reason, no window opens, then an ask opens one", async () => {
     await firstLook();
     const x = d as Dg;
     await x.s.end(x.a as NonNullable<Dg["a"]>, "prompt_input_exit");

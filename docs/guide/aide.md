@@ -144,7 +144,7 @@ and that server has the daemon's environment. So start tmux, or `mesh run`, once
 
 The aide window takes the environment of the tmux server, not the environment of the daemon. Only
 `CLAUDE_CONFIG_DIR` and three CA names follow the daemon: `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and
-`SSL_CERT_DIR` (from 0.1.74; the daemon log names them, never their values). For any other variable
+`SSL_CERT_DIR` (from 0.1.75; the daemon log names them, never their values). For any other variable
 (a proxy, a token for the `inherit` of a pack), set it on the tmux server, then restart the aide:
 `tmux set-environment -g NAME VALUE`, then `mesh aide restart`. A name set only in the daemon's
 service unit does not reach the aide.
@@ -195,7 +195,7 @@ asked for that long. The next question starts it again.
 
 **Crashes.** When the aide ends and the daemon did not end it, this is a crash: it starts again in
 1 minute, then after 5 and 15 minutes. After 4 crashes within an hour the aide is `down` and stays
-down until you run `mesh aide start`. From 0.1.74, when the person ends it in its window at the
+down until you run `mesh aide start`. From 0.1.75, when the person ends it in its window at the
 prompt (Ctrl+C two times, or Ctrl+D; Claude's end reason `prompt_input_exit`), this is a stop, not a
 crash: the aide is `stopped` (`ended by you in its window at <hh:mm> UTC`), and it does not start
 again until the next question or `mesh aide start`. A digest does not start it. Closing its window,

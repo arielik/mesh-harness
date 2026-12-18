@@ -723,7 +723,7 @@ interface Pick {
 
 /**
  * The newest release the hub gate allows (`force` skips it): the daemon's fresh `target`, else a
- * check of our own. RL-54 REQ-FU-2: a fresh `held` answer of the daemon is checked again with a
+ * check of our own. RL-55 REQ-FU-2: a fresh `held` answer of the daemon is checked again with a
  * fresh hub version (the daemon's can be up to an hour old); offline, the daemon's answer stays.
  */
 async function pickTarget(run: Run, o: { installed: string; status: DaemonStatus | undefined; base: string; force: boolean }): Promise<Pick> {

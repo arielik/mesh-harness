@@ -974,9 +974,9 @@ describe("RL-47 AC-18 the state line and a digest turn", () => {
   }
 });
 
-// RL-54 AC-14 (docs/specs/RL-54.md, REQ-FU-8): followAide. Written from the spec only. The export
+// RL-55 AC-14 (docs/specs/RL-55.md, REQ-FU-8): followAide. Written from the spec only. The export
 // is read at run time, so a missing export fails the test.
-describe("RL-54 AC-14 followAide", () => {
+describe("RL-55 AC-14 followAide", () => {
   const aide = (sid: string, state: Session["state"]): Session => ({ ...base(sid, { state }), role: "aide" }) as Session;
   type Follow = (list: readonly Session[], selected: string | undefined, onAide: boolean) => string | undefined;
   const followAide = (): Follow => {
@@ -985,7 +985,7 @@ describe("RL-54 AC-14 followAide", () => {
     return f as Follow;
   };
 
-  it("RL-54 AC-14 the old aide ended and a new live aide: onAide true gives the new id, false the old id, no live aide the old id", () => {
+  it("RL-55 AC-14 the old aide ended and a new live aide: onAide true gives the new id, false the old id, no live aide the old id", () => {
     const old = aide("aide-old", "ended");
     const neu = aide("aide-new", "idle");
     expect(groupOf(old)).not.toBe("AIDE");

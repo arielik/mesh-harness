@@ -15,7 +15,7 @@ import { expectedHookKinds, meshHookGroup, type HookTarget } from "./installer.t
  */
 export const AIDE_ENV_UNSET = ["MESH_STEP", "MESH_RUN", "MESH_AUTOPILOT", "MESH_AIDE", "CLAUDE_PID"] as const;
 
-/** RL-54 REQ-FU-4: the start of the status reason while the supervised aide starts in its pane. */
+/** RL-55 REQ-FU-4: the start of the status reason while the supervised aide starts in its pane. */
 export const AIDE_STARTING_PREFIX = "Claude is starting in pane";
 
 /** The aide's command line (C-9). `dir` is `<stateDir>/aide`; `--model` only when a model is set. */
@@ -45,13 +45,13 @@ export function aideArgv(config: { claudeBin: string; model?: string | undefined
 }
 
 /**
- * RL-54 REQ-FU-5: the daemon's own variables that the aide window gets. Each value is a path of CA
+ * RL-55 REQ-FU-5: the daemon's own variables that the aide window gets. Each value is a path of CA
  * certificates, not a secret, and changes no program that runs. Any other variable comes from the
  * tmux server (`tmux set-environment -g NAME VALUE`).
  */
 export const AIDE_ENV_PASS = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"] as const;
 
-/** RL-54 REQ-FU-5: the `[name, value]` pairs of `AIDE_ENV_PASS` that `env` has with a good value. Pure. */
+/** RL-55 REQ-FU-5: the `[name, value]` pairs of `AIDE_ENV_PASS` that `env` has with a good value. Pure. */
 export function aidePassEnv(env: Record<string, string | undefined>): [string, string][] {
   const out: [string, string][] = [];
   for (const n of AIDE_ENV_PASS) {
@@ -66,7 +66,7 @@ export function aidePassEnv(env: Record<string, string | undefined>): [string, s
  * server's environment, not the daemon's, so `env` removes the names of `AIDE_ENV_UNSET` there.
  * `configDirEnv` is the daemon's own `CLAUDE_CONFIG_DIR`: when set, the window gets the same value;
  * when undefined or empty, `env` removes it, so Claude uses `~/.claude` and `~/.claude.json`.
- * RL-54 REQ-FU-5: `pass` (from `aidePassEnv`) gives the daemon's CA variables to the window. A name
+ * RL-55 REQ-FU-5: `pass` (from `aidePassEnv`) gives the daemon's CA variables to the window. A name
  * that the daemon does not have keeps the tmux server's value.
  */
 export function aideWindowArgv(argv: readonly string[], claudeAbs: string, envBin: string, configDirEnv: string | undefined, pass: readonly (readonly [string, string])[] = []): string[] {

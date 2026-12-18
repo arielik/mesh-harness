@@ -40,7 +40,7 @@ const STOPPED_ASK = "the aide was stopped";
 /** RL-47 A8: the stop reasons of the person's own stops with no supervised launch live. */
 export const STOPPED_BY_PERSON = "stopped by mesh aide stop";
 export const TURNED_OFF = "the aide was turned off";
-/** RL-54 REQ-FU-1: the person ended the aide in its window (`prompt_input_exit`): a stop, not a crash. */
+/** RL-55 REQ-FU-1: the person ended the aide in its window (`prompt_input_exit`): a stop, not a crash. */
 export const ENDED_BY_PERSON = "ended by you in its window at ";
 const PERSON_EXIT = "prompt_input_exit";
 const ENDED_IN_WINDOW = "the aide was ended in its window";
@@ -52,7 +52,7 @@ export const DIGEST_LOST_AT_RESTART = "the daemon restarted before the digest wa
 export const DIGEST_DELIVER_MS = 2 * MIN;
 /** RL-47 REQ-DG-5 send gate 3: a person turn ended this recently. */
 const PERSON_FIRST_MS = 2 * MIN;
-/** RL-54 REQ-FU-4: `status` reads the pane of a starting aide at most once in this long. */
+/** RL-55 REQ-FU-4: `status` reads the pane of a starting aide at most once in this long. */
 const STATUS_PANE_MS = 2_000;
 /** RL-48 REQ-PIN-8: a bound aide ends at the latest this long after the pin moved away. */
 const MOVE_END_MS = 2 * MIN;
@@ -110,7 +110,7 @@ export interface SupervisorDeps {
   held?(): boolean;
   /** RL-48 REQ-PIN-7: the claim of the aide pin before a start (check P); absent: go on. */
   claimPin?(): Promise<PinClaim>;
-  /** RL-54 REQ-FU-4: the reconcile's pane check of the launching sessions; absent: no read. */
+  /** RL-55 REQ-FU-4: the reconcile's pane check of the launching sessions; absent: no read. */
   checkLaunches?(): Promise<void>;
 }
 
@@ -186,7 +186,7 @@ export class AideSupervisor {
   private lastMove: AidePin | undefined;
   /** RL-48: one per wait for an idle moment after a move (the 2-minute timer belongs to one). */
   private moveSeq = 0;
-  /** RL-54 REQ-FU-4: when `status` last called `checkLaunches` (the reconcile does not set it). */
+  /** RL-55 REQ-FU-4: when `status` last called `checkLaunches` (the reconcile does not set it). */
   private statusPaneAt: number | undefined;
   /** RL-47: the daemon's digests hear when a digest ask's turn runs (the paste). */
   onDigestRunning: ((turn: number, at: number) => void) | undefined;
@@ -399,7 +399,7 @@ export class AideSupervisor {
     // Step 2: the window.
     const envBin = resolveOnPath("env") ?? "/usr/bin/env";
     const cfg = process.env.CLAUDE_CONFIG_DIR;
-    // RL-54 REQ-FU-5: the daemon's CA variables (names only in the log, never values).
+    // RL-55 REQ-FU-5: the daemon's CA variables (names only in the log, never values).
     const pass = aidePassEnv(process.env);
     if (pass.length > 0) this.deps.log(`aide: the window gets ${pass.map(([n]) => n).join(", ")} from the daemon`);
     let win: { pane: string; tmuxSocket?: string | undefined; warning?: string | undefined };
@@ -430,7 +430,7 @@ export class AideSupervisor {
   }
 
   /**
-   * RL-54 REQ-FU-4: while a supervised launch starts and its placeholder does not show the trust
+   * RL-55 REQ-FU-4: while a supervised launch starts and its placeholder does not show the trust
    * question yet, the status runs the reconcile's pane check, at most once each 2 s.
    */
   private async statusPaneCheck(): Promise<void> {
@@ -591,7 +591,7 @@ export class AideSupervisor {
     const why = s?.endedReason ?? "ended";
     const sess = this.sess(true) as AideSessionStore;
     if (why === PERSON_EXIT) {
-      // RL-54 REQ-FU-1: the person's own exit at the prompt is a stop: no crash, no restart.
+      // RL-55 REQ-FU-1: the person's own exit at the prompt is a stop: no crash, no restart.
       sess.setEndReason(l.id, `ended by the person (${PERSON_EXIT})`);
       this.failRunning(l.id, ENDED_IN_WINDOW);
       this.dropQueued(ENDED_IN_WINDOW);
@@ -1249,7 +1249,7 @@ export class AideSupervisor {
           out.startedAt = ph.startedAt;
         }
         if (ph?.state === "needs_you" && ph.needs === "dialog") reason = `waiting at Claude's folder trust question in pane ${String(e?.pane ?? ph.pane)}; answer it: mesh aide`;
-        // RL-54 REQ-FU-4: the hint also before the daemon sees the question on screen.
+        // RL-55 REQ-FU-4: the hint also before the daemon sees the question on screen.
         else if (sup && e?.pane) reason = `${AIDE_STARTING_PREFIX} ${e.pane}; if Claude asks to trust the folder, answer it: mesh aide`;
       } else if (this.downReason !== undefined) {
         out.state = "down";

@@ -1640,11 +1640,11 @@ describe("RL-47 AC-18 the notice and a digest turn", () => {
   });
 });
 
-// RL-54 AC-15 (docs/specs/RL-54.md, REQ-FU-8): the cursor follows the aide after a restart. Written
+// RL-55 AC-15 (docs/specs/RL-55.md, REQ-FU-8): the cursor follows the aide after a restart. Written
 // from the spec only. The TUI runs with env {} (not inside tmux), so Enter on a session with a pane
 // gives the status `not inside tmux; run: tmux attach \; switch-client -t <pane>`: that is the
 // recorded jump, and no tmux server is reached.
-describe("RL-54 AC-15 the TUI cursor after an aide restart", () => {
+describe("RL-55 AC-15 the TUI cursor after an aide restart", () => {
   beforeEach(() => {
     restore = [];
   });
@@ -1657,7 +1657,7 @@ describe("RL-54 AC-15 the TUI cursor after an aide restart", () => {
     await sleep(80);
   };
 
-  it("RL-54 AC-15 Enter goes to the new aide after a restart; after the person moves the cursor, a second restart leaves it there", async () => {
+  it("RL-55 AC-15 Enter goes to the new aide after a restart; after the person moves the cursor, a second restart leaves it there", async () => {
     const sessions: Session[] = [role("aide-1", "%9"), work];
     const f = aideFake({ sessions });
     const { t, stop } = await start(f);
@@ -1697,7 +1697,7 @@ describe("RL-54 AC-15 the TUI cursor after an aide restart", () => {
     }
   });
 
-  it("RL-54 AC-15 Enter on an ended aide row with no live aide says the aide is stopped and makes no jump", async () => {
+  it("RL-55 AC-15 Enter on an ended aide row with no live aide says the aide is stopped and makes no jump", async () => {
     const sessions: Session[] = [role("aide-1", "%9"), work];
     const f = aideFake({ sessions, view: { enabled: true, state: "stopped", turnsToday: 1, packs: [], openProposals: 0 } });
     const { t, stop } = await start(f);
