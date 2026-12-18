@@ -864,6 +864,9 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
     const paths = (doc as { paths: Record<string, unknown> }).paths;
     delete paths["/v1/machines/{id}/aide"];
     delete paths["/v1/machines/{id}/aide/release"];
+    // RL-51 AC-9 adds the optional `escalations` to the body of POST /v1/steps/{id}/review and nothing else.
+    const review = paths["/v1/steps/{id}/review"] as { post: { requestBody: { content: Record<string, { schema: { properties: Record<string, unknown> } }> } } };
+    delete review.post.requestBody.content["application/json"]?.schema.properties.escalations;
     const { createHash } = await import("node:crypto");
     expect(createHash("sha256").update(JSON.stringify(doc)).digest("hex")).toBe(BEFORE);
   });
@@ -875,6 +878,8 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
     after.splice(after.indexOf("profile-fit") + 1, 0, "proposed-by");
     // RL-48 REQ-PIN-6 adds `aide-pin` (sorted: after `agent-runs`).
     after.splice(after.indexOf("agent-runs") + 1, 0, "aide-pin");
+    // RL-51 AC-9 adds `debrief-split` (sorted: after `debrief-sla`).
+    after.splice(after.indexOf("debrief-sla") + 1, 0, "debrief-split");
     expect([...HUB_FEATURES]).toEqual(after);
   });
 });
