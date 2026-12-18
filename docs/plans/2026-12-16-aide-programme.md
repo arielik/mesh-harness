@@ -174,3 +174,6 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
   first); ghost-arthas daemon 0.1.72; ghost2-arthas not upgraded. `mesh runs` shows G160.deputy and
   G161.deputy ran in `v6worktree/vpc-node-agent` at b0a478c (confirmed: both ended 23 h before the
   upgrade). Open: the first vpc-node-agent run on 0.1.72 must name `~/vpc-devel/vpc-node-agent`; mesh-ai reports it.
+- Owner 2026-12-18: fix follow-ups 1-8 as one release (RL-53, `feat/aide-followups`, 0.1.73); in parallel
+  the guide "standalone or joined to a team hub" (`feat/docs-solo-team`) and a Claude doc for an
+  internal colleague who joins the team mesh through Kanidm. Run `wf_184bb652-1fb`.
