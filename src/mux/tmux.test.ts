@@ -73,6 +73,8 @@ describe.skipIf(!haveTmux)("tmux adapter (real tmux)", () => {
     const pane = await newSession("rl57pid", { name: "pid", cwd: tmpdir(), argv: ["cat"] }, o);
     const pid = await panePid(pane, o);
     expect(pid).toBeGreaterThan(0);
+    // Right after new-session the pane's process can still be the forked tmux server, before its exec.
+    for (let i = 0; i < 100 && (await paneCurrentCommand(pane, o)) !== "cat"; i++) await new Promise((r) => setTimeout(r, 20));
     if (existsSync(`/proc/${pid}/comm`)) expect(readFileSync(`/proc/${pid}/comm`, "utf8").trim()).toBe("cat");
     expect(await paneCurrentCommand(pane, o)).toBe("cat");
     expect(await panePid("%9999", o)).toBeUndefined();
