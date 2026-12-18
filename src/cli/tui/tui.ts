@@ -17,6 +17,8 @@ import {
   cleanLine,
   confirmFits,
   confirmTooLongText,
+  followAide,
+  groupOf,
   hubHost,
   hubOrigin,
   instructionConfirmText,
@@ -252,6 +254,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
 
   let data: SessionsResponse = { sessions: [], messages: [] };
   let selected: string | undefined;
+  /** RL-54 REQ-FU-8: the cursor is on the `AIDE` row (after a move or the first-row default), so it follows a restart. */
+  let onAide = false;
   let status: string | undefined = upgradedPending ? upgradedLine(opts.version as string, undefined) : undefined;
   /** RL-33: the daemon's last status (version, update) and the open Ctrl+R confirm line. */
   let daemonStatus: DaemonStatus | undefined;
@@ -402,7 +406,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       return write(renderGoals(goals, { width: out.columns ?? 100, height: out.rows ?? 30, header, status, ...extra }));
     }
     const list = ordered(data.sessions);
-    if (!list.some((s) => s.sid === selected)) selected = list[0]?.sid;
+    selected = followAide(list, selected, onAide);
+    if (!list.some((s) => s.sid === selected)) {
+      selected = list[0]?.sid;
+      onAide = list[0] !== undefined && groupOf(list[0]) === "AIDE";
+    }
     const lines = render({
       sessions: data.sessions,
       messages: data.messages,
@@ -472,7 +480,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const list = ordered(data.sessions);
     if (list.length === 0) return;
     const i = Math.max(0, list.findIndex((s) => s.sid === selected));
-    selected = list[Math.min(list.length - 1, Math.max(0, i + delta))]?.sid;
+    const next = list[Math.min(list.length - 1, Math.max(0, i + delta))];
+    selected = next?.sid;
+    onAide = next !== undefined && groupOf(next) === "AIDE";
     draw();
   };
 
@@ -1256,8 +1266,13 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       const s = current();
       if (!s) return;
       if (key === "\r") {
-        const r = await jump(s, opts.env, leave, enter);
-        status = r.message || undefined;
+        // RL-54 REQ-FU-8: Enter on an ended aide goes to the live aide, if there is one.
+        const target = isAide(s) && s.state === "ended" ? aideSession() : s;
+        if (!target) status = `the aide is ${aide?.state ?? "unknown"}`;
+        else {
+          const r = await jump(target, opts.env, leave, enter);
+          status = r.message || undefined;
+        }
         draw();
       } else if (key === "a") {
         const order = ["nudge", "chain", "off"] as const;

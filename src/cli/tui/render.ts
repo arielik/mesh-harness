@@ -24,6 +24,18 @@ export function groupOf(s: Session): Group {
   return isAide(s) && s.state !== "ended" ? "AIDE" : sessionStage(s);
 }
 
+/**
+ * RL-54 REQ-FU-8: after an aide restart, a cursor that was on the `AIDE` row (`onAide`) goes to the
+ * new live aide. Else, or with no live aide, it stays on `selected`. Pure.
+ */
+export function followAide(list: readonly Session[], selected: string | undefined, onAide: boolean): string | undefined {
+  if (!onAide) return selected;
+  const cur = selected === undefined ? undefined : list.find((s) => s.sid === selected);
+  if (cur && groupOf(cur) === "AIDE") return selected;
+  const live = list.find((s) => groupOf(s) === "AIDE");
+  return live ? live.sid : selected;
+}
+
 /** Sessions in display order (the order the cursor moves through). */
 export function ordered(sessions: readonly Session[]): Session[] {
   const rank = (s: Session) => GROUP_ORDER.indexOf(groupOf(s));
