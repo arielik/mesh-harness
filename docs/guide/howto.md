@@ -44,7 +44,7 @@ To keep the daemon running: `mesh up --install`, then run the command it prints 
 
 ```bash
 mesh run payments-api payments-web   # tmux session "mesh": window 0 = the list, one Claude per repo
-mesh                                 # the list (also: mesh tui)
+mesh                                 # the list (also: mesh tui); from any terminal, see below
 ```
 
 ```
@@ -58,7 +58,7 @@ WORKING (1)
 IDLE (1)
   ○ —           docs              done: Updated the README                        12k    9m
 
-⏎ jump · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · …
+⏎ jump · N new · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · …
 ```
 
 Each column has a fixed width; STATUS takes the rest of the line. NAME is the name you gave
@@ -72,6 +72,13 @@ none. When the terminal is narrow, columns drop from the right; NAME, STATUS and
   `mesh watch <step>` from a shell, see [watch a headless run](concepts.md#watch-a-headless-run)).
   A Claude stopped with Ctrl+Z shows as `suspended (Ctrl+Z) in %N`: its pane shows whatever runs in
   that shell now, so ⏎ tells you to run `fg` there instead of jumping, and mesh types nothing into it.
+- **N** (shift-n; `n` still looks for a next step) starts a new Claude Code session. A picker opens at
+  the folder you started `mesh` in: `.` (start here), `..`, then its subfolders, git checkouts marked
+  `git`. Type to filter (a filter that starts with `.` shows hidden folders), ↑↓ move, → or Tab opens
+  a folder, ← (or Backspace on an empty filter) goes up, ⏎ starts, `N` or Esc closes. mesh makes a tmux
+  session named `<folder>-<random>` (`payments-api-k3x9`) that runs `claude` in that folder, lists it at
+  once and switches you to it; `prefix + m` comes back. When Claude will ask whether you trust the
+  folder, the status line says so. Outside tmux it does not switch and prints `tmux attach -t <name>`.
 - **x** kills a suspended session's Claude after you press `y` (any other key cancels). Its
   conversation stays: `claude --resume <id>` brings it back.
 - **s** sends a message. It is typed into an idle session, or handed over when the session's turn ends.
@@ -90,6 +97,8 @@ mesh ls -o name,repo,model,ctx,status          # the list with these columns, li
 mesh -o name,repo,dir,status,ctx,age           # the live list with these columns, for this run
 mesh say payments-web "yes, keep v1 until March"
 mesh jump payments-api
+mesh new ~/src/payments-api                    # claude there, in a new tmux session payments-api-k3x9
+mesh new . --no-switch                         # start it, stay here (prints: Attach with: tmux attach -t …)
 mesh kill                                      # the suspended (Ctrl+Z) sessions
 mesh watch G17.api                             # follow a headless run's activity (read-only)
 mesh kill twin-9b                              # kill one, after a y (--yes: no question)
@@ -104,6 +113,22 @@ The columns: `name`, `repo`, `dir` (the folder, cut at the start), `step`, `labe
 autopilot `chain`, `bg`, labels) goes at the start of STATUS.
 
 Sessions you start yourself with `claude` show up too. With the hooks installed, jump and say work for them.
+
+**Start `mesh` from any terminal** (0.1.76 and later). Outside tmux, `mesh` puts itself in tmux: it makes
+the tmux session `mesh` (or reuses it), runs the list in its window `mesh`, and attaches your terminal,
+so ⏎ and `prefix + m` work at once. `prefix + d` detaches; `mesh` again returns to the same list (it
+never starts a second one). Inside tmux nothing changes. To keep the list in place, as before:
+
+```bash
+mesh --no-tmux                 # this run only
+MESH_TMUX=off mesh             # same, from the environment
+mesh setup --tui-tmux off      # always (daemon.json: "tuiTmux": false)
+mesh --session work            # use the tmux session "work" instead of "mesh"
+```
+
+Without tmux installed the list runs in place and its first status line says that jump and `N` need
+tmux. If tmux fails to start, `mesh` prints `mesh: could not start tmux (…); running without it` and
+opens the list in place.
 
 **When a new mesh is out** (0.1.51 and later), a green line appears above the key hints, on every panel:
 
