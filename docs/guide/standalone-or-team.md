@@ -54,7 +54,8 @@ session list works ([operations](operations.md#privacy-switches)).
 You need two values from your hub admin:
 
 - **The hub URL**, for example `https://hub.example.com`. This page uses that placeholder. The real
-  value is the `url:` in the hub's `mesh-hub.yaml`; your hub admin gives it to you.
+  value is the hub's public URL (`url:` in the hub's `mesh-hub.yaml`, or `MESH_HUB_URL` in the
+  hub's environment); your hub admin gives it to you.
 - **How you log in**: a personal token (provider kind `token`), or an identity provider (provider
   kind `oidc`, for example Kanidm). For OIDC, the admin also tells you the provider id, if the hub
   has more than one.
@@ -99,20 +100,31 @@ When you are joined, the hub keeps and shows to the team:
   see the team form (`mesh attention --team`).
 - **Pulses, runs and debriefs** (`mesh pulse`, `mesh runs`, `mesh debriefs`): scheduled work that the
   hub assigns to runner machines.
-- **The aide pin**: one aide across all your machines, not one per machine
-  ([one aide per person](aide.md#one-aide-per-person)). `mesh setup --aide-scope machine` gives one
+- **The aide pin**: when the hub has the feature `aide-pin`, one aide across all your machines, not
+  one per machine ([one aide per person](aide.md#one-aide-per-person)). With an older hub, each
+  daemon has its own aide. `mesh setup --aide-scope machine` gives one
   machine its own aide.
 - **The event log and the web dashboard** at the hub URL: the Live page, the Goals board and the
   Mine page.
 
 ### What stays on your machine
 
-- Prompt text, agent output and transcripts. mesh never sends them.
+- Prompt text and full transcripts. mesh never sends them.
 - Sessions that hold no step: what the hub sees depends on your share level
-  (`mesh setup --share-sessions steps|me|all`, default `me` for new setups). See
+  (`mesh setup --share-sessions steps|me|all`, default `me` for new setups). Their folders, tmux
+  panes and process ids stay on your machine. The daemon always sends a session that holds a step
+  in full, with its folder, tmux pane and process id. See
   [what the hub sees](install.md#what-the-hub-sees).
-- Folders, tmux panes and process ids of your sessions.
 - The aide's notes and standing instructions.
+
+A step sends some of its work to the hub on purpose, and the team can read it there:
+
+- the `mesh_done` summary and record, questions and `mesh say` messages;
+- artifacts that `mesh_artifact` stores (reports, reviews, transcripts);
+- the tail of a headless run that ends without `mesh_done`, or that `mesh stop` ends: the last
+  assistant texts, errors and stderr, with secrets redacted, stored as a `transcript` artifact.
+
+See [artifacts](concepts.md#artifacts).
 
 Three settings are your consent. They are off or narrow until you change them:
 
@@ -122,7 +134,8 @@ Three settings are your consent. They are off or narrow until you change them:
 | `mesh setup --team-offers on` | off | a service that acts for a teammate (a dashboard) may offer steps to this machine; you accept or decline each one |
 | `mesh setup --remote-stop on` | off | the goal's owner, an approver or an admin may stop your sessions |
 
-`mesh status` prints the last two (`remote stops: off · team offers: off`).
+`mesh status` prints the last two (`remote stops: off · team offers: off`). After you change the
+share level or one of these settings, restart the daemon.
 
 ### When the hub is down
 
@@ -161,21 +174,35 @@ The hub admin runs the hub (see [install](install.md#installing-a-team-hub),
 1. **Give the person access.**
    - With a `token` provider: for a new hub, `mesh hub init --users <name>,<name>` writes
      `mesh-hub.yaml` and prints one token per person (the file keeps only the token's sha256). For a
-     hub that runs, add `{ name: <name>, token_sha256: <sha256 of a new token> }` to the provider's
-     `users:` and restart the hub. Give the token to the person on a safe channel.
+     hub that runs, make a new token and its sha256:
+
+     ```bash
+     token=$(openssl rand -hex 32)
+     printf %s "$token" | sha256sum     # the first field is the sha256
+     ```
+
+     Add `{ name: <name>, token_sha256: <sha256> }` to the provider's `users:` and restart the hub.
+     Give the token to the person on a safe channel.
    - With an `oidc` provider: the person must be able to sign in to the identity provider for the
      hub's OAuth2 client. In Kanidm, the client's scope map names a group; put the person in that
      group (for example `kanidm group add-members <group> <person>`). Use the group names your
      Kanidm admin gave you. Do not invent them.
 2. **Give roles, if necessary.** Every person who logs in is a `member`. The provider's `roles:`
-   mapping makes members of an IdP group `approver` or `admin` (see [auth](auth.md)). The hub reads
-   the groups again at each login.
-3. **Give the person the hub URL** (the `url:` of `mesh-hub.yaml`) and, if the hub has more than one
+   mapping makes members of a group `approver` or `admin` (see [auth](auth.md)). For an `oidc`
+   provider, the groups come from the identity provider, and the hub reads them again at each
+   login. For a `token` provider, the groups come from `groups:` in the person's `users:` entry.
+   `bootstrap_admins` also makes a person `admin`.
+3. **Give the person the hub URL** (`url:` in `mesh-hub.yaml`, or `MESH_HUB_URL`) and, if the hub has more than one
    provider, the provider id (the `id:` of the provider).
 
 For an OIDC provider, the identity provider must accept the redirect address
 `<hub url>/auth/<provider id>/callback`. With the Kanidm preset, the hub asks for the scopes
-`openid profile email groups` and removes the `@domain` part of each group name.
+`openid profile email groups` and removes the `@domain` part of each group name. The Kanidm scope
+map must grant the `groups` scope. If it does not, the hub gets no groups and gives no roles.
+
+A public OAuth2 client needs no secret. A confidential client (the default of
+`kanidm system oauth2 create`) needs `client_secret_env: <VAR>`; the hub reads the secret from the
+variable `<VAR>` in its environment ([operations](operations.md#configuration-from-the-environment)).
 
 A provider block for Kanidm, with placeholders:
 
@@ -189,6 +216,7 @@ auth:
       preset: kanidm
       issuer: https://idm.example.com/oauth2/openid/<client name>
       client_id: <client name>
+      client_secret_env: <VAR>          # a confidential client only
       roles:
         approver: [<approver group>]
         admin: [<admin group>]
