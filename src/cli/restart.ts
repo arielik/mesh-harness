@@ -90,6 +90,7 @@ export function parsePrompt(screen: string): PromptState {
 }
 
 /** SGR escape sequences (`ESC [ … m`). */
+// eslint-disable-next-line no-control-regex -- matching ESC is the point
 const SGR = /\x1b\[([0-9;]*)m/g;
 
 /** A line without its SGR codes. */
