@@ -4,6 +4,7 @@ export { dispatch, usage, webRootFor, type Command } from "./commands.ts";
 export { loadConfig, NotSetUp, parseArgs, paths, stdio, type Io } from "./context.ts";
 export { exitQuietlyOnClosedPipe } from "./pipes.ts";
 export { meshCommands, type CliEnv } from "./mesh-commands.ts";
+export { listFolders, newCommand, sessionNameFor, startFolderSession, type FolderEntry, type StartFolderResult } from "./new-session.ts";
 export { installService, launchdPlist, systemdUnit, type ServiceSpec } from "./service.ts";
 export { hubInit } from "./hub-commands.ts";
 export { checkReexecReady, processReexecDeps, reexec, ReexecNotReady, selfArgv, type ReexecDeps } from "./reexec.ts";
