@@ -5,7 +5,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { homedir, hostname } from "node:os";
 import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { claudeVersion, computeHarness, readAgentFiles, run as runCommand, scanWorkflowRuns, type HeadlessRunner, type RunResult } from "../claude/index.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
@@ -26,7 +26,6 @@ import {
   findSession,
   needsLabel,
   pickSession,
-  repoMatches,
   sessionLabel,
   sessionName,
   agentFileHash,
@@ -100,7 +99,23 @@ import { MESSAGE_TTL_MS, planDelivery } from "./delivery.ts";
 import { commonDir, findGitDir, findRepoRoot, headCommit, remoteNameForCwd, repoForCwd } from "./git.ts";
 import { checkoutKey, initialLabels } from "./labels.ts";
 import { HubLink, HubRpcError, type LinkMode, type LinkStatus, readError } from "./hub-link.ts";
-import { findCheckouts, REPO_SCAN_MS, repoInventory, scanRepos } from "./repos.ts";
+import {
+  checkoutBehind,
+  checkoutMap,
+  checkStale,
+  chooseCheckout,
+  findCheckouts,
+  mappedCheckouts,
+  orderCheckouts,
+  REPO_SCAN_MS,
+  repoInventory,
+  scanRepos,
+  STALE_CHECKOUT_DEFAULT,
+  type CheckoutChoice,
+  type CheckoutMap,
+  type FoundCheckout,
+  type StaleCheckout,
+} from "./repos.ts";
 import { UpdateChecker, type UpdateOptions } from "./update-check.ts";
 import { HeadlessRuns } from "./runs.ts";
 import { accrue, finalPending, withHeld } from "../core/state-time.ts";
@@ -201,7 +216,10 @@ export interface DaemonDeps {
   claudeBin?: string;
   /** RL-1: the absolute command that starts this mesh, for the run's `mcp.json`. */
   meshCommand?: string[];
-  /** RL-1: the checkout of a repo on this machine (default: the first under workspaceRoots). */
+  /**
+   * RL-1: the checkout of a repo on this machine (tests). Default (RL-52): the best-ranked checkout
+   * under workspaceRoots, or the daemon.json `checkouts` map (`chooseCheckout`).
+   */
   findCheckout?(repo: string): string | undefined;
   /** RL-26: send one key to a tmux pane (a session's interrupt key). Without it nothing is sent. */
   sendKey?(pane: string, key: string, server: { socketPath?: string | undefined }): Promise<boolean>;
@@ -444,7 +462,9 @@ export class Daemon {
    * MM-1: the last scan of the workspace roots, redone at most every REPO_SCAN_MS. RL-5: with the
    * agent files and the checkouts of that scan; `seq` counts scans.
    */
-  private repoScan: { at: number; repos: Repo[]; agents: AgentReport[]; checkouts: { dir: string; repo: Repo | undefined }[]; seq: number } | undefined;
+  private repoScan: { at: number; repos: Repo[]; agents: AgentReport[]; checkouts: FoundCheckout[]; seq: number } | undefined;
+  /** RL-52 REQ-CK-5: the valid entries of the daemon.json `checkouts` map (read at start). */
+  private readonly checkoutMap: CheckoutMap;
   private scanSeq = 0;
   port = 0;
 
@@ -557,6 +577,10 @@ export class Daemon {
     this.rules = opts.rules ?? DEFAULT_RULES;
     this.intervals = { ...DEFAULT_INTERVALS, ...opts.intervals };
     this.version = opts.version ?? "dev";
+    this.checkoutMap = checkoutMap(this.config.checkouts, (l) => this.deps.log(l));
+    if (this.config.staleCheckout === undefined && opts.paths && rawConfigKey(opts.paths.daemonConfig, "staleCheckout") !== undefined) {
+      this.deps.log(`daemon.json staleCheckout is not valid; behind ${STALE_CHECKOUT_DEFAULT.behind}, action ${STALE_CHECKOUT_DEFAULT.action} apply`);
+    }
     const u: UpdateOptions = opts.update ?? { base: "", enabled: false, offReason: "config", cacheFile: "" };
     const off = this.config.updateCheck === false ? "config" : parseSemver(this.version) ? undefined : "version";
     this.updates = new UpdateChecker(off && u.enabled ? { ...u, enabled: false, offReason: off } : u, this.version, {
@@ -609,8 +633,8 @@ export class Daemon {
             claudeBin: this.deps.claudeBin ?? "claude",
             meshCommand: this.deps.meshCommand ?? ["mesh"],
             workspaceRoots: () => this.config.workspaceRoots,
-            findCheckout: (repo) =>
-              this.deps.findCheckout ? this.deps.findCheckout(repo) : findCheckouts(this.config.workspaceRoots).find((c) => c.repo !== undefined && repoMatches(c.repo, repo))?.dir,
+            findCheckout: (repo) => this.chooseCheckout(repo),
+            staleCheckout: () => this.staleCheckout(),
             link: () => this.link,
             machineId: () => this.link?.credentials()?.machine,
             secrets: () => [this.config.key, this.link?.credentials()?.token].filter((x): x is string => typeof x === "string" && x.length > 0),
@@ -639,8 +663,9 @@ export class Daemon {
           sessions: () => this.sessions,
           isAideSession: (sid) => this.aideSession(sid),
           workspaceRoots: () => this.config.workspaceRoots ?? [],
-          findCheckout: (repo) =>
-            this.deps.findCheckout ? this.deps.findCheckout(repo) : findCheckouts(this.config.workspaceRoots ?? []).find((c) => c.repo !== undefined && repoMatches(c.repo, repo))?.dir,
+          findCheckout: (repo) => this.chooseCheckout(repo),
+          staleCheckout: () => this.staleCheckout(),
+          checkoutBehind: (dir) => checkoutBehind(dir, this.checkoutGit(), remoteNameForCwd),
           liveCount: () => this.liveCount(),
           maxSessions: () => this.config.maxSessions,
           tmuxVersion: async () => (this.deps.tmuxVersion ? await this.deps.tmuxVersion() : undefined),
@@ -772,12 +797,44 @@ export class Daemon {
     return repoInventory([...scan.repos, ...this.sessions.filter((x) => x.state !== "ended" && !isHidden(x)).map((x) => x.repo)]);
   }
 
-  /** The scan of the workspace roots, redone when older than REPO_SCAN_MS (never under `steps`). */
+  /**
+   * RL-52 REQ-CK-2: the checkout of a repo for a run, a `run` proposal or an MM-3 launch. No
+   * workspace roots: none (the dep and the map are not read). Else the `findCheckout` dep (tests),
+   * else the ranked chooser over a new scan of the roots (never the cached scan of `rescan`).
+   */
+  private async chooseCheckout(repo: string): Promise<CheckoutChoice | undefined> {
+    if (this.config.workspaceRoots.length === 0) return undefined;
+    if (this.deps.findCheckout) {
+      const dir = this.deps.findCheckout(repo);
+      return dir ? { dir, repo: this.deps.repoForCwd(dir) ?? { id: repo, name: basename(repo) }, why: "dep", candidates: 1 } : undefined;
+    }
+    return await chooseCheckout(repo, { roots: this.config.workspaceRoots, map: this.checkoutMap, git: this.checkoutGit(), log: (l) => this.deps.log(l) });
+  }
+
+  /** RL-52 REQ-CK-4: the `staleCheckout` key, with its defaults. */
+  private staleCheckout(): StaleCheckout {
+    return this.config.staleCheckout ?? STALE_CHECKOUT_DEFAULT;
+  }
+
+  /** RL-5, RL-52: the git runner of the catalog pushes and the checkout checks. */
+  private checkoutGit(): GitRun {
+    const headless = this.deps.headless;
+    return (cwd, args) => (this.deps.git ? this.deps.git(cwd, args) : headless ? headless.git(cwd, args) : runCommand("git", args, { cwd, timeoutMs: 60_000 }));
+  }
+
+  /**
+   * The scan of the workspace roots, redone when older than REPO_SCAN_MS (never under `steps`).
+   * RL-52 REQ-CK-3: the checkouts in rank order (the best one of each repo first), with the valid
+   * mapped folders that the scan did not find.
+   */
   private rescan(): NonNullable<Daemon["repoScan"]> {
     const now = this.deps.now();
     if (!this.repoScan || now - this.repoScan.at >= REPO_SCAN_MS) {
       const roots = this.config.workspaceRoots;
-      const checkouts = findCheckouts(roots);
+      const found = findCheckouts(roots);
+      const mapped = roots.length ? mappedCheckouts(this.checkoutMap) : [];
+      for (const m of mapped) if (!found.some((c) => c.dir === m.dir)) found.push(m);
+      const checkouts = orderCheckouts(found, new Set(mapped.map((m) => m.dir)));
       const repos = this.deps.scanRepos ? this.deps.scanRepos(roots) : repoInventory(checkouts.map((c) => c.repo));
       const agents = (this.deps.scanAgents ?? scanAgents)(checkouts);
       this.repoScan = { at: now, repos, agents, checkouts, seq: ++this.scanSeq };
@@ -829,9 +886,7 @@ export class Daemon {
     } catch {
       return; // an older hub (404) or no answer: skipped until the next rescan
     }
-    const headless = this.deps.headless;
-    const git: GitRun = (cwd, args) => (this.deps.git ? this.deps.git(cwd, args) : headless ? headless.git(cwd, args) : runCommand("git", args, { cwd, timeoutMs: 60_000 }));
-    const pushes = await catalogPushes({ sources, checkouts: scan.checkouts, git, remoteName: remoteNameForCwd, log: (l) => this.deps.log(l) });
+    const pushes = await catalogPushes({ sources, checkouts: scan.checkouts, git: this.checkoutGit(), remoteName: remoteNameForCwd, log: (l) => this.deps.log(l) });
     let failed = false;
     for (const push of pushes) {
       const digest = catalogDigest(push.defs.map((d) => ({ path: d.path, hash: agentFileHash(d.text) })));
@@ -1644,9 +1699,21 @@ export class Daemon {
             }
             this.pendingLaunches.set(m.id, { step, at: this.deps.now() });
           }
+          // RL-52 REQ-CK-7: the chosen folder (a path, so `mesh run` takes it as is), after the
+          // staleness check; with no choice the repo name, as before.
+          const choice = await this.chooseCheckout(repo);
+          if (choice) {
+            const v = await checkStale(choice.dir, this.checkoutGit(), this.staleCheckout(), remoteNameForCwd);
+            if (v.refuse && v.line) {
+              this.pendingLaunches.delete(m.id);
+              this.deps.log(`not starting a session for offered step ${step}: ${v.line}`);
+              return await listed();
+            }
+            if (v.line) this.deps.log(v.line);
+          }
           let r: { ok: boolean; error?: string };
           try {
-            r = (await this.deps.launchStep?.(repo.slice(repo.lastIndexOf("/") + 1), step)) ?? { ok: false, error: "no launcher" };
+            r = (await this.deps.launchStep?.(choice?.dir ?? repo.slice(repo.lastIndexOf("/") + 1), step)) ?? { ok: false, error: "no launcher" };
           } catch (e) {
             r = { ok: false, error: String(e) };
           }
@@ -2900,8 +2967,13 @@ function notTarget(s: Session): HttpError {
 
 /** RL-44: the raw `aide` value of a daemon.json (undefined: no file, no key or no JSON). */
 function rawAideKey(file: string): unknown {
+  return rawConfigKey(file, "aide");
+}
+
+/** RL-44, RL-52: the raw value of a daemon.json key (undefined: no file, no key or no JSON). */
+function rawConfigKey(file: string, key: string): unknown {
   try {
-    return (JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>).aide;
+    return (JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>)[key];
   } catch {
     return undefined;
   }
