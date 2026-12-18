@@ -151,3 +151,6 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
 - RL-50 diff APPROVED r1, RL-51 diff APPROVED r2 (minors fixed). v0.1.71 landed a2315a8 (2026-12-18), CI
   and release green; handed off to mesh-ai with the feature names and the RL-51 gateway contract,
   plus two musts: always send `may_decide` on a Deputy stage; change `deputy-rows-land.mjs` (point 8).
+- 2026-12-18 mesh-ai status: B-392 merged and deployed (DEPLOY-272). Hub 0.1.71 waits on purpose for
+  mesh-ai B-394 (land script, escalations, residual pointer) to merge and deploy, then the hub deploy
+  and a /healthz check. Nothing blocked on mesh-harness.
