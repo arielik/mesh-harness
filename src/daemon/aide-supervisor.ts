@@ -6,7 +6,7 @@
 
 import { existsSync, mkdirSync, chmodSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
-import { AIDE_STARTING_PREFIX, ancestors, aideWindowArgv, compareVersions, MIN_AIDE_CLAUDE_VERSION, parseVersion } from "../claude/index.ts";
+import { AIDE_STARTING_PREFIX, aidePassEnv, ancestors, aideWindowArgv, compareVersions, MIN_AIDE_CLAUDE_VERSION, parseVersion } from "../claude/index.ts";
 import { sessionLabel, type Rules } from "../core/index.ts";
 import { AideConfig, aideConfigReason, aideFolderInState, aideKeyText, durationMs, stopReply, type AidePin, type HookEvent, type HookKind, type MeshPaths, type Session } from "../protocol/index.ts";
 import type { AideAsk, AideSessionStore, AideStore, AideTurn, LaunchExt } from "../store/index.ts";
@@ -399,9 +399,12 @@ export class AideSupervisor {
     // Step 2: the window.
     const envBin = resolveOnPath("env") ?? "/usr/bin/env";
     const cfg = process.env.CLAUDE_CONFIG_DIR;
+    // RL-54 REQ-FU-5: the daemon's CA variables (names only in the log, never values).
+    const pass = aidePassEnv(process.env);
+    if (pass.length > 0) this.deps.log(`aide: the window gets ${pass.map(([n]) => n).join(", ")} from the daemon`);
     let win: { pane: string; tmuxSocket?: string | undefined; warning?: string | undefined };
     try {
-      win = await this.deps.openAideWindow({ cwd: folder, argv: aideWindowArgv(r.argv, pre.claudeAbs, envBin, cfg === "" ? undefined : cfg) });
+      win = await this.deps.openAideWindow({ cwd: folder, argv: aideWindowArgv(r.argv, pre.claudeAbs, envBin, cfg === "" ? undefined : cfg, pass) });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       sess.requestEnd(id, "no window");
