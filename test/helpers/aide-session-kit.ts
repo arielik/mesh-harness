@@ -43,10 +43,18 @@ export const TRUST_SCREEN = "Accessing workspace:\n/srv/aide\n❯ No, exit\n  Ye
 /** `<hh:mm>` UTC of a time in ms. */
 export const hhmm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 
-/** A fake timer queue on the World clock. `advance` runs what falls due and lets each run settle. */
+/**
+ * A fake timer queue on the World clock. `advance` runs what falls due and lets each run settle.
+ * A run does not return its work (the supervisor's `later` starts it with `void`), so a fixed sleep
+ * alone does not see it end: the supervisor's minute check starts a reconcile pass, and on a slow
+ * runner that pass (the agents read, the hub flush) ends after the sleep. The next run, or the
+ * test's next step, then reads an old observation. So `settle` (when set) also waits for that work.
+ */
 export class Clock {
   private q: { at: number; fn: () => void }[] = [];
   private w: World;
+  /** Waits for the work that a run started and that the run does not return (see `As.reconciled`). */
+  settle: (() => Promise<void>) | undefined;
   constructor(w: World) {
     this.w = w;
   }
@@ -63,9 +71,11 @@ export class Clock {
       this.w.clock = next.at;
       next.fn();
       await sleep(20);
+      await this.settle?.();
     }
     this.w.clock = end;
     await sleep(20);
+    await this.settle?.();
   }
 }
 
@@ -131,6 +141,23 @@ export class As {
     return this.k.p;
   }
 
+  /**
+   * Wait until no reconcile pass of the daemon runs or waits (at most `ms`). The pass that a timer
+   * run started (the supervisor's minute check) observes the sessions; a test step after it must
+   * read that observation. While the test holds a hub call on purpose (`p.hold`), no wait: the pass
+   * can wait on that call.
+   */
+  async reconciled(ms = 5_000): Promise<void> {
+    const end = Date.now() + ms;
+    for (;;) {
+      const p = this.k?.p;
+      const d = p?.daemon as unknown as { reconcileCur?: Promise<void>; reconcileNext?: Promise<void> } | undefined;
+      const run = [d?.reconcileCur, d?.reconcileNext].filter((x) => x !== undefined);
+      if (run.length === 0 || p?.hold || Date.now() >= end) return;
+      await Promise.race([Promise.allSettled(run), sleep(50)]);
+    }
+  }
+
   static async start(o: AsOptions = {}): Promise<As> {
     const s = new As();
     s.binDir = mkdtempSync(join(tmpdir(), "mesh-rl45-bin-"));
@@ -142,6 +169,7 @@ export class As {
       ...(aide !== undefined ? { aide } : {}),
       beforeDaemon: (w) => {
         s.clock = new Clock(w);
+        s.clock.settle = () => s.reconciled();
         w.after = s.clock.after;
       },
       deps: {
