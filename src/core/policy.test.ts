@@ -477,10 +477,54 @@ describe("RL-31 stage policy keys", () => {
     const row = (severity: string) => ({ severity }) as never;
     const d = (disposition: string, until?: string) => ({ fingerprint: "aaaaaaaaaaaaaaaa", disposition, reason: "r", ...(until ? { until } : {}) }) as never;
     const p = { may_decide: ["S3", "S4"], max_defer_days: 14 } as StepPolicy;
-    expect(stageCapProblem(p, row("S2"), d("accepted"), "2026-12-05", "G1.deputy")).toBe("G1.deputy may not decide S2 items (may_decide: S3, S4)");
-    expect(stageCapProblem(p, row("S3"), d("deferred", "2026-12-20"), "2026-12-05", "G1.deputy")).toBe("until 2026-12-20 is outside 1 to 14 days from 2026-12-05");
-    expect(stageCapProblem(p, row("S3"), d("deferred", "2026-12-05"), "2026-12-05", "G1.deputy")).toBe("until 2026-12-05 is outside 1 to 14 days from 2026-12-05");
-    expect(stageCapProblem(p, row("S3"), d("deferred", "2026-12-19"), "2026-12-05", "G1.deputy")).toBeUndefined();
-    expect(stageCapProblem({} as StepPolicy, row("S1"), d("deferred", "2030-01-01"), "2026-12-05", "G1.deputy")).toBeUndefined();
+    expect(stageCapProblem(p, row("S2"), d("accepted"), { kind: "agent" }, "2026-12-05", "G1.deputy")).toBe("G1.deputy may not decide S2 items (may_decide: S3, S4)");
+    expect(stageCapProblem(p, row("S3"), d("deferred", "2026-12-20"), { kind: "agent" }, "2026-12-05", "G1.deputy")).toBe("until 2026-12-20 is outside 1 to 14 days from 2026-12-05");
+    expect(stageCapProblem(p, row("S3"), d("deferred", "2026-12-05"), { kind: "agent" }, "2026-12-05", "G1.deputy")).toBe("until 2026-12-05 is outside 1 to 14 days from 2026-12-05");
+    expect(stageCapProblem(p, row("S3"), d("deferred", "2026-12-19"), { kind: "agent" }, "2026-12-05", "G1.deputy")).toBeUndefined();
+    expect(stageCapProblem({} as StepPolicy, row("S1"), d("deferred", "2030-01-01"), { kind: "agent" }, "2026-12-05", "G1.deputy")).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// RL-50 AC-1 and AC-2 (unit): S2 under `may_decide`, and the S1 floor of a severity-capped stage that
+// an agent decides, in `stageCapProblem` (with the new decider parameter) and `validatePolicies`
+// (docs/specs/RL-50.md, REQ-S2-1 to REQ-S2-4).
+
+describe("RL-50 S2 under the list and the S1 floor", () => {
+  const ps = (id: string, over: Record<string, unknown> = {}): PlanStep =>
+    ({ id, repo: "r", kind: "review", title: id, brief: "b", deps: [], ...over }) as unknown as PlanStep;
+  const audit = () => ps("a", { output: "review-record", mode: "headless" });
+  const stage = (over: Record<string, unknown> = {}) => ps("s", { deps: ["a"], output: "review-record", consumes: ["confirmed"], may_set: ["accepted", "deferred", "dismissed"], ...over });
+
+  it("RL-50 AC-1 stageCapProblem takes the decider and refuses S1 for an agent", () => {
+    // REQ-S2-2: stageCapProblem(policy, row, d, decider, today, stepId). The cast keeps this file
+    // type-correct before and after the signature change.
+    type Cap = (policy: StepPolicy, row: never, d: never, decider: { kind: "agent" | "person" }, today: string, stepId: string) => string | undefined;
+    const cap = stageCapProblem as unknown as Cap;
+    const row = (severity: string) => ({ severity }) as never;
+    const accept = { fingerprint: "aaaaaaaaaaaaaaaa", disposition: "accepted", reason: "r" } as never;
+    const agent = { kind: "agent" } as const;
+    const person = { kind: "person" } as const;
+    const T = "2026-12-05";
+    const S1_FLOOR = "G1.deputy may not decide S1 items (S1 always waits for a person)";
+    expect(cap({ may_decide: ["S2", "S3", "S4"] } as StepPolicy, row("S2"), accept, agent, T, "G1.deputy")).toBeUndefined();
+    expect(cap({ may_decide: ["S3", "S4"] } as StepPolicy, row("S2"), accept, agent, T, "G1.deputy")).toBe("G1.deputy may not decide S2 items (may_decide: S3, S4)");
+    expect(cap({ may_decide: ["S1", "S2"] } as StepPolicy, row("S1"), accept, agent, T, "G1.deputy")).toBe(S1_FLOOR);
+    expect(cap({ may_decide: ["S1", "S2"] } as StepPolicy, row("S1"), accept, person, T, "G1.deputy")).toBeUndefined();
+    expect(cap({} as StepPolicy, row("S1"), accept, agent, T, "G1.deputy")).toBeUndefined();
+  });
+
+  it("RL-50 AC-2 validatePolicies refuses S1 in may_decide on a headless step", () => {
+    const NO_S1 = (id: string) => `step "${id}": may_decide on a headless step may not list S1 (S1 always waits for a person)`;
+    expect(validatePolicies([audit(), stage({ mode: "headless", may_decide: ["S1", "S2"] })], undefined)).toStrictEqual([NO_S1("s")]);
+    const remote = PlanStep.parse({ id: "d", repo: "r", kind: "review", title: "t", brief: "b", decides_for: "G1.review", mode: "headless", may_set: ["accepted", "deferred"], may_decide: ["S1", "S2"] });
+    expect(validatePolicies([remote], undefined)).toStrictEqual([NO_S1("d")]);
+    // Controls: an interactive stage may list S1 (a person may hold it); a headless stage may list S2.
+    expect(validatePolicies([audit(), stage({ may_decide: ["S1", "S2"] })], undefined)).toStrictEqual([]);
+    expect(validatePolicies([audit(), stage({ mode: "headless", may_decide: ["S2", "S3", "S4"] })], undefined)).toStrictEqual([]);
+    // D-4: auto_accept is unchanged.
+    const aa = StepPolicy.safeParse({ auto_accept: ["S2"] });
+    expect(aa.success).toBe(false);
+    expect(JSON.stringify(aa.error?.issues)).toContain("auto_accept takes S3 and S4 only (S1 and S2 always wait for a person)");
   });
 });

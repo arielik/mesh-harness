@@ -1754,7 +1754,7 @@ export class HubService {
           else if (d.disposition === "deferred" && !d.until) problem = "deferred needs until (YYYY-MM-DD)";
           else if (given.has(fp)) problem = "listed twice";
           else if (!runFps.has(fp)) problem = `no item ${fp} in the record of ${run?.id ?? step.id}`;
-          else if (capped && current && (problem = stageCapProblem(p, current, d, today, step.id))) {
+          else if (capped && current && (problem = stageCapProblem(p, current, d, decider, today, step.id))) {
             // RL-31 REQ-CAP-2 to -4: a capped disposition refuses the record, even one the guard would ignore.
           } else if (guard) ignored.push({ fingerprint: fp, reason: guard });
           else {
@@ -2466,7 +2466,7 @@ export class HubService {
         else if (given.has(fp)) problem = "listed twice";
         else if (!row) problem = `no item ${fp} in the review of ${review.id}`;
         else if (!consumes.includes(row.state)) problem = `item ${fp} is ${row.state}; ${review.id} acts on ${consumes.join(", ")}`;
-        else problem = stageCapProblem(p, row, d, today, step.id) ?? (await this.personDecided(lineage, row, [goal.id, reviewGoal.id]));
+        else problem = stageCapProblem(p, row, d, decider, today, step.id) ?? (await this.personDecided(lineage, row, [goal.id, reviewGoal.id]));
         if (row && !given.has(fp)) rows.set(fp, row);
         given.add(fp);
         if (problem) problems.push(`disposition of ${fp}: ${problem}`);
