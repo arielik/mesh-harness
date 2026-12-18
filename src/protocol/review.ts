@@ -84,6 +84,14 @@ export const RecordDisposition = z
   .strict();
 export type RecordDisposition = z.infer<typeof RecordDisposition>;
 
+/**
+ * RL-51 REQ-SPL-1: an item a stage leaves to a person on purpose, with a short reason (free text;
+ * mesh-ai sends its `DeputyEscalateReason` codes).
+ */
+export const Escalation = z.object({ fingerprint: Fp, reason: z.string().min(1).max(500) }).strict();
+export type Escalation = z.infer<typeof Escalation>;
+export const Escalations = z.array(Escalation).max(500);
+
 export const ReviewSubject = z
   .object({ repo: z.string().max(300).optional(), commit: z.string().max(64).optional(), artifact: z.string().max(40).optional() })
   .strict();
@@ -137,6 +145,8 @@ export const StoredReview = z.object({
   by: z.string(),
   sid: z.string().optional(),
   at: z.number(),
+  /** RL-51 REQ-SPL-2: the stage's escalations (present only when not empty; never in `record`). */
+  escalations: Escalations.optional(),
 });
 export type StoredReview = z.infer<typeof StoredReview>;
 
