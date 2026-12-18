@@ -64,6 +64,13 @@ export class AidePinClient {
   private syncClaim = false;
   /** RL-53: at most one release of this machine's pin at a time. */
   private syncRelease = false;
+  /**
+   * RL-54 REQ-FU-3: the `syncSent` of the link when an answer put the pin on this machine. A sync
+   * reply to a request with a `seq` up to this was sent before that answer, so it can be stale.
+   */
+  private fence = 0;
+  /** RL-54: the last `seq` whose stale reply was logged (one line for each `seq`). */
+  private fenceLogged: number | undefined;
 
   constructor(deps: AidePinDeps) {
     this.deps = deps;
@@ -100,6 +107,12 @@ export class AidePinClient {
   /** The credentials name another hub or machine: what the cache says is of the old one. */
   forget(): void {
     this.cache = undefined;
+    this.fence = 0;
+  }
+
+  /** RL-54 REQ-FU-3: an answer of this machine's claim or move put the pin here. */
+  private setFence(link: HubLink, pin: AidePin | null, me: string): void {
+    if (pin?.machine === me) this.fence = link.syncSent;
   }
 
   /** The claim before a start (REQ-PIN-7). */
@@ -134,6 +147,8 @@ export class AidePinClient {
     if (a.kind === "timeout") return { ok: true };
     if (a.kind === "ok") {
       this.cache = this.stateOf(a.pin, me);
+      const link = this.deps.link();
+      if (link) this.setFence(link, a.pin, me);
       return { ok: true };
     }
     const e = a.e;
@@ -157,9 +172,17 @@ export class AidePinClient {
   }
 
   /** The `aide` key of a sync reply (REQ-PIN-8). */
-  onSync(pin: AidePin | null): void {
+  onSync(pin: AidePin | null, seq?: number): void {
     const t = this.team();
     if (!t) return;
+    // RL-54 REQ-FU-3: a reply to a request sent before this machine's claim or move answer.
+    if (pin && pin.machine !== t.me && this.cache?.state === "here" && typeof seq === "number" && seq <= this.fence) {
+      if (this.fenceLogged !== seq) {
+        this.fenceLogged = seq;
+        this.deps.log(`aide pin: a sync reply names ${pin.name} (${pin.machine}), but it was sent before this machine's claim; ignored`);
+      }
+      return;
+    }
     this.cache = this.stateOf(pin, t.me);
     if (this.perMachine()) {
       // RL-53: a pin this machine still holds would refuse the aide of the person's other
@@ -224,6 +247,7 @@ export class AidePinClient {
       throw this.hubError(e);
     }
     this.cache = this.stateOf(isPin(r?.aide) ? r.aide : null, t.me);
+    this.setFence(t.link, isPin(r?.aide) ? r.aide : null, t.me);
     const prev = before?.state === "elsewhere" && before.machine !== undefined && before.machine !== t.me ? { machine: before.machine, name: before.name ?? before.machine } : undefined;
     return { pin: this.cache, ...(prev ? { previous: prev } : {}) };
   }

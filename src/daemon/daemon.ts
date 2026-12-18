@@ -620,7 +620,7 @@ export class Daemon {
         onRejected: (call, e) => this.rejected(call, e),
         onNotHeld: (sids, notHeld) => this.applyNotHeld(sids, notHeld),
         onPaused: (p) => this.applyFleetPause(p),
-        onAidePin: (p) => this.aidePin?.onSync(p),
+        onAidePin: (p, seq) => this.aidePin?.onSync(p, seq),
         onPinForget: () => this.aidePin?.forget(),
       });
     }
