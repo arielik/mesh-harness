@@ -9,7 +9,7 @@ import { HOOKS_VERSION, parseLabels, type InstalledClaude, type RestartRefusal, 
 import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus } from "../client.ts";
 import { LoginCancelled } from "../login.ts";
 import { listFolders, startFolderSession } from "../new-session.ts";
-import { refusalText, restartSession } from "../restart.ts";
+import { refusalText, restartRefusal, restartSession } from "../restart.ts";
 import { selfArgv } from "../reexec.ts";
 import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type Picker } from "./columns.ts";
 import {
@@ -210,15 +210,9 @@ export function installedOf(st: DaemonStatus | undefined, now = Date.now()): Ins
  * `aideSid`: the live aide's sid when the daemon names it.
  */
 export function upgradeRefusal(s: Session, aideSid?: string, installed?: string): RestartRefusal | undefined {
-  if (isAide(s) || (aideSid !== undefined && s.sid === aideSid)) return "aide";
-  if (s.agent === "opencode") return "opencode";
-  if (s.kind !== "interactive" || s.bgId !== undefined) return "headless";
-  if (s.state !== "idle" || (s.shells ?? 0) > 0) return "busy";
-  if (!s.pane) return "no-pane";
-  if (!s.transcriptPath && s.claudeSessionIds.length === 0) return "no-id";
-  // `current` only when both versions are known (as restartRefusal): an unknown version may restart.
-  if (s.claudeOutdated !== true && s.claudeVersion !== undefined && installed !== undefined) return "current";
-  return undefined;
+  // The same rule as `mesh restart` and the fresh read in restartSession (review r1 N3): U never asks
+  // y/n for a row the restart would then refuse on the record alone.
+  return restartRefusal(s, { aide: aideSid !== undefined ? [aideSid] : undefined, installed });
 }
 
 /** RL-57 REQ-R-16: the U confirm line (plan D6). */
@@ -868,6 +862,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           installed: installedOf(daemonStatus),
           remoteControl: opts.remoteControl ?? remoteControlWanted({ env: opts.env }),
           claudeBin: opts.env.MESH_CLAUDE_BIN || "claude",
+          env: opts.env,
         });
         status = r.text;
       } catch (e) {

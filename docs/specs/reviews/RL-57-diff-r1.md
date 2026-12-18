@@ -137,3 +137,14 @@ key are correct against the spec, every requirement has a behaviour test, `pnpm 
 the branch merges cleanly. M1 and M2 must be fixed before release: a restart of a session `mesh new`
 or `mesh run` started must come back with the same environment and in the folder its conversation
 belongs to.
+
+## Resolution (fix round 1)
+
+- M1: fixed. `restartSteps` respawns a Claude pane with `-e` for `passEnv(env)` (new `RestartDeps.env`, given by `mesh restart` and the TUI) plus `MESH_STEP`/`MESH_AUTOPILOT` from the record; `launch` gets the step. Tests: `test_RL57_R13_claude_pane` (checks the `-e` words), `test_RL57_R13_env_and_step`.
+- M2: fixed. No `-c` on `respawn-pane`, so tmux uses the pane's start folder (checked on tmux 3.4, private socket). Test: `test_RL57_R13_subfolder_cwd`.
+- N1: not fixed; recorded under Deviations in docs/specs/RL-57.md (safe, refuses more often).
+- N2: not changed; recorded under Deviations in docs/specs/RL-57.md. Dropping the `omit` makes the generated hub API document gain `claudeVersion`/`claudeOutdated` (18 schema/OpenAPI tests fail), which is the hub schema change D4 rules out; the `omit` is what keeps it unchanged.
+- N3: fixed. `upgradeRefusal` calls `restartRefusal`, which now refuses `bgId` sessions as headless; test case added in restart-key.test.ts. Recorded under Deviations.
+- N4: fixed. The duplicate `MESH_REMOTE_CONTROL` is gone from `MESH_ENV_RESERVED`.
+- N5: fixed. `--name` and the launch name only when the session has a mesh name; a bare `--remote-control` otherwise. Test: `test_RL57_unnamed_keeps_no_name`; spec Part C step 3 and Deviations.
+- N6: fixed. The operations 0.1.77 sentence says the restart keeps the session's folder and environment.

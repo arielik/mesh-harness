@@ -310,7 +310,8 @@ describe("RL-57 REQ-R-16 U restarts the selected session", () => {
     ["no-id", { transcriptPath: undefined, claudeSessionIds: [] }],
     ["headless", { kind: "print", pane: undefined }],
     ["opencode", { agent: "opencode" }],
-    ["current", { claudeOutdated: false }],
+    ["current", { claudeVersion: "2.1.352", claudeOutdated: false }],
+    ["headless", { bgId: "bg-1" }],
   ] as [string, Partial<Session>][]) {
     it(`test_RL57_U_refusal_without_asking: ${why} ${JSON.stringify(o)}`, async () => {
       const f = fakeClient([sess(o)]);

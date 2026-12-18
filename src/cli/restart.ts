@@ -4,10 +4,11 @@ import { readlinkSync } from "node:fs";
 import { basename } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { claudeVersion, compareVersions, helpListsRemoteControl, remoteControlWanted } from "../claude/index.ts";
-import { findSession, sessionLabel } from "../core/index.ts";
+import { findSession } from "../core/index.ts";
 import { capturePane, paneCurrentCommand, paneExists, panePid, respawnPane, run, setPaneOption, type Runner, type TmuxOpts } from "../mux/index.ts";
 import { agentOf, InstalledClaude, restartSucceeded, type RestartRefusal, type RestartResult, type Session } from "../protocol/index.ts";
 import { DaemonClient, type DaemonStatus } from "./client.ts";
+import { passEnv } from "./new-session.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, parseArgs, type CliEnv } from "./context.ts";
 
@@ -80,17 +81,16 @@ export function resumeId(s: Pick<Session, "transcriptPath" | "claudeSessionIds">
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
 /**
- * §4.3.3: `[bin, "--resume", id, "--name", name, "--model", model?, "--permission-mode", mode?,
- * ...rc]`: model and mode from the live record only when known; `rc` is `remoteControlArgv(name, …)`
- * (empty when off).
+ * §4.3.3: `[bin, "--resume", id, "--name", name?, "--model", model?, "--permission-mode", mode?,
+ * ...rc]`: name (the session's mesh name), model and mode from the live record only when known; `rc`
+ * is `--remote-control [name]` (empty when off).
  */
-export function restartArgv(s: Pick<Session, "model" | "permissionMode">, o: { bin: string; id: string; name: string; rc: readonly string[] }): string[] {
+export function restartArgv(s: Pick<Session, "model" | "permissionMode">, o: { bin: string; id: string; name?: string | undefined; rc: readonly string[] }): string[] {
   return [
     o.bin,
     "--resume",
     o.id,
-    "--name",
-    o.name,
+    ...(o.name ? ["--name", o.name] : []),
     ...(s.model ? ["--model", s.model] : []),
     ...(s.permissionMode ? ["--permission-mode", s.permissionMode] : []),
     ...o.rc,
@@ -147,7 +147,7 @@ function busyWord(s: Session): string {
 export function restartRefusal(s: Session, o: { aide?: readonly string[] | undefined; installed?: string | undefined; force?: boolean | undefined } = {}): RestartRefusal | undefined {
   if (agentOf(s) === "opencode") return "opencode";
   if (s.role === "aide" || o.aide?.includes(s.sid)) return "aide";
-  if (s.kind === "print" || s.kind === "background") return "headless";
+  if (s.kind === "print" || s.kind === "background" || s.bgId !== undefined) return "headless";
   if (s.pane === undefined) return "no-pane";
   if (s.state !== "idle" || s.suspended || s.shells !== undefined || s.launching) return "busy";
   if (s.pid === undefined) return "no-pane";
@@ -167,6 +167,12 @@ export interface RestartDeps {
   remoteControl: boolean;
   /** `MESH_CLAUDE_BIN || "claude"`. */
   claudeBin: string;
+  /**
+   * The caller's environment: a Claude pane is respawned with `-e` for its `passEnv` names (PATH,
+   * MESH_CONFIG_DIR, MESH_STATE_DIR, ...), as `mesh new` starts one; tmux does not keep a pane's own
+   * `-e` values across `respawn-pane` (review r1 M1).
+   */
+  env?: Record<string, string | undefined> | undefined;
   /** Restart a session already on the installed version (`current` is not refused). */
   force?: boolean | undefined;
   /** The version a live pid runs (its exe, D1), or undefined; default reads /proc. */
@@ -224,9 +230,10 @@ async function restartSteps(s: Session, deps: RestartDeps): Promise<RestartResul
   if (prompt.kind === "draft") return refuse("draft");
   if (prompt.kind !== "empty") return refuse("dialog");
 
-  // 3. The resume line, with the name, model, mode and Remote Control (D7, D8).
-  const name = fresh.name ?? sessionLabel(fresh);
-  const rc = deps.remoteControl && deps.installed?.remoteControl === true ? ["--remote-control", name] : [];
+  // 3. The resume line, with the name, model, mode and Remote Control (D7, D8). Only a session that
+  // has a mesh name gets --name (§2: keep its current name; an unnamed one is not renamed).
+  const name = fresh.name;
+  const rc = deps.remoteControl && deps.installed?.remoteControl === true ? ["--remote-control", ...(name ? [name] : [])] : [];
   const argv = restartArgv(fresh, { bin: deps.claudeBin, id, name, rc });
 
   // 4. Claude is the pane's own process: keep the pane when it exits.
@@ -252,7 +259,12 @@ async function restartSteps(s: Session, deps: RestartDeps): Promise<RestartResul
 
   // 6. Start the new Claude.
   if (claudePane) {
-    const r = await respawnPane(pane, { argv, cwd: fresh.cwd }, tmux);
+    // No -c: tmux keeps the pane's start directory, the folder the conversation belongs to
+    // (fresh.cwd follows Claude's cd, and claude --resume looks the id up by folder; review r1 M2).
+    // The environment is given again: the program respawn-pane starts does not get the pane's own -e
+    // values (review r1 M1), and a mesh run window needs its step and autopilot back.
+    const env = { ...passEnv(deps.env ?? {}), ...(fresh.step ? { MESH_STEP: fresh.step } : {}), ...(fresh.autopilot ? { MESH_AUTOPILOT: fresh.autopilot } : {}) };
+    const r = await respawnPane(pane, { argv, env }, tmux);
     await restore();
     if (!r.ok) return res("failed", `${shownName(fresh)} exited but tmux could not respawn ${pane}: ${r.error}`);
   } else {
@@ -264,7 +276,7 @@ async function restartSteps(s: Session, deps: RestartDeps): Promise<RestartResul
   // 7. Register the new process so the row keeps its name before its first hook.
   let note = "";
   try {
-    await deps.daemon.launch({ pane, cwd: fresh.cwd, name, ...(fresh.tmuxSocket ? { tmuxSocket: fresh.tmuxSocket } : {}) });
+    await deps.daemon.launch({ pane, cwd: fresh.cwd, ...(name ? { name } : {}), ...(fresh.step ? { step: fresh.step } : {}), ...(fresh.tmuxSocket ? { tmuxSocket: fresh.tmuxSocket } : {}) });
   } catch (e) {
     note = ` (the daemon did not register it: ${msg(e)})`;
   }
@@ -480,6 +492,7 @@ export function restartCommand(c: CliEnv, t: Pick<RestartDeps, "exeVersion" | "p
         installed,
         remoteControl: !a.has("no-remote-control") && remoteControlWanted({ config, env: c.env }),
         claudeBin,
+        env: c.env,
         force,
         ...t,
       };

@@ -150,6 +150,9 @@ function fakeDaemon(sessions: Session[], w: ReturnType<typeof world>, o: { aide?
   return { daemon, launches };
 }
 
+/** The caller's environment (passEnv picks PATH and the MESH dirs). */
+const ENV = { PATH: "/opt/node24/bin:/usr/bin", MESH_CONFIG_DIR: "/home/dev/.config/mesh-b", MESH_STATE_DIR: "/home/dev/.local/state/mesh-b", HOME: "/home/dev" };
+
 const SHELL: PaneSim = { panePid: 300, command: "bash", before: fixture("idle-empty.txt") };
 const CLAUDE: PaneSim = { panePid: OLD_PID, command: "claude", before: fixture("idle-empty.txt") };
 
@@ -376,7 +379,7 @@ describe("RL-57 restart flows (REQ-R-12..R-15)", () => {
   });
 
   it("test_RL57_R13_claude_pane: remain-on-exit on, /exit, respawn-pane with argv as separate args, remain-on-exit unset", async () => {
-    const { r, w } = await restartOne(session({ name: "my session" }), CLAUDE);
+    const { r, w } = await restartOne(session({ name: "my session" }), CLAUDE, { env: ENV });
     expect(r).toMatchObject({ code: "ok", from: "2.1.340", to: "2.1.352", name: "my session" });
     expect(w.keys()).toEqual([
       [...S, "set-option", "-p", "-t", "%5", "remain-on-exit", "on"],
@@ -387,8 +390,12 @@ describe("RL-57 restart flows (REQ-R-12..R-15)", () => {
         "respawn-pane",
         "-t",
         "%5",
-        "-c",
-        "/home/dev/src/mesh-harness",
+        "-e",
+        "PATH=/opt/node24/bin:/usr/bin",
+        "-e",
+        "MESH_CONFIG_DIR=/home/dev/.config/mesh-b",
+        "-e",
+        "MESH_STATE_DIR=/home/dev/.local/state/mesh-b",
         "--",
         "claude",
         "--resume",
@@ -405,6 +412,35 @@ describe("RL-57 restart flows (REQ-R-12..R-15)", () => {
       [...S, "set-option", "-p", "-u", "-t", "%5", "remain-on-exit"],
     ]);
     expect(w.calls.some((c) => c.includes("#{pane_current_command}"))).toBe(false);
+  });
+
+  it("test_RL57_R13_env_and_step: a mesh run window gets PATH, the MESH dirs, MESH_STEP and MESH_AUTOPILOT back, and launch gets the step; no secret passes (review r1 M1)", async () => {
+    const { w, launches } = await restartOne(session({ step: "G7.api", autopilot: "chain" }), CLAUDE, { env: { ...ENV, MESH_TOKEN: "secret", MESH_STEP: "other" } });
+    const respawn = w.keys().find((c) => c.includes("respawn-pane")) as string[];
+    const words = respawn.slice(0, respawn.indexOf("--"));
+    const e = words.flatMap((x, i) => (words[i - 1] === "-e" ? [x] : []));
+    expect(e).toEqual(["PATH=/opt/node24/bin:/usr/bin", "MESH_CONFIG_DIR=/home/dev/.config/mesh-b", "MESH_STATE_DIR=/home/dev/.local/state/mesh-b", "MESH_STEP=G7.api", "MESH_AUTOPILOT=chain"]);
+    expect(respawn.join(" ")).not.toContain("secret");
+    expect(launches[0]).toMatchObject({ pane: "%5", step: "G7.api", name: "mesh-ai" });
+  });
+
+  it("test_RL57_R13_subfolder_cwd: the last hook's cwd is a subfolder: respawn-pane has no -c, so tmux starts Claude in the pane's start folder where --resume finds the id (review r1 M2)", async () => {
+    const { r, w } = await restartOne(session({ cwd: "/home/dev/src/mesh-harness/src/cli" }), CLAUDE, { env: ENV });
+    expect(r.code).toBe("ok");
+    const respawn = w.keys().find((c) => c.includes("respawn-pane")) as string[];
+    expect(respawn).not.toContain("-c");
+    expect(respawn.join(" ")).not.toContain("/src/cli");
+  });
+
+  it("test_RL57_unnamed_keeps_no_name: a session without a mesh name is not renamed: no --name, a bare --remote-control, no name in launch (review r1 N5)", async () => {
+    for (const sim of [SHELL, CLAUDE]) {
+      const { r, w, launches } = await restartOne(session({ name: undefined }), sim);
+      expect(r.code).toBe("ok");
+      const typed = w.keys().find((c) => c.includes("respawn-pane") || (c.includes("-l") && c.at(-1) !== "/exit")) as string[];
+      expect(typed.join(" ")).not.toContain("--name");
+      expect(typed.join(" ")).toMatch(/--remote-control$/);
+      expect(launches[0]?.name).toBeUndefined();
+    }
   });
 
   it("test_RL57_R14_exit_timeout: the old Claude does not exit within 30 s: nothing else is typed", async () => {
