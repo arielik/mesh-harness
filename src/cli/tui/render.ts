@@ -134,6 +134,10 @@ export interface View {
   aideKeys?: boolean | undefined;
   /** RL-45 REQ-TU-4: the `aide answered (T)` notice, below the update notice. */
   aideNotice?: string | undefined;
+  /** RL-57 REQ-V-7: the older-Claude notice (from `claudeNotice`), below the update notice; the session list only. */
+  claudeNotice?: string | undefined;
+  /** RL-57 REQ-R-16: the hints name `U upgrade` (only while the older-Claude notice shows). */
+  upgradeKey?: boolean | undefined;
 }
 
 /** The cells of one session's row; STATUS is `statusW` wide (Infinity: not cut). */
@@ -212,7 +216,7 @@ export function render(v: View): string[] {
   if (v.input) footer.push(paint(C.bold, promptLine(v.input.label, v.input.value, v.width)));
   else if (v.confirm) footer.push(paint(C.bold, fit(v.confirm, v.width)));
   // Cut to the width: a wrapped hint line scrolls the title off the screen.
-  else footer.push(paint(C.dim, fit(`${v.killKey ? "x kill · " : ""}⏎ jump · N new · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · ${v.loginKey ? `${LOGIN_KEY} log in · ` : ""}${v.aideKeys ? "t ask aide · T aide · " : ""}q quit`, v.width).trimEnd()));
+  else footer.push(paint(C.dim, fit(`${v.killKey ? "x kill · " : ""}${v.upgradeKey ? "U upgrade · " : ""}⏎ jump · N new · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · ${v.loginKey ? `${LOGIN_KEY} log in · ` : ""}${v.aideKeys ? "t ask aide · T aide · " : ""}q quit`, v.width).trimEnd()));
   if (failedDeliveries.length) footer.push(paint(C.red, fit(`${failedDeliveries.length} message(s) could not be delivered: ${failedDeliveries.map((m) => m.error ?? "?").slice(0, 2).join("; ")}`, v.width)));
   if (v.status) footer.push(fit(v.status, v.width));
   const slot = noticeSlot(v);
@@ -321,18 +325,41 @@ export function updateNotice(n: NoticeInput, width: number, color: boolean): str
   return `${code}${text}${C.reset}`;
 }
 
-/** The notices a view can show (RL-45: `aideNotice`, the aide's answer notice). */
+// ---------------------------------------------------------------------------------------------
+// RL-57: the older-Claude notice
+
+/** RL-57 REQ-V-7: the live sessions that run an older Claude Code than the one installed (`claudeOutdated`). */
+export function outdatedCount(sessions: readonly Session[]): number {
+  return sessions.filter((s) => s.state !== "ended" && s.claudeOutdated === true).length;
+}
+
+/**
+ * RL-57 REQ-V-7 (plan §4.2): `▲ 3 sessions run an older Claude Code (2.1.352 is installed): U restarts
+ * the selected one`, or undefined when no session is outdated. Short form under NOTICE_FULL_WIDTH;
+ * green with colour, like the update notice.
+ */
+export function claudeNotice(outdated: number, installed: string | undefined, width: number, color: boolean): string | undefined {
+  if (outdated < 1) return undefined;
+  const full = width >= NOTICE_FULL_WIDTH;
+  const who = outdated === 1 ? "1 session runs" : `${outdated} sessions run`;
+  const text = clip(full ? `▲ ${who} an older Claude Code${installed ? ` (${installed} is installed)` : ""}: U restarts the selected one` : `▲ ${outdated} on an older Claude · U upgrade`, width);
+  if (!text) return undefined;
+  return color ? `${C.green}${text}${C.reset}` : text;
+}
+
+/** The notices a view can show (RL-45: `aideNotice`, the aide's answer notice; RL-57: `claudeNotice`). */
 interface Notices {
   height: number;
   notice?: string | undefined;
   login?: string | undefined;
   aideNotice?: string | undefined;
+  claudeNotice?: string | undefined;
 }
 
-/** The notices a view shows, login first, then update, then the aide's: none under NOTICE_MIN_HEIGHT rows. */
+/** The notices a view shows, login first, then update, then the older-Claude one, then the aide's: none under NOTICE_MIN_HEIGHT rows. */
 function noticeLines(v: Notices): string[] {
   if (v.height < NOTICE_MIN_HEIGHT) return [];
-  return [v.login, v.notice, v.aideNotice].filter((l): l is string => !!l);
+  return [v.login, v.notice, v.claudeNotice, v.aideNotice].filter((l): l is string => !!l);
 }
 
 /** The lines between a list and its hints: the notices, or one empty line. */

@@ -3,18 +3,19 @@
 
 import { spawn } from "node:child_process";
 import { dirname } from "node:path";
-import { attachCommand } from "../../claude/index.ts";
+import { attachCommand, remoteControlWanted } from "../../claude/index.ts";
 import { jumpToPane, serverFromEnv, type Runner } from "../../mux/index.ts";
-import { HOOKS_VERSION, parseLabels, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
+import { HOOKS_VERSION, parseLabels, type InstalledClaude, type RestartRefusal, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
 import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus } from "../client.ts";
 import { LoginCancelled } from "../login.ts";
 import { listFolders, startFolderSession } from "../new-session.ts";
-import type { restartSession } from "../restart.ts";
+import { refusalText, restartSession } from "../restart.ts";
 import { selfArgv } from "../reexec.ts";
 import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type Picker } from "./columns.ts";
 import {
   age,
   AIDE_NOTICE,
+  claudeNotice,
   aideHeaderPart,
   aideLayout,
   cleanLine,
@@ -36,6 +37,7 @@ import {
   noticeCase,
   ordered,
   orderedProposals,
+  outdatedCount,
   pendingInstructions,
   promptLine,
   proposalConfirmLines,
@@ -184,6 +186,42 @@ export interface TuiOptions {
   runner?: Runner | undefined;
   /** RL-57: restarts a session on the installed Claude (src/cli/restart.ts); tests inject a fake. */
   restart?: typeof restartSession | undefined;
+  /**
+   * RL-57 D7/D8: Remote Control is wanted (daemon config `claudeRemoteControl` and MESH_REMOTE_CONTROL,
+   * resolved by the `tui` command); default `remoteControlWanted({ env })`, read when U restarts.
+   */
+  remoteControl?: boolean | undefined;
+}
+
+/** RL-57: the installed Claude Code the daemon status reports (`claude`, missing from older daemons). */
+type ClaudeStatus = { claude?: { version: string; remoteControl: boolean; checkedAt?: number | undefined } | undefined };
+
+/** RL-57 §4.2: the installed Claude of a daemon status, as `restartSession` takes it. */
+export function installedOf(st: DaemonStatus | undefined, now = Date.now()): InstalledClaude | undefined {
+  const c = (st as (DaemonStatus & ClaudeStatus) | undefined)?.claude;
+  if (!c || typeof c.version !== "string") return undefined;
+  return { version: c.version, remoteControl: c.remoteControl === true, checkedAt: c.checkedAt ?? now };
+}
+
+/**
+ * RL-57 REQ-R-16 (plan §4.2, D5): why U refuses a session row without asking, from the record alone
+ * (the pane checks, draft and dialog, come in `restartSession`, which reads the session afresh).
+ * `aideSid`: the live aide's sid when the daemon names it.
+ */
+export function upgradeRefusal(s: Session, aideSid?: string): RestartRefusal | undefined {
+  if (isAide(s) || (aideSid !== undefined && s.sid === aideSid)) return "aide";
+  if (s.agent === "opencode") return "opencode";
+  if (s.kind !== "interactive" || s.bgId !== undefined) return "headless";
+  if (s.state !== "idle" || (s.shells ?? 0) > 0) return "busy";
+  if (!s.pane) return "no-pane";
+  if (!s.transcriptPath && s.claudeSessionIds.length === 0) return "no-id";
+  if (s.claudeOutdated !== true) return "current";
+  return undefined;
+}
+
+/** RL-57 REQ-R-16: the U confirm line (plan D6). */
+export function upgradeConfirmText(s: Session, installed: string | undefined): string {
+  return `restart ${whoOf(s)} on Claude ${installed ?? "(the installed version)"}? y/n`;
 }
 
 /**
@@ -279,7 +317,13 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   let status: string | undefined = upgradedPending ? upgradedLine(opts.version as string, undefined) : opts.initialStatus;
   /** RL-33: the daemon's last status (version, update) and the open Ctrl+R confirm line. */
   let daemonStatus: DaemonStatus | undefined;
-  let confirm: { kind: "install" | "restart"; text: string } | { kind: "kill"; text: string; sid: string; who: string } | { kind: "instruction"; text: string; id: number } | undefined;
+  let confirm:
+    | { kind: "install" | "restart"; text: string }
+    | { kind: "kill" | "upgrade"; text: string; sid: string; who: string }
+    | { kind: "instruction"; text: string; id: number }
+    | undefined;
+  /** RL-57: the session U restarts now (one at a time). */
+  let restarting: string | undefined;
   let upgrading = false;
   /** The `l` login runs on the normal screen; `loginPending`: it succeeded, the daemon has not said so yet. */
   let loggingIn = false;
@@ -445,6 +489,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       selected = list[0]?.sid;
       onAide = list[0] !== undefined && groupOf(list[0]) === "AIDE";
     }
+    // RL-57 REQ-V-7: the older-Claude notice, on the session list only (U acts there).
+    const outdatedNotice = claudeNotice(outdatedCount(data.sessions), installedOf(daemonStatus)?.version, width, color);
     const lines = render({
       sessions: data.sessions,
       messages: data.messages,
@@ -464,6 +510,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       aide: aidePart,
       aideKeys: aidePart !== undefined,
       ...extra,
+      claudeNotice: outdatedNotice,
+      upgradeKey: outdatedNotice !== undefined,
     });
     out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
   };
@@ -792,6 +840,40 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         say(`could not restart the mesh terminal UI: ${e instanceof Error ? e.message : String(e)}`);
         return false;
       }
+    };
+
+    /**
+     * RL-57 REQ-R-16: the answer to the U confirm line: `y` restarts the session (plan §4.3) and the
+     * status line shows the result's text; any other key cancels. The rest of the TUI stays live.
+     */
+    const upgradeSession = async (c: { sid: string; who: string }, key: string) => {
+      if (key !== "y" && key !== "Y") {
+        status = `not restarted: ${c.who}`;
+        return draw();
+      }
+      const s = data.sessions.find((x) => x.sid === c.sid);
+      if (!s) {
+        status = `not restarted: ${c.who} is gone`;
+        return draw();
+      }
+      restarting = c.who;
+      status = `restarting ${c.who}…`;
+      draw();
+      try {
+        const r = await (opts.restart ?? restartSession)(s, {
+          tmux: opts.runner ? { runner: opts.runner } : {},
+          daemon: client,
+          installed: installedOf(daemonStatus),
+          remoteControl: opts.remoteControl ?? remoteControlWanted({ env: opts.env }),
+          claudeBin: opts.env.MESH_CLAUDE_BIN || "claude",
+        });
+        status = r.text;
+      } catch (e) {
+        status = `could not restart ${c.who}: ${e instanceof Error ? e.message : String(e)}`;
+      } finally {
+        restarting = undefined;
+      }
+      return await refresh(true);
     };
 
     /** RL-33: run the upgrade (or the daemon restart) in the normal screen, then re-execute or come back. */
@@ -1223,6 +1305,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           }
           return await refresh();
         }
+        if (c.kind === "upgrade") return await upgradeSession(c, key);
         if (key === "\r") return await runUpgrade(c.kind);
         return draw();
       }
@@ -1526,6 +1609,20 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           return draw();
         }
         confirm = { kind: "kill", text: killConfirmText(s, Date.now()), sid: s.sid, who: whoOf(s) };
+        draw();
+      } else if (key === "U") {
+        // RL-57 REQ-R-16: a row that cannot restart says why without asking.
+        if (restarting !== undefined) {
+          status = `a restart runs: ${restarting}`;
+          return draw();
+        }
+        const installed = installedOf(daemonStatus)?.version;
+        const why = upgradeRefusal(s, aide?.sid);
+        if (why) {
+          status = refusalText(why, s, { installed });
+          return draw();
+        }
+        confirm = { kind: "upgrade", text: upgradeConfirmText(s, installed), sid: s.sid, who: whoOf(s) };
         draw();
       } else if (key === "L") {
         prompt = { kind: "labels", label: `labels for ${whoOf(s)}: `, value: (s.labels ?? []).join(", "), target: s.sid };
