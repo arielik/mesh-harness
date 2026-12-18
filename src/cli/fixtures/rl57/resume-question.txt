@@ -1,0 +1,12 @@
+$ claude --resume 0f7c3e2a-5b1d-4c8e-9a6f-2d4b8e1c7a90 --name mesh-ai --remote-control mesh-ai
+
+ This session is 3h 12m old and 412.3k tokens.
+
+ Resuming the full session will consume a substantial portion of your usage limits. We recommend
+ resuming from a summary.
+
+ ❯ 1. Resume from summary (recommended)
+   2. Resume full session as-is
+   3. Don't ask me again
+
+ Enter to confirm · Esc to cancel
