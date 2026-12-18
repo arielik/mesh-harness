@@ -33,3 +33,8 @@ export * from "./changes.ts";
 export * from "./sla.ts";
 export * from "./update.ts";
 export * from "./aide-views.ts";
+export * from "./aide-text.ts";
+export * from "./hub-ops.ts";
+export * from "./aide-proposals.ts";
+export * from "./aide-digest.ts";
+export * from "./aide-pin.ts";

@@ -1,5 +1,5 @@
-// RL-49: the live activity of a headless run, one redacted and bounded entry per stream event that
-// shows what the run does (docs/specs/RL-49.md, The mapping). Pure.
+// RL-54: the live activity of a headless run, one redacted and bounded entry per stream event that
+// shows what the run does (docs/specs/RL-54.md, The mapping). Pure.
 
 import { cutText } from "./finding-step.ts";
 import { redactCommand, redactSecrets } from "./redact.ts";

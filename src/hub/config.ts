@@ -99,7 +99,7 @@ export const HubConfigFile = z.object({
       retention_days: z.number().int().min(0).default(365),
     })
     .default({ max_bytes: 1_048_576, per_round: 10, retention_days: 365 }),
-  /** RL-49: days the activity of a headless run is kept after it ended. */
+  /** RL-54: days the activity of a headless run is kept after it ended. */
   run_activity: z
     .object({ retention_days: z.number().int().min(1).default(7) })
     .default({ retention_days: 7 }),
@@ -144,7 +144,7 @@ export interface HubConfig {
   blindGuard: "person" | "session";
   /** RL-1: artifact limits and retention. */
   artifacts: { maxBytes: number; perRound: number; retentionDays: number };
-  /** RL-49: run activity retention. */
+  /** RL-54: run activity retention. */
   runActivity: { retentionDays: number };
   /** RL-6: uncalibrated dismissals of an agent hash that open a calibration goal. */
   calibration: { threshold: number };

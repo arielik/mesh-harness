@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import { record } from "./helpers/overlap-kit.ts";
-import { A, acc, B, C, dayOf, DAY, def, dis, EH2, EV_C, IA, IB, IC, item, Rv, type Json, type Run } from "./helpers/revdec-kit.ts";
+import { A, acc, B, C, D, dayOf, DAY, def, dis, EH2, EV_C, IA, IB, IC, item, Rv, type Json, type Run } from "./helpers/revdec-kit.ts";
 import { carryFps } from "../src/hub/service.ts";
 
 let v: Rv | undefined;
@@ -189,7 +189,8 @@ describe("RL-29 AC-11 a review reopened from done is not a settle", { timeout: 1
     const w = await start({ gate: true });
     const R1 = await w.run();
     await w.decideOk("ann", R1.D, [acc(A), dis(B), dis(C)]);
-    const R2 = await w.run();
+    // RL-51 (RL-42 cause ready): a review with nothing left to decide closes at once, so G2's run raises a new item D.
+    const R2 = await w.run("p-1", { items: [IA, IB, IC, item("D", { severity: "S3", title: "T-D" })], confirm: [A, B, C, D] });
     expect((await w.step(R2.D)).state, "control: G2's review is open").toBe("ready");
     const rej = await w.k.r.call(w.ann, "POST", `/v1/steps/${R1.G}.g/reject`, { reopen: ["debrief"], comment: "again" });
     expect(rej.status, JSON.stringify(rej.json)).toBe(200);

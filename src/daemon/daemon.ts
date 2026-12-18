@@ -4,8 +4,8 @@
 
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { homedir, hostname } from "node:os";
-import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { basename, join } from "node:path";
 import { claudeVersion, computeHarness, readAgentFiles, run as runCommand, scanWorkflowRuns, type HeadlessRunner, type RunResult } from "../claude/index.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
@@ -26,7 +26,6 @@ import {
   findSession,
   needsLabel,
   pickSession,
-  repoMatches,
   sessionLabel,
   sessionName,
   agentFileHash,
@@ -55,6 +54,10 @@ import {
   toHookEvent,
   ToolCall,
   TOOL_NAMES,
+  AIDE_TOOL_NAMES,
+  type AideToolName,
+  type Attention,
+  type MeshPaths,
   type AgentOutcome,
   type AgentRun,
   type Credentials,
@@ -90,13 +93,31 @@ import {
   type UpdateCheckOffReason,
   parseSemver,
   type RunActivityView,
+  PROPOSED_BY_HEADER,
+  AideConfig,
 } from "../protocol/index.ts";
 import type { DaemonStore } from "../store/index.ts";
 import { MESSAGE_TTL_MS, planDelivery } from "./delivery.ts";
 import { commonDir, findGitDir, findRepoRoot, headCommit, remoteNameForCwd, repoForCwd } from "./git.ts";
 import { checkoutKey, initialLabels } from "./labels.ts";
-import { HubLink, HubRpcError, type LinkMode, type LinkStatus } from "./hub-link.ts";
-import { findCheckouts, REPO_SCAN_MS, repoInventory, scanRepos } from "./repos.ts";
+import { HubLink, HubRpcError, type LinkMode, type LinkStatus, readError } from "./hub-link.ts";
+import {
+  checkoutBehind,
+  checkoutMap,
+  checkStale,
+  chooseCheckout,
+  findCheckouts,
+  mappedCheckouts,
+  orderCheckouts,
+  REPO_SCAN_MS,
+  repoInventory,
+  scanRepos,
+  STALE_CHECKOUT_DEFAULT,
+  type CheckoutChoice,
+  type CheckoutMap,
+  type FoundCheckout,
+  type StaleCheckout,
+} from "./repos.ts";
 import { UpdateChecker, type UpdateOptions } from "./update-check.ts";
 import { HeadlessRuns } from "./runs.ts";
 import { accrue, finalPending, withHeld } from "../core/state-time.ts";
@@ -121,6 +142,12 @@ import { catalogPushes, scanAgents, type GitRun } from "./roster.ts";
 import { runTool, stepMessage, type ToolHost } from "./tools.ts";
 import { writePending, writeTrail } from "./trail.ts";
 import type { PendingCall } from "../store/index.ts";
+import { AideHost, NOT_FOR_AIDE } from "./aide.ts";
+import { AideSupervisor, inSession } from "./aide-supervisor.ts";
+import { AidePinClient } from "./aide-pin.ts";
+import { HttpError } from "./http-error.ts";
+import { AideProposals, NextReadError, OfflineBeforeSend } from "./aide-proposals.ts";
+import { AideDigests } from "./aide-digest.ts";
 
 export interface DaemonDeps {
   listAgents(): Promise<AgentEntry[] | null>;
@@ -171,6 +198,12 @@ export interface DaemonDeps {
    */
   launchStep?(repo: string, step: string): Promise<{ ok: boolean; error?: string }>;
   /**
+   * RL-46 REQ-PR-9: start a new session for a confirmed `run` proposal: `mesh run <repo> [--step S]
+   * [--prompt P] [--label L] --no-tui`, detached. `repo` is the checkout folder. Without it a `run`
+   * is not proposable (`no-launcher`).
+   */
+  launchRun?(r: { repo: string; step?: string | undefined; prompt?: string | undefined; label?: string | undefined }): Promise<{ ok: boolean; error?: string }>;
+  /**
    * RL-33: shut down as on SIGTERM and re-execute this process on the installed mesh
    * (`POST /local/restart`). Given by the daemon wiring (src/up.ts); without it the route is 501.
    */
@@ -185,7 +218,10 @@ export interface DaemonDeps {
   claudeBin?: string;
   /** RL-1: the absolute command that starts this mesh, for the run's `mcp.json`. */
   meshCommand?: string[];
-  /** RL-1: the checkout of a repo on this machine (default: the first under workspaceRoots). */
+  /**
+   * RL-1: the checkout of a repo on this machine (tests). Default (RL-52): the best-ranked checkout
+   * under workspaceRoots, or the daemon.json `checkouts` map (`chooseCheckout`).
+   */
   findCheckout?(repo: string): string | undefined;
   /** RL-26: send one key to a tmux pane (a session's interrupt key). Without it nothing is sent. */
   sendKey?(pane: string, key: string, server: { socketPath?: string | undefined }): Promise<boolean>;
@@ -197,6 +233,29 @@ export interface DaemonDeps {
   stopBackground?(bgId: string): Promise<{ ok: boolean; error?: string }>;
   /** RL-30: run `fn` in `ms` (default: an unref'd setTimeout; tests use a fake queue). */
   after?(ms: number, fn: () => void): void;
+  /**
+   * RL-44: the raw `aide` value of daemon.json (undefined: no key), read at each ticket and each
+   * `GET /local/aide`. Default: read from `paths.daemonConfig`.
+   */
+  readAideConfig?(): unknown;
+  /** RL-45 REQ-AS-11: `tmux -V` on the daemon's default tmux server, or undefined. Without it there is no supervised aide. */
+  tmuxVersion?(): Promise<string | undefined>;
+  /**
+   * RL-45 REQ-AS-11, RL-49 REQ-TS-1: open the window `aide` in the aide's own tmux session `mesh-aide`
+   * (made when it does not exist). `warning`: a problem that does not stop the start (it is logged).
+   */
+  openAideWindow?(a: { cwd: string; argv: string[] }): Promise<{ pane: string; tmuxSocket?: string | undefined; warning?: string | undefined }>;
+  /**
+   * RL-45 REQ-AS-11, RL-49 REQ-TS-2: kill the aide's pane, only when it is in the window `aide` of the
+   * session `mesh-aide` (or of `mesh` when `legacy`: a launch of 0.1.66 to 0.1.69).
+   */
+  killAideWindow?(pane: string, socket: string | undefined, legacy: boolean): Promise<boolean>;
+  /** RL-49 REQ-TS-2: move the clients of `mesh-aide` back before the End of the aide's pane ends that session. */
+  releaseAideClients?(pane: string, socket: string | undefined): Promise<number>;
+  /** RL-45 REQ-AS-3: how long End waits for the aide's session to end after SIGTERM (default 5 000). */
+  aideEndGraceMs?: number;
+  /** RL-48 REQ-PIN-7: how long a start waits for the claim of the aide pin (default 3 000). */
+  aidePinWaitMs?: number;
 }
 
 /** `kill -0`: EPERM means the process exists but belongs to someone else. */
@@ -370,17 +429,6 @@ const RESTART_KV = "restart:last";
 const CATALOG_RETRY_MIN_MS = 30_000;
 const CATALOG_RETRY_MAX_MS = 15 * 60_000;
 
-class HttpError extends Error {
-  status: number;
-  /** RL-43: a code for the error body (only the read route sets one). */
-  code?: string;
-  constructor(status: number, message: string, code?: string) {
-    super(message);
-    this.status = status;
-    if (code !== undefined) this.code = code;
-  }
-}
-
 /** RL-43: the read deadline of `GET /local/read/:view` (REQ-SR-2). */
 const READ_DEADLINE_MS = 20_000;
 /** RL-43: the hub calls of one read that run at the same time. */
@@ -406,8 +454,8 @@ export class Daemon {
   private server: Server | undefined;
   private timers: NodeJS.Timeout[] = [];
   private delivering = new Set<string>();
-  /** Recently typed deliveries, to tag the resulting UserPromptSubmit as not human. */
-  private typed: { text: string; at: number }[] = [];
+  /** Recently typed deliveries, to tag the resulting UserPromptSubmit as not human (RL-45: an ask's has its turn). */
+  private typed: { text: string; at: number; turn?: number }[] = [];
   private notified = new Map<string, string>();
   /** The reconcile pass running now, and the one queued behind it (at most one). */
   private reconcileCur: Promise<void> | undefined;
@@ -416,7 +464,9 @@ export class Daemon {
    * MM-1: the last scan of the workspace roots, redone at most every REPO_SCAN_MS. RL-5: with the
    * agent files and the checkouts of that scan; `seq` counts scans.
    */
-  private repoScan: { at: number; repos: Repo[]; agents: AgentReport[]; checkouts: { dir: string; repo: Repo | undefined }[]; seq: number } | undefined;
+  private repoScan: { at: number; repos: Repo[]; agents: AgentReport[]; checkouts: FoundCheckout[]; seq: number } | undefined;
+  /** RL-52 REQ-CK-5: the valid entries of the daemon.json `checkouts` map (read at start). */
+  private readonly checkoutMap: CheckoutMap;
   private scanSeq = 0;
   port = 0;
 
@@ -462,9 +512,26 @@ export class Daemon {
   }
   /** RL-1: headless runs (only with a runner and a runs directory). */
   readonly runs: HeadlessRuns | undefined;
-  /** RL-1: a headless run's session: no messages reach it (no Stop reply, paste, nudge or escalation). */
+  /** RL-44: the aide (only with the `paths` option). */
+  readonly aide: AideHost | undefined;
+  /** RL-46: the aide's proposals (with the aide). */
+  readonly proposals: AideProposals | undefined;
+  /** RL-45: the supervised aide (with the aide). */
+  readonly supervisor: AideSupervisor | undefined;
+  /** RL-47: the digests (with the aide). */
+  readonly digests: AideDigests | undefined;
+  /** RL-48: the aide pin (with the aide). */
+  readonly aidePin: AidePinClient | undefined;
+  /**
+   * RL-1: a headless run's session: no messages reach it (no Stop reply, paste, nudge or escalation).
+   * RL-44 REQ-AD-9: nor an aide session.
+   */
   private quiet(sid: string): boolean {
-    return this.runs?.isRunSession(sid) ?? false;
+    return (this.runs?.isRunSession(sid) ?? false) || this.aideSession(sid);
+  }
+  /** RL-44 REQ-AD-5: an aide session (a launch's uuid, or the second key while a launch is pending). */
+  aideSession(sid: string): boolean {
+    return this.aide?.isAideSession(sid) ?? false;
   }
   /**
    * RL-1: messages for a session that is quiet, or that belonged to a run that finished less than an
@@ -502,6 +569,8 @@ export class Daemon {
     update?: UpdateOptions;
     /** RL-43: the deadline of one `GET /local/read/:view` (default 20 s). */
     readDeadlineMs?: number;
+    /** RL-44: this machine's paths (the aide's folders and files). Without it the daemon has no aide. */
+    paths?: MeshPaths;
   }) {
     this.readDeadlineMs = opts.readDeadlineMs ?? READ_DEADLINE_MS;
     this.config = opts.config;
@@ -510,6 +579,10 @@ export class Daemon {
     this.rules = opts.rules ?? DEFAULT_RULES;
     this.intervals = { ...DEFAULT_INTERVALS, ...opts.intervals };
     this.version = opts.version ?? "dev";
+    this.checkoutMap = checkoutMap(this.config.checkouts, (l) => this.deps.log(l));
+    if (this.config.staleCheckout === undefined && opts.paths && rawConfigKey(opts.paths.daemonConfig, "staleCheckout") !== undefined) {
+      this.deps.log(`daemon.json staleCheckout is not valid; behind ${STALE_CHECKOUT_DEFAULT.behind}, action ${STALE_CHECKOUT_DEFAULT.action} apply`);
+    }
     const u: UpdateOptions = opts.update ?? { base: "", enabled: false, offReason: "config", cacheFile: "" };
     const off = this.config.updateCheck === false ? "config" : parseSemver(this.version) ? undefined : "version";
     this.updates = new UpdateChecker(off && u.enabled ? { ...u, enabled: false, offReason: off } : u, this.version, {
@@ -548,6 +621,8 @@ export class Daemon {
         onRejected: (call, e) => this.rejected(call, e),
         onNotHeld: (sids, notHeld) => this.applyNotHeld(sids, notHeld),
         onPaused: (p) => this.applyFleetPause(p),
+        onAidePin: (p) => this.aidePin?.onSync(p),
+        onPinForget: () => this.aidePin?.forget(),
       });
     }
     const runner = this.deps.headless;
@@ -560,8 +635,8 @@ export class Daemon {
             claudeBin: this.deps.claudeBin ?? "claude",
             meshCommand: this.deps.meshCommand ?? ["mesh"],
             workspaceRoots: () => this.config.workspaceRoots,
-            findCheckout: (repo) =>
-              this.deps.findCheckout ? this.deps.findCheckout(repo) : findCheckouts(this.config.workspaceRoots).find((c) => c.repo !== undefined && repoMatches(c.repo, repo))?.dir,
+            findCheckout: (repo) => this.chooseCheckout(repo),
+            staleCheckout: () => this.staleCheckout(),
             link: () => this.link,
             machineId: () => this.link?.credentials()?.machine,
             secrets: () => [this.config.key, this.link?.credentials()?.token].filter((x): x is string => typeof x === "string" && x.length > 0),
@@ -580,6 +655,145 @@ export class Daemon {
             runActivity: () => this.config.runActivity !== false,
           })
         : undefined;
+    const paths = opts.paths;
+    this.proposals = paths
+      ? new AideProposals({
+          paths,
+          now: () => this.deps.now(),
+          log: (l) => this.deps.log(l),
+          sqlite: () => this.aide?.sqliteCtor(),
+          link: () => this.link,
+          sessions: () => this.sessions,
+          isAideSession: (sid) => this.aideSession(sid),
+          workspaceRoots: () => this.config.workspaceRoots ?? [],
+          findCheckout: (repo) => this.chooseCheckout(repo),
+          staleCheckout: () => this.staleCheckout(),
+          checkoutBehind: (dir) => checkoutBehind(dir, this.checkoutGit(), remoteNameForCwd),
+          liveCount: () => this.liveCount(),
+          maxSessions: () => this.config.maxSessions,
+          tmuxVersion: async () => (this.deps.tmuxVersion ? await this.deps.tmuxVersion() : undefined),
+          launcher: () => this.deps.launchRun?.bind(this.deps),
+          runs: () => this.runs?.list() ?? [],
+          inSession: (pid) => inSession(pid, this.sessions),
+          say: (sid, text) => void this.say(sid, text),
+          queue: (sid, text) => {
+            this.store.queueMessage(sid, text, this.deps.now());
+            void this.deliverPending(sid).catch(() => undefined);
+          },
+          labels: async (sid, labels, mode) => {
+            const r = await this.labels({ target: sid, labels, mode });
+            return "session" in r ? (r.session.labels ?? []) : [];
+          },
+          setAutopilot: (sid, level) => void this.setAutopilot(sid, level),
+          assignNext: (sid, o) => this.assignNext(sid, o),
+          bindStep: (sid, step) => this.bindOffered(sid, step),
+          killSuspended: async (sid) => ({ signal: (await this.killSuspended(sid)).signal }),
+        })
+      : undefined;
+    this.aide = paths
+      ? new AideHost({
+          proposals: () => this.proposals,
+          paths,
+          now: () => this.deps.now(),
+          readAideConfig: () => (this.deps.readAideConfig ? this.deps.readAideConfig() : rawAideKey(paths.daemonConfig)),
+          meshCommand: this.deps.meshCommand ?? ["mesh"],
+          hook: () => ({ port: this.port, key: this.config.key }),
+          sessions: () => this.sessions,
+          reconcile: () => void this.reconcile().catch((e) => this.deps.log(`error: ${String(e)}`)),
+          readView: (view, q) => this.readView(view, q),
+          log: (l) => this.deps.log(l),
+          setRole: (sid, role) => this.setRole(sid, role),
+          claimPin: () => this.aidePin?.claim() ?? Promise.resolve({ ok: true as const }),
+        })
+      : undefined;
+    this.supervisor =
+      this.aide && paths
+        ? new AideSupervisor(this.aide, {
+            paths,
+            version: this.version,
+            meshCommand: this.deps.meshCommand ?? ["mesh"],
+            rules: this.rules,
+            now: () => this.deps.now(),
+            after: (ms, fn) => this.after(ms, fn),
+            readAideConfig: () => (this.deps.readAideConfig ? this.deps.readAideConfig() : rawAideKey(paths.daemonConfig)),
+            sessions: () => this.sessions,
+            log: (l) => this.deps.log(l),
+            tmuxVersion: async () => (this.deps.tmuxVersion ? await this.deps.tmuxVersion() : undefined),
+            claudeVersion: async () => (this.deps.claudeVersion ? await this.deps.claudeVersion() : undefined),
+            claudeBin: () => this.deps.claudeBin ?? "claude",
+            openAideWindow: async (a) => {
+              if (!this.deps.openAideWindow) throw new Error("this daemon cannot open a tmux window");
+              return await this.deps.openAideWindow(a);
+            },
+            killAideWindow: async (pane, socket, legacy) => (this.deps.killAideWindow ? await this.deps.killAideWindow(pane, socket, legacy) : false),
+            releaseAideClients: async (pane, socket) => (this.deps.releaseAideClients ? await this.deps.releaseAideClients(pane, socket) : 0),
+            signal: (pid, sig) => this.deps.signal?.(pid, sig) ?? false,
+            endGraceMs: () => this.deps.aideEndGraceMs ?? 5_000,
+            paste: (pane, text, server) => this.deps.paste(pane, text, server),
+            placeholder: (l) => this.launch(l),
+            markWorking: (sid) => this.markWorking(sid),
+            reconcile: () => this.reconcile(),
+            typed: (text, turn) => this.typed.push({ text, at: this.deps.now(), turn }),
+            held: () => this.proposals?.held() ?? false,
+            claimPin: () => this.aidePin?.claim() ?? Promise.resolve({ ok: true as const }),
+            untype: (turn) => {
+              this.typed = this.typed.filter((t) => t.turn !== turn);
+            },
+          })
+        : undefined;
+    const sup = this.supervisor;
+    this.aidePin = sup
+      ? new AidePinClient({
+          link: () => this.link,
+          log: (l) => this.deps.log(l),
+          waitMs: () => this.deps.aidePinWaitMs,
+          live: () => sup.liveLaunch(),
+          moved: (pin) => void sup.movedTo(pin).catch((e: unknown) => this.deps.log(`aide: ${e instanceof Error ? e.message : String(e)}`)),
+          // RL-53: read at each use, so a change of daemon.json applies without a restart. A bad
+          // `aide` key is `person`, the rule of RL-48.
+          scope: () => {
+            const c = AideConfig.safeParse(this.deps.readAideConfig ? this.deps.readAideConfig() : paths ? rawAideKey(paths.daemonConfig) : undefined);
+            return c.success ? c.data.scope : "person";
+          },
+        })
+      : undefined;
+    this.digests =
+      this.aide && sup && paths
+        ? new AideDigests({
+            paths,
+            now: () => this.deps.now(),
+            sqlite: () => this.aide?.sqliteCtor(),
+            readAideConfig: () => (this.deps.readAideConfig ? this.deps.readAideConfig() : rawAideKey(paths.daemonConfig)),
+            sessions: () => this.sessions,
+            isAideSession: (sid) => this.aideSession(sid),
+            kept: () =>
+              this.aide?.aideStore
+                ?.instructions()
+                .filter((i) => i.op === "instruct" && i.state === "kept")
+                .map((i) => i.id) ?? [],
+            fleetPaused: () => this.fleetPaused != null,
+            readAttention: () => this.readAttention(),
+            proposals: () => this.proposals?.readAll() ?? [],
+            supervisor: () => sup,
+            log: (l) => this.deps.log(l),
+          })
+        : undefined;
+    if (sup && this.digests) {
+      const digests = this.digests;
+      sup.onDigestRunning = (turn, at) => digests.onRunning(turn, at);
+    }
+  }
+
+  /** RL-45 REQ-AS-10: set or remove the role on a session record (only the daemon sets it). */
+  private setRole(sid: string, role: "aide" | undefined): void {
+    const i = this.sessions.findIndex((x) => x.sid === sid);
+    const cur = this.sessions[i];
+    if (!cur || cur.role === role) return;
+    const s: Session = { ...cur };
+    if (role) s.role = role;
+    else delete s.role;
+    this.sessions = this.sessions.map((x, j) => (j === i ? s : x));
+    this.store.saveSessions([s], this.deps.now());
   }
 
   /**
@@ -592,13 +806,46 @@ export class Daemon {
     return repoInventory([...scan.repos, ...this.sessions.filter((x) => x.state !== "ended" && !isHidden(x)).map((x) => x.repo)]);
   }
 
-  /** The scan of the workspace roots, redone when older than REPO_SCAN_MS (never under `steps`). */
+  /**
+   * RL-52 REQ-CK-2: the checkout of a repo for a run, a `run` proposal or an MM-3 launch. No
+   * workspace roots: none (the dep and the map are not read). Else the `findCheckout` dep (tests),
+   * else the ranked chooser over a new scan of the roots (never the cached scan of `rescan`).
+   */
+  private async chooseCheckout(repo: string): Promise<CheckoutChoice | undefined> {
+    if (this.config.workspaceRoots.length === 0) return undefined;
+    if (this.deps.findCheckout) {
+      const dir = this.deps.findCheckout(repo);
+      return dir ? { dir, repo: this.deps.repoForCwd(dir) ?? { id: repo, name: basename(repo) }, why: "dep", candidates: 1 } : undefined;
+    }
+    return await chooseCheckout(repo, { roots: this.config.workspaceRoots, map: this.checkoutMap, git: this.checkoutGit(), log: (l) => this.deps.log(l) });
+  }
+
+  /** RL-52 REQ-CK-4: the `staleCheckout` key, with its defaults. */
+  private staleCheckout(): StaleCheckout {
+    return this.config.staleCheckout ?? STALE_CHECKOUT_DEFAULT;
+  }
+
+  /** RL-5, RL-52: the git runner of the catalog pushes and the checkout checks. */
+  private checkoutGit(): GitRun {
+    const headless = this.deps.headless;
+    return (cwd, args) => (this.deps.git ? this.deps.git(cwd, args) : headless ? headless.git(cwd, args) : runCommand("git", args, { cwd, timeoutMs: 60_000 }));
+  }
+
+  /**
+   * The scan of the workspace roots, redone when older than REPO_SCAN_MS (never under `steps`).
+   * RL-52 REQ-CK-3: the checkouts in rank order (the best one of each repo first), with the valid
+   * mapped folders that the scan did not find.
+   */
   private rescan(): NonNullable<Daemon["repoScan"]> {
     const now = this.deps.now();
     if (!this.repoScan || now - this.repoScan.at >= REPO_SCAN_MS) {
       const roots = this.config.workspaceRoots;
-      const checkouts = findCheckouts(roots);
-      const repos = this.deps.scanRepos ? this.deps.scanRepos(roots) : repoInventory(checkouts.map((c) => c.repo));
+      const found = findCheckouts(roots);
+      const mapped = roots.length ? mappedCheckouts(this.checkoutMap) : [];
+      for (const m of mapped) if (!found.some((c) => c.dir === m.dir)) found.push(m);
+      const checkouts = orderCheckouts(found, new Set(mapped.map((m) => m.dir)));
+      // The default deps set `scanRepos`, which sees only the roots: the mapped repos are added here.
+      const repos = repoInventory([...(this.deps.scanRepos ? this.deps.scanRepos(roots) : checkouts.map((c) => c.repo)), ...mapped.map((m) => m.repo)]);
       const agents = (this.deps.scanAgents ?? scanAgents)(checkouts);
       this.repoScan = { at: now, repos, agents, checkouts, seq: ++this.scanSeq };
     }
@@ -649,9 +896,7 @@ export class Daemon {
     } catch {
       return; // an older hub (404) or no answer: skipped until the next rescan
     }
-    const headless = this.deps.headless;
-    const git: GitRun = (cwd, args) => (this.deps.git ? this.deps.git(cwd, args) : headless ? headless.git(cwd, args) : runCommand("git", args, { cwd, timeoutMs: 60_000 }));
-    const pushes = await catalogPushes({ sources, checkouts: scan.checkouts, git, remoteName: remoteNameForCwd, log: (l) => this.deps.log(l) });
+    const pushes = await catalogPushes({ sources, checkouts: scan.checkouts, git: this.checkoutGit(), remoteName: remoteNameForCwd, log: (l) => this.deps.log(l) });
     let failed = false;
     for (const push of pushes) {
       const digest = catalogDigest(push.defs.map((d) => ({ path: d.path, hash: agentFileHash(d.text) })));
@@ -704,6 +949,10 @@ export class Daemon {
 
   async start(port = this.config.port): Promise<void> {
     this.sessions = this.store.loadSessions();
+    // RL-44: the launches of aide.db (when it exists) and the restart check of the bound one.
+    await this.aide?.load(this.sessions);
+    // RL-45: the supervised aide's state, lost launches and timers.
+    await this.supervisor?.load();
     // RL-30: the window of runs this daemon sends starts with the first 0.1.47 daemon; then the
     // finished runs a restart left unsent are sent or get their timer.
     this.agentRunsSince();
@@ -748,7 +997,10 @@ export class Daemon {
       }, 2_000);
       this.backfillTimer.unref();
     }
-    void this.reconcile().catch((e) => this.deps.log(`error: ${String(e)}`));
+    void this.reconcile()
+      // RL-45 REQ-AS-2: `start: "up"` after the first reconcile.
+      .then(() => this.supervisor?.startUp())
+      .catch((e) => this.deps.log(`error: ${String(e)}`));
     this.deps.log(`mesh daemon listening on 127.0.0.1:${this.port}`);
   }
 
@@ -766,6 +1018,10 @@ export class Daemon {
       await new Promise<void>((r) => this.server?.close(() => r()));
     }
     this.server = undefined;
+    this.supervisor?.close();
+    this.digests?.close();
+    this.proposals?.close();
+    this.aide?.close();
   }
 
   // ---------- state ----------
@@ -773,6 +1029,8 @@ export class Daemon {
   private commit(result: Result): void {
     const before = new Map(this.sessions.map((s) => [s.sid, s]));
     this.sessions = result.sessions;
+    // RL-44 REQ-AD-5: bind, move or end the aide's launch in the same synchronous step.
+    this.aide?.afterCommit();
     if (result.changed.length === 0) return;
     // RL-14: every change closes the session's open state-time interval.
     const now = this.deps.now();
@@ -1111,7 +1369,8 @@ export class Daemon {
       return "handling";
     }
     const s = this.sessions.find((x) => x.sid === m.toSid && x.state !== "ended");
-    if (!s) return "unknown";
+    // RL-44 REQ-AD-9: a message for an aide session is handled as one for an unknown session.
+    if (!s || this.aideSession(s.sid)) return "unknown";
     const goal = typeof m.data?.goal === "string" ? m.data.goal : undefined;
     if (m.kind === "plan_approved" && goal) {
       if (s.step === `${goal}.design`) this.update(s.sid, { clearStep: true });
@@ -1180,6 +1439,8 @@ export class Daemon {
     }
     const signal = this.deps.signal;
     if (!signal) throw new HttpError(501, "this daemon cannot send signals");
+    // RL-45 REQ-AS-3: a kill of the supervised aide is a daemon end, not a crash.
+    this.supervisor?.beforeKill(sid);
     if (!signal(pid, "SIGTERM")) throw new HttpError(409, `could not signal pid ${pid}`);
     signal(pid, "SIGCONT");
     let used: "SIGTERM" | "SIGKILL" = "SIGTERM";
@@ -1393,6 +1654,17 @@ export class Daemon {
         }
         return await this.ackOffer(m, r.state, r.method);
       }
+      // RL-44 REQ-AD-9: an auto offer that names an aide session is declined.
+      if (d.auto === true && sid !== undefined && this.aideSession(sid)) {
+        try {
+          await link.rpc("POST", `/v1/steps/${encodeURIComponent(step)}/decline`, { note: "aide-not-target: the aide takes no step" }, key);
+        } catch (e) {
+          if (refused(e)) return await this.ackOffer(m, "failed", (e as Error).message);
+          this.offersAwaitingRetry.add(m.id);
+          return;
+        }
+        return await this.ackOffer(m, "delivered", "declined");
+      }
       if (d.auto === true) {
         // A retry keeps the session it picked before (the hub may already hold the step for it);
         // sessions reserved for other offers are left out: offers of one pull run concurrently.
@@ -1437,9 +1709,21 @@ export class Daemon {
             }
             this.pendingLaunches.set(m.id, { step, at: this.deps.now() });
           }
+          // RL-52 REQ-CK-7: the chosen folder (a path, so `mesh run` takes it as is), after the
+          // staleness check; with no choice the repo name, as before.
+          const choice = await this.chooseCheckout(repo);
+          if (choice) {
+            const v = await checkStale(choice.dir, this.checkoutGit(), this.staleCheckout(), remoteNameForCwd);
+            if (v.refuse && v.line) {
+              this.pendingLaunches.delete(m.id);
+              this.deps.log(`not starting a session for offered step ${step}: ${v.line}`);
+              return await listed();
+            }
+            if (v.line) this.deps.log(v.line);
+          }
           let r: { ok: boolean; error?: string };
           try {
-            r = (await this.deps.launchStep?.(repo.slice(repo.lastIndexOf("/") + 1), step)) ?? { ok: false, error: "no launcher" };
+            r = (await this.deps.launchStep?.(choice?.dir ?? repo.slice(repo.lastIndexOf("/") + 1), step)) ?? { ok: false, error: "no launcher" };
           } catch (e) {
             r = { ok: false, error: String(e) };
           }
@@ -1521,6 +1805,11 @@ export class Daemon {
     const link = this.link;
     if (!link?.credentials()) throw new HttpError(409, "not logged in to a hub; run: mesh login");
     if (typeof b.step !== "string" || !b.step) throw new HttpError(400, "expected {step, target?}");
+    // RL-44 REQ-AD-9: an aide session is no target; only this check runs before the hub request.
+    if (typeof b.target === "string" && b.target) {
+      const t = findSession(this.sessions, b.target);
+      if (t && this.aideSession(t.sid)) throw notTarget(t);
+    }
     try {
       const view = await link.rpc<StepView>("GET", `/v1/steps/${encodeURIComponent(b.step)}`);
       const st = view.context.step;
@@ -1591,10 +1880,10 @@ export class Daemon {
     }
   }
 
-  // ---------- RL-49 GET /local/activity ----------
+  // ---------- RL-54 GET /local/activity ----------
 
   /**
-   * RL-49: a run's live activity: mapped here from a run of this machine (by `run`, or the newest run
+   * RL-54: a run's live activity: mapped here from a run of this machine (by `run`, or the newest run
    * of `step`), works with the hub offline; else the hub's read with this daemon's credential.
    */
   private async activityLocal(q: URLSearchParams): Promise<RunActivityView> {
@@ -1772,6 +2061,21 @@ export class Daemon {
   }
 
   /**
+   * RL-47 REQ-DG-4 step 5: one `GET /v1/attention` (the personal form) through the hub link, with the
+   * read deadline. No link, offline, a deadline or any error: null.
+   */
+  private async readAttention(): Promise<Attention[] | null> {
+    const link = this.link;
+    if (!link?.credentials()) return null;
+    try {
+      const r = await this.withReadDeadline(link.rpc<{ attention?: unknown }>("GET", "/v1/attention", undefined, undefined, { strictJson: true, probe: true }));
+      return Array.isArray(r.attention) ? (r.attention as Attention[]) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * RL-43: `p`, or 502 `hub-unreachable` when the read passes its deadline (a real timer). At the
    * deadline `onTimeout` gets the error first.
    */
@@ -1860,6 +2164,8 @@ export class Daemon {
   }
 
   async callTool(tool: ToolName, call: ToolCall): Promise<{ text: string; isError?: boolean }> {
+    // RL-44 REQ-AD-10: a worker tool from the aide (its ticket, or the pid of a live aide session).
+    if (call.aide !== undefined || this.aide?.isAidePid(call.pid)) return { text: NOT_FOR_AIDE, isError: true };
     // OpenCode names the session in each MCP call; Claude Code's shim is bound to its Claude pid.
     const byPid = () => this.sessions.find((x) => x.agent !== "opencode" && x.pid === call.pid && x.state !== "ended");
     let s = call.agentSessionId ? this.sessions.find((x) => x.state !== "ended" && x.claudeSessionIds.includes(call.agentSessionId as string)) : byPid();
@@ -1936,16 +2242,31 @@ export class Daemon {
     }
   }
 
-  /** Claim the next ready step for a session's repo and send it its brief (TUI `n`). */
-  async assignNext(target: string): Promise<{ step?: string; message: string }> {
+  /**
+   * Claim the next ready step for a session's repo and send it its brief (TUI `n`).
+   * RL-46 REQ-PR-9: with `o` (a confirmed `next` proposal), the claim carries the mark and the key; a
+   * read that fails throws NextReadError, and when the link is (or went) offline before the claim,
+   * OfflineBeforeSend: nothing was sent.
+   */
+  async assignNext(target: string, o?: { proposedBy: string; idemKey: string; offline: () => boolean }): Promise<{ step?: string; message: string }> {
     const s = findSession(this.sessions, target);
     if (!s) throw new HttpError(404, `no live session matches "${target}"`);
+    if (this.aideSession(s.sid)) throw notTarget(s);
     const host = this.toolHost();
     const q = s.repo ? `&repo=${encodeURIComponent(s.repo.id)}` : "";
-    const { steps } = await host.link.rpc<{ steps: { id: string }[] }>("GET", `/v1/steps?ready=1${q}`);
+    let steps: { id: string }[];
+    try {
+      if (o?.offline()) throw new OfflineBeforeSend();
+      steps = (await host.link.rpc<{ steps: { id: string }[] }>("GET", `/v1/steps?ready=1${q}`)).steps;
+    } catch (e) {
+      if (!o || e instanceof OfflineBeforeSend) throw e;
+      if (e instanceof HubRpcError && (e.details as { offline?: unknown } | undefined)?.offline === true) throw new OfflineBeforeSend();
+      throw new NextReadError(e instanceof Error ? e.message : String(e));
+    }
     const next = steps[0];
     if (!next) return { message: `no ready step for ${s.repo?.name ?? sessionLabel(s)}` };
-    await host.link.rpc("POST", `/v1/steps/${encodeURIComponent(next.id)}/claim`, { sid: s.sid }, randomUUID());
+    if (o?.offline()) throw new OfflineBeforeSend();
+    await host.link.rpc("POST", `/v1/steps/${encodeURIComponent(next.id)}/claim`, { sid: s.sid }, o ? o.idemKey : randomUUID(), o ? { headers: { [PROPOSED_BY_HEADER]: o.proposedBy } } : undefined);
     this.update(s.sid, { step: next.id, nudges: 0, escalated: false });
     this.store.queueMessage(s.sid, stepMessage(next.id), this.deps.now());
     void this.deliverPending(s.sid);
@@ -2090,15 +2411,24 @@ export class Daemon {
       }
       return {};
     }
+    let askTyped = false;
     if (kind === "UserPromptSubmit" && input.prompt !== undefined) {
       this.typed = this.typed.filter((t) => now - t.at < 120_000);
       const i = this.typed.findIndex((t) => t.text.trim() === input.prompt?.trim());
       if (i >= 0) {
         ev.delivered = true;
+        askTyped = this.typed[i]?.turn !== undefined;
         this.typed.splice(i, 1);
       }
     }
     const sid = this.applyEvent(ev);
+    // RL-44 REQ-AD-11: the role session's prompt opens a turn, its Stop closes it. RL-45 REQ-AS-6: a
+    // prompt that a paste of an ask explains joins the ask's turn.
+    const joins = kind === "UserPromptSubmit" && (askTyped || this.supervisor?.joinsPaste(sid) === true);
+    const closed = this.aide?.onHook(kind, sid, ev, input.prompt, joins);
+    // RL-45 REQ-AS-6: the role session of a supervised aide: the next ask is this Stop's reply.
+    const reply = this.supervisor?.afterHook(kind, sid, ev, closed);
+    if (reply) return reply;
 
     // RL-1: a headless run's session gets no messages; they stay in the inbox.
     if (kind === "Stop" && this.quiet(sid)) return {};
@@ -2130,7 +2460,8 @@ export class Daemon {
     }
     // The step to bind: the hook's MESH_STEP, else the step of the `mesh run` placeholder this
     // session just took over (MM-3: `mesh accept --launch` and the launcher open such windows).
-    const hint = ev.stepHint ?? (placeholders.has(sid) ? this.sessions.find((x) => x.sid === sid)?.step : undefined);
+    // RL-44 REQ-AD-5: an aide session binds no step from X-Mesh-Step.
+    const hint = this.aideSession(sid) ? undefined : (ev.stepHint ?? (placeholders.has(sid) ? this.sessions.find((x) => x.sid === sid)?.step : undefined));
     if (ev.kind === "SessionStart" && hint && this.link) {
       const s = this.sessions.find((x) => x.sid === sid);
       // Bind the step to this session at the hub (so its messages reach it), once per session and
@@ -2245,6 +2576,8 @@ export class Daemon {
     await this.runs?.reconcile();
     if (entries === null) return;
     await this.deliverPending();
+    // RL-45 REQ-AS-6: an ask after each reconcile.
+    await this.supervisor?.deliver();
     await this.link?.flush();
   }
 
@@ -2291,6 +2624,10 @@ export class Daemon {
     this.checkOpenCodeServers();
     this.commit(applyTick(this.sessions, this.ctx(), this.runs?.liveRunSids()));
     this.autopilot();
+    // RL-46 REQ-PR-8: open proposals past their time expire.
+    this.proposals?.expire();
+    // RL-47 REQ-DG-4: the digest check and the send gates.
+    this.digests?.tick();
     // Forget long-ended sessions in memory; the store keeps them a week. RL-14: a session whose final
     // state time the hub has not accepted yet stays (at most the week).
     const sent = this.link?.stateTimeSent;
@@ -2328,6 +2665,7 @@ export class Daemon {
   say(target: string, text: string): { message: Message; sid: string } {
     const s = findSession(this.sessions, target);
     if (!s) throw new HttpError(404, `no live session matches "${target}"`);
+    if (this.aideSession(s.sid)) throw notTarget(s);
     const message = this.store.queueMessage(s.sid, text, this.deps.now());
     void this.deliverPending(s.sid).catch(() => undefined);
     return { message, sid: s.sid };
@@ -2413,6 +2751,7 @@ export class Daemon {
     return {
       sessions: this.sessions.filter((s) => !isHidden(s) && (s.state !== "ended" || now - (s.endedAt ?? 0) < SHOW_ENDED_MS)),
       messages: this.store.recentMessages(now - SHOW_ENDED_MS),
+      ...(this.aide ? { aide: this.aide.roleSids() } : {}),
     };
   }
 
@@ -2482,11 +2821,14 @@ export class Daemon {
         return send(res, 200, this.say(body.data.target, body.data.text));
       }
       if (req.method === "POST" && path.startsWith("/local/mcp/")) {
-        const tool = path.slice("/local/mcp/".length) as ToolName;
-        if (!TOOL_NAMES.includes(tool)) throw new HttpError(404, "unknown tool");
+        const name = path.slice("/local/mcp/".length);
+        const aideTool = (AIDE_TOOL_NAMES as string[]).includes(name);
+        if (!(TOOL_NAMES as string[]).includes(name) && !aideTool) throw new HttpError(404, "unknown tool");
         const call = ToolCall.safeParse(await readJson(req));
         if (!call.success) throw new HttpError(400, "expected {pid, args, key}");
-        return send(res, 200, await this.callTool(tool, call.data));
+        // RL-44 REQ-AD-10: an aide tool is checked (`not-aide`), counted, then run.
+        if (aideTool) return send(res, 200, this.aide ? await this.aide.call(name as AideToolName, call.data) : { text: "not-aide: this daemon has no aide", isError: true });
+        return send(res, 200, await this.callTool(name as ToolName, call.data));
       }
       if (req.method === "GET" && path === "/local/status") return send(res, 200, { ...this.status(), host: hostname() });
       if (req.method === "POST" && path === "/local/update-check") {
@@ -2536,12 +2878,77 @@ export class Daemon {
       }
       if (req.method === "GET" && path.startsWith("/local/read/")) return send(res, 200, await this.readView(viewName(path.slice("/local/read/".length)), url.searchParams));
       if (req.method === "GET" && path === "/local/activity") return send(res, 200, await this.activityLocal(url.searchParams));
+      if (req.method === "GET" && path === "/local/in-session") return send(res, 200, await this.inSession(url.searchParams.get("pid")));
+      if (path.startsWith("/local/aide")) return await this.aideRoute(req, res, path, url.searchParams);
+      if (path === "/local/proposals" || path === "/local/proposal-decide" || path === "/local/proposal-hold") return await this.proposalRoute(req, res, path, url.searchParams);
       throw new HttpError(404, "not found");
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;
       if (status === 500) this.deps.log(`error: ${String(e)}`);
       send(res, status, { error: e instanceof Error ? e.message : String(e), ...(e instanceof HttpError && e.code !== undefined ? { code: e.code } : {}) });
     }
+  }
+
+  /** RL-45 REQ-AS-8: `GET /local/in-session?pid=N`: is N or an ancestor the pid of a live session? */
+  private async inSession(raw: string | null): Promise<{ inSession: boolean; sid?: string }> {
+    const pid = raw !== null && /^\d+$/.test(raw) ? Number(raw) : 0;
+    if (!Number.isSafeInteger(pid) || pid <= 0) throw new HttpError(400, "expected pid, a positive whole number", "ask-args");
+    return inSession(pid, this.sessions);
+  }
+
+  /** RL-44: the aide's routes (REQ-AD-6, REQ-AD-13, REQ-AD-14, REQ-AD-15); RL-45 REQ-AS-9. */
+  private async aideRoute(req: IncomingMessage, res: ServerResponse, path: string, q: URLSearchParams): Promise<void> {
+    const aide = this.aide;
+    const sup = this.supervisor;
+    if (!aide || !sup) throw new HttpError(404, "this daemon has no aide");
+    if (req.method === "GET" && path === "/local/aide") {
+      const st = await sup.status();
+      this.digests?.decorate(st);
+      if (this.aidePin) st.pin = this.aidePin.view();
+      return send(res, 200, st);
+    }
+    // RL-48 REQ-PIN-9: move or release the aide pin.
+    if (req.method === "POST" && (path === "/local/aide/move" || path === "/local/aide/release")) {
+      const pin = this.aidePin;
+      if (!pin) throw new HttpError(404, "this daemon has no aide");
+      const body = await readJson(req);
+      if (body !== undefined && body !== null && (typeof body !== "object" || Array.isArray(body) || Object.keys(body).length > 0)) throw new HttpError(400, "expected {}", "pin-args");
+      if (path === "/local/aide/move") return send(res, 200, await pin.move());
+      const live = sup.liveForRelease();
+      if (live !== undefined) throw new HttpError(409, live, "aide-live");
+      return send(res, 200, await pin.release());
+    }
+    if (req.method === "POST" && path === "/local/aide/ask") return send(res, 202, await sup.ask(await readJson(req)));
+    if (req.method === "GET" && path === "/local/aide/turns") return send(res, 200, sup.turns(q));
+    if (req.method === "GET" && path.startsWith("/local/aide/turns/")) return send(res, 200, sup.turn(path.slice("/local/aide/turns/".length)));
+    if (req.method === "POST" && path === "/local/aide/start") return send(res, 200, await sup.startRoute());
+    if (req.method === "POST" && path === "/local/aide/stop") return send(res, 200, await sup.stopRoute());
+    if (req.method === "POST" && path === "/local/aide/restart") return send(res, 200, await sup.restartRoute());
+    if (req.method === "POST" && path === "/local/aide/ticket") return send(res, 200, await aide.ticket(await readJson(req)));
+    if (req.method === "GET" && path === "/local/aide/notes") return send(res, 200, aide.notesRoute());
+    if (req.method === "POST" && path === "/local/aide/instruction-decide") return send(res, 200, aide.decide(await readJson(req)));
+    if (req.method === "POST" && path === "/local/aide/pack-call") {
+      await aide.packCall(await readJson(req));
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    throw new HttpError(404, "not found");
+  }
+
+  /** RL-46 REQ-PR-5: the proposal routes. */
+  private async proposalRoute(req: IncomingMessage, res: ServerResponse, path: string, q: URLSearchParams): Promise<void> {
+    const p = this.proposals;
+    if (!p) throw new HttpError(404, "this daemon has no aide");
+    if (req.method === "GET" && path === "/local/proposals") return send(res, 200, p.list(q.get("state")));
+    if (req.method === "POST" && path === "/local/proposal-decide") return send(res, 200, await p.decide(await readJson(req)));
+    if (req.method === "POST" && path === "/local/proposal-hold") {
+      p.hold(await readJson(req));
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    throw new HttpError(404, "not found");
   }
 
   /**
@@ -2595,17 +3002,28 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
+/** RL-44 REQ-AD-9: the refusal of a route that would give an aide session a text or a step. */
+function notTarget(s: Session): HttpError {
+  return new HttpError(409, `${sessionName(s)} is the aide; the aide takes no step and no message`, "aide-not-target");
+}
+
+/** RL-44: the raw `aide` value of a daemon.json (undefined: no file, no key or no JSON). */
+function rawAideKey(file: string): unknown {
+  return rawConfigKey(file, "aide");
+}
+
+/** RL-44, RL-52: the raw value of a daemon.json key (undefined: no file, no key or no JSON). */
+function rawConfigKey(file: string, key: string): unknown {
+  try {
+    return (JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
 /** RL-43: the hub link is offline, or this call could not reach the hub. */
 function offlineError(e: unknown): boolean {
   return e instanceof HubRpcError && e.status === 503 && (e.details as { offline?: unknown } | undefined)?.offline === true;
-}
-
-/** RL-43 REQ-SR-2: a hub error as the read route answers it. */
-function readError(e: unknown): unknown {
-  if (!(e instanceof HubRpcError)) return e;
-  if (e.status === 401) return new HttpError(409, e.message, "hub-login");
-  if (e.code === "hub-unreachable" || e.status >= 500) return new HttpError(502, e.status >= 500 && e.code !== "hub-unreachable" ? `the hub answered ${e.status}: ${e.message}` : e.message, "hub-unreachable");
-  return new HttpError(e.status, e.message, e.code ?? "hub-refused");
 }
 
 function send(res: ServerResponse, status: number, body: unknown): void {

@@ -7,6 +7,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { AuthError, loginIdentity, pkceChallenge, randomId, Tokens, type AuthProvider, type Identity } from "../auth/index.ts";
 import {
   acceptMatches,
+  cutText,
   agentFileHash,
   agentFront,
   canonicalKey,
@@ -128,9 +129,10 @@ import {
   type Sighting,
   slaState,
   redactSecrets,
-  cutText,
   ACTIVITY_TEXT_MAX,
   ACTIVITY_TOOL_MAX,
+  pinChange,
+  pinHolder,
 } from "../core/index.ts";
 import type {
   ActivityEntry,
@@ -188,6 +190,7 @@ import type {
   InboxMessage,
   FleetMachine,
   FleetView,
+  AidePin,
   LiveSession,
   LiveView,
   MachineLabels,
@@ -415,10 +418,16 @@ export interface Actor extends Principal {
   tokenKind: string;
   /** mesh-ai B-178: the service account acting for this person (`userId`), when one is. */
   via?: string | undefined;
+  /** RL-46 REQ-PR-12: `aide/<sid>` when the person confirmed an operation that their aide proposed (a label, not proof). */
+  proposedBy?: string | undefined;
 }
 
 /** The event payload field naming the service that acted for the person (mesh-ai B-178). */
 const viaOf = (actor: { via?: string | undefined }): { via?: string } => (actor.via ? { via: actor.via } : {});
+/** RL-46 REQ-PR-12: the event payload field of the aide's mark. */
+const markOf = (actor: { proposedBy?: string | undefined }): { proposedBy?: string } => (actor.proposedBy ? { proposedBy: actor.proposedBy } : {});
+/** RL-46 REQ-PR-12: the end of the `offer` and `run_stop` machine messages of a marked operation. */
+const markText = (actor: { proposedBy?: string | undefined }): string => (actor.proposedBy ? " (proposed by your aide)" : "");
 
 /** RL-28 REQ-REOPEN-7: the `state` values of `GET /v1/goals`. */
 const GOAL_LIST_STATES: readonly string[] = ["open", "done", "dropped", "all"];
@@ -469,15 +478,17 @@ const LOGIN_TTL = 10 * 60_000;
 const CLI_CODE_TTL = 5 * 60_000;
 const ONLINE_MS = 2 * 60_000;
 const DAY_MS = 86_400_000;
+/** RL-51 REQ-SPL-4: the most items a split leaves to the residual debrief (as a record's 500 items). */
+const SPLIT_MAX_LEFT = 500;
 /** RL-25: a firing alert's episode is notified again (a reminder) at most this often. */
 export const ALERT_REMIND_MS = 4 * 3_600_000;
 /** RL-25: a person's machines seen within this long receive alert notices. */
 const ALERT_RECIPIENT_MS = 14 * DAY_MS;
 /** RL-25: resolved alert episodes are kept this long after their last change. */
 const ALERT_KEEP_MS = 7 * DAY_MS;
-/** RL-49: a run's machine may push activity this long after its `finished` report. */
+/** RL-54: a run's machine may push activity this long after its `finished` report. */
 export const ACTIVITY_GRACE_MS = 60_000;
-/** RL-49: the newest entries kept per run. */
+/** RL-54: the newest entries kept per run. */
 export const MAX_RUN_ACTIVITY = 500;
 
 /** RL-25: what an alert's notices and event say about it. */
@@ -552,8 +563,70 @@ function deciderText(d: Decider): string {
   return d.kind === "person" ? d.user : d.key;
 }
 
-/** RL-42: the kind of write that left a debrief with nothing to decide (`backfill`: the check at a hub start). */
-type AutoCloseCause = "fold" | "disposition" | "revert" | "resolve" | "reopen" | "backfill";
+/**
+ * RL-42: the kind of write that left a debrief with nothing to decide (`backfill`: the check at a hub
+ * start). RL-51: `ready` (the transaction made the debrief ready) and `release` (a person released it).
+ */
+type AutoCloseCause = "fold" | "disposition" | "revert" | "resolve" | "reopen" | "backfill" | "ready" | "release";
+
+/** RL-51 REQ-SPL-7: what checked a debrief for a split. */
+type SplitCause = "ready" | "release" | "backfill";
+
+/** RL-42 and RL-51: what a `goalTx` checks at its end: the lineages whose item states it wrote, and the debriefs it made ready or released. */
+interface TxChecks {
+  written: Map<string, AutoCloseCause>;
+  debriefs: Map<string, SplitCause>;
+}
+
+/** RL-51: whether `step` depends on the step `id`, directly or through other steps. */
+function dependsOn(step: Step, id: string, byId: ReadonlyMap<string, Step>): boolean {
+  const seen = new Set<string>();
+  const todo = [...step.deps];
+  while (todo.length) {
+    const x = todo.pop() as string;
+    if (x === id) return true;
+    if (seen.has(x)) continue;
+    seen.add(x);
+    todo.push(...(byId.get(x)?.deps ?? []));
+  }
+  return false;
+}
+
+/**
+ * RL-51: the decider stages of debrief step `d`: done stages (not a debrief, not a raising step)
+ * whose `may_set` has `accepted` or `deferred`, whose `consumes` meets `d`'s, and that `d` depends on.
+ */
+function deciderStages(d: Step, steps: readonly Step[]): Map<string, Step> {
+  const byId = new Map(steps.map((s) => [s.id, s] as const));
+  const consumes: readonly string[] = d.policy?.consumes ?? DEBRIEF_CONSUMES;
+  const out = new Map<string, Step>();
+  for (const s of steps) {
+    const p = s.policy;
+    if (s.state !== "done" || !isStage(p) || isRaising(p) || !p?.consumes) continue;
+    if (!p.may_set?.some((x) => x === "accepted" || x === "deferred")) continue;
+    if (!p.consumes.some((x) => consumes.includes(x))) continue;
+    if (dependsOn(d, s.id, byId)) out.set(s.id, s);
+  }
+  return out;
+}
+
+/** RL-51 REQ-SPL-9a: the items left at a split of every split debrief that `step` depends on. */
+function splitFpsOf(step: Step, steps: readonly Step[]): Set<string> {
+  const byId = new Map(steps.map((s) => [s.id, s] as const));
+  const out = new Set<string>();
+  const seen = new Set<string>();
+  const todo = [...step.deps];
+  while (todo.length) {
+    const id = todo.pop() as string;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const s = byId.get(id);
+    if (!s) continue;
+    for (const fp of s.split?.fps ?? []) out.add(fp);
+    todo.push(...s.deps);
+  }
+  return out;
+}
 
 const HOLDER_FIELDS = ["outcome", "summary", "holderUser", "holderSid", "holderMachine", "claimedAt", "pausedAt", "roundStartedAt", "parkedReason", "parkedAt"] as const;
 
@@ -706,10 +779,12 @@ export class HubService {
       await this.store.serialize();
       if (this.itemWrites.getStore()) return await fn();
       // RL-42: the lineages whose item states this transaction wrote, checked for empty debriefs at its end.
-      const written = new Map<string, AutoCloseCause>();
-      return await this.itemWrites.run(written, async () => {
+      // RL-51: the debriefs it made ready or released, checked for a close or a split at its end.
+      const checks: TxChecks = { written: new Map(), debriefs: new Map() };
+      return await this.itemWrites.run(checks, async () => {
         const out = await fn();
-        if (written.size) await this.autoCloseDebriefs(written, this.now());
+        if (checks.written.size) await this.autoCloseDebriefs(checks.written, this.now());
+        await this.debriefChecks(checks, this.now());
         return out;
       });
     });
@@ -717,7 +792,7 @@ export class HubService {
 
   /** RL-42: note that this transaction wrote the state of an item of `lineage`. */
   private itemStateWritten(lineage: string, cause: AutoCloseCause): void {
-    this.itemWrites.getStore()?.set(lineage, cause);
+    this.itemWrites.getStore()?.written.set(lineage, cause);
   }
 
   /** RL-22: `coded` adds the `step-unknown` code (the routes of RL-22 §Codes only). */
@@ -909,7 +984,7 @@ export class HubService {
   private async offerStep(
     step: Step,
     target: { machine: MachineRow; session?: HubSession | undefined },
-    by: { userId: string; sid?: string | undefined; machine?: MachineRow | undefined },
+    by: { userId: string; sid?: string | undefined; machine?: MachineRow | undefined; proposedBy?: string | undefined },
     opts: { note?: string | undefined; stick: boolean; goal: Goal; snapshot?: ProfileSnapshot | undefined; deadline?: number | undefined },
   ): Promise<Step> {
     return (await this.offerStepMessage(step, target, by, opts)).step;
@@ -919,7 +994,7 @@ export class HubService {
   private async offerStepMessage(
     step: Step,
     target: { machine: MachineRow; session?: HubSession | undefined },
-    by: { userId: string; sid?: string | undefined; machine?: MachineRow | undefined; via?: string | undefined },
+    by: { userId: string; sid?: string | undefined; machine?: MachineRow | undefined; via?: string | undefined; proposedBy?: string | undefined },
     opts: { note?: string | undefined; stick: boolean; goal: Goal; snapshot?: ProfileSnapshot | undefined; deadline?: number | undefined; headless?: boolean | undefined; team?: boolean | undefined },
   ): Promise<{ step: Step; message: number }> {
     const now = this.now();
@@ -961,8 +1036,8 @@ export class HubService {
       target.machine.id,
       by.userId,
       "offer",
-      `MESH: @${by.userId} offers step ${step.id} "${step.title}" (repo ${step.repo}) to this machine${opts.note ? `: ${opts.note}` : ""}${via ? ` (via ${via}${team ? ", team offer" : ""})` : ""}`,
-      { step: step.id, goal: step.goal, repo: step.repo, topics: opts.goal.topics ?? [], auto, by: by.userId, ...(via ? { via } : {}), ...(team ? { team: true } : {}), ...(sid ? { sid } : {}), ...(opts.note ? { note: opts.note } : {}), ...headless },
+      `MESH: @${by.userId} offers step ${step.id} "${step.title}" (repo ${step.repo}) to this machine${opts.note ? `: ${opts.note}` : ""}${via ? ` (via ${via}${team ? ", team offer" : ""})` : ""}${markText(by)}`,
+      { step: step.id, goal: step.goal, repo: step.repo, topics: opts.goal.topics ?? [], auto, by: by.userId, ...(via ? { via } : {}), ...(team ? { team: true } : {}), ...(sid ? { sid } : {}), ...(opts.note ? { note: opts.note } : {}), ...headless, ...markOf(by) },
     );
     await this.emit({
       type: "step.offered",
@@ -979,6 +1054,7 @@ export class HubService {
         ...(via ? { via } : {}),
         ...(team ? { team: true } : {}),
         ...(snap ? { mode: "headless", profile: snap.name } : {}),
+        ...markOf(by),
       },
     });
     return { step: next, message };
@@ -992,6 +1068,9 @@ export class HubService {
   /** Emit `step.ready`; a goal with a stick then offers the step to the stick's target. */
   private async emitReady(goalId: string, stepId: string): Promise<void> {
     await this.emit({ type: "step.ready", goal: goalId, step: stepId });
+    // RL-51 REQ-SPL-10: a debrief made ready is checked at the end of the transaction (a release keeps its cause).
+    const checks = this.itemWrites.getStore();
+    if (checks && !checks.debriefs.has(stepId)) checks.debriefs.set(stepId, "ready");
     const goal = await this.store.getGoal(goalId);
     if (!goal?.stick) return;
     const s = await this.store.getStep(stepId);
@@ -1040,7 +1119,7 @@ export class HubService {
     if (!(await this.store.claimStep(claimed, step))) throw new HubError(409, `${step.id} was claimed by someone else just now`);
     const goal = await this.store.getGoal(step.goal);
     if (goal && step.kind === "design" && goal.state === "backlog") await this.store.saveGoal({ ...goal, state: "design", updatedAt: this.now() });
-    await this.emit({ type: "step.claimed", user: actor.userId, sid, goal: step.goal, step: step.id });
+    await this.emit({ type: "step.claimed", user: actor.userId, sid, goal: step.goal, step: step.id, ...(actor.proposedBy ? { payload: markOf(actor) } : {}) });
     return claimed;
   }
 
@@ -1094,7 +1173,7 @@ export class HubService {
       if (paused) throw HubService.fleetPaused(paused);
       const caller = await this.callerMachine(actor, req.sid);
       this.refuseForeign(caller, req.sid);
-      const by = { userId: actor.userId, sid: req.sid, machine: caller.machine, via: actor.via };
+      const by = { userId: actor.userId, sid: req.sid, machine: caller.machine, via: actor.via, proposedBy: actor.proposedBy };
       const { step: next, message } = await this.offerStepMessage(step, target, by, { note: req.note, stick: false, goal, snapshot: guard.snapshot, headless: run !== undefined, team: target.team });
       if (req.stick) await this.setStick(goal, next.offer as StepOffer);
       return { step: next, auto: (next.offer as StepOffer).auto, message };
@@ -1153,7 +1232,7 @@ export class HubService {
         throw new HubError(409, `${goal.id} has no ready step to offer`);
       }
       if (req.stick && leftOut.length) await this.holdForPause(leftOut);
-      const by = { userId: actor.userId, sid: req.sid, machine: caller.machine };
+      const by = { userId: actor.userId, sid: req.sid, machine: caller.machine, proposedBy: actor.proposedBy };
       const offered: Step[] = [];
       for (const r of ready) offered.push(await this.offerStep(r.step, target, by, { note: req.note, stick: false, goal, snapshot: r.snapshot }));
       const sid = target.session?.session.sid;
@@ -1428,11 +1507,11 @@ export class HubService {
         });
         // RL-3: the run of a pending pulse slot started.
         await this.markSlotStarted(step);
-        // RL-49: the run's record (a repeated report of the same run changes nothing).
+        // RL-54: the run's record (a repeated report of the same run changes nothing).
         await this.store.addRunRecord({ step: step.id, runId: b.runId, goal: step.goal, machine: actor.machineId ?? null, startedAt: this.now() });
         return step;
       }
-      // RL-49 r1 N1: only the run's machine, the step's holder or an admin ends a recorded run.
+      // RL-54 r1 N1: only the run's machine, the step's holder or an admin ends a recorded run.
       const rec = await this.store.currentRunRecord(step.id);
       if (rec?.runId === b.runId) {
         const own = (rec.machine !== null && rec.machine === actor.machineId) || step.holderUser === actor.userId;
@@ -1469,7 +1548,7 @@ export class HubService {
     });
   }
 
-  /** RL-49: `POST /v1/steps/:id/activity`: the run's machine pushes activity entries of the step's current run. */
+  /** RL-54: `POST /v1/steps/:id/activity`: the run's machine pushes activity entries of the step's current run. */
   async pushActivity(actor: Actor, id: string, b: ActivityPush): Promise<{ stored: number }> {
     const step = await this.stepOr404(id);
     const run = await this.store.currentRunRecord(step.id);
@@ -1489,7 +1568,7 @@ export class HubService {
     return { stored: await this.store.appendRunActivity(step.id, run.runId, entries, MAX_RUN_ACTIVITY) };
   }
 
-  /** RL-49: `GET /v1/steps/:id/activity`: a reader (an admin, the goal's owner or a member) reads the current run's activity. */
+  /** RL-54: `GET /v1/steps/:id/activity`: a reader (an admin, the goal's owner or a member) reads the current run's activity. */
   async readActivity(actor: Actor, id: string, after: number, limit: number): Promise<RunActivityView> {
     const step = await this.stepOr404(id);
     const goal = await this.goalOr404(step.goal);
@@ -1656,6 +1735,8 @@ export class HubService {
   private async consumedSet(step: Step, goal: Goal, steps: readonly Step[]): Promise<{ run?: Step; record?: StoredReview; lineage?: string; fps: Set<string> }> {
     const { run, record } = await this.runRecordOf(step, steps);
     if (!run) return { fps: new Set() };
+    // RL-51 REQ-SPL-9: a step of a residual tail works on the items left at the split.
+    if (step.residual) return { run, ...(record ? { record } : {}), lineage: step.residual.lineage, fps: new Set(step.residual.fps) };
     const lineage = record?.lineage ?? lineageOf(goal, run);
     const fps = new Set(record ? uniqueFps(record.record.items) : []);
     const pulse = goal.refs?.pulse;
@@ -1679,6 +1760,8 @@ export class HubService {
         for (const c of slot?.carry ?? []) if (debriefs.has(c.step) && c.lineage === lineage) for (const fp of c.fps) fps.add(fp);
       }
     }
+    // RL-51 REQ-SPL-9a: the items left at a split go to the residual tail, never to the original dependants.
+    for (const fp of splitFpsOf(step, steps)) fps.delete(fp);
     return { run, ...(record ? { record } : {}), lineage, fps };
   }
 
@@ -1756,7 +1839,8 @@ export class HubService {
       const lineage = lineageOf(goal, run ?? step);
       const now = this.now();
       const decider = await this.deciderOf(step, actor, b.agent);
-      const { undeclaredRules, redactions, agent, sid, ...fields } = b;
+      const { undeclaredRules, redactions, agent, sid, escalations: escIn, ...fields } = b;
+      const escalations = escIn ?? [];
       const items: StoredReviewItem[] = fields.items.map(({ eh, ...i }) => ({ ...i, fp: fingerprint(i.key), ...(eh ? { eh } : {}) }));
       const fps = uniqueFps(items);
       const first = new Map<string, StoredReviewItem>();
@@ -1770,6 +1854,9 @@ export class HubService {
       // RL-18: agent dispositions applied because they agree with a person (RL-6 rule 2) are never sampled.
       const agreeing = new Set<string>();
       if (raising && fields.dispositions.length) problems.push(`dispositions need consumes; ${step.id} raises items`);
+      // RL-51 REQ-SPL-1: escalations are a stage's.
+      if (raising && escalations.length) problems.push(`escalations need consumes; ${step.id} raises items`);
+      if (debrief && escalations.length) problems.push(`escalations are for a stage; ${step.id} is a debrief`);
       if (!raising && fields.items.length) problems.push(`${step.id} consumes items; its record may not raise new ones`);
       // RL-10: one fingerprint listed for two repos (absent: the lineage repo) cannot be placed.
       if (raising) {
@@ -1798,7 +1885,7 @@ export class HubService {
           else if (d.disposition === "deferred" && !d.until) problem = "deferred needs until (YYYY-MM-DD)";
           else if (given.has(fp)) problem = "listed twice";
           else if (!runFps.has(fp)) problem = `no item ${fp} in the record of ${run?.id ?? step.id}`;
-          else if (capped && current && (problem = stageCapProblem(p, current, d, today, step.id))) {
+          else if (capped && current && (problem = stageCapProblem(p, current, d, decider, today, step.id))) {
             // RL-31 REQ-CAP-2 to -4: a capped disposition refuses the record, even one the guard would ignore.
           } else if (guard) ignored.push({ fingerprint: fp, reason: guard });
           else {
@@ -1827,6 +1914,20 @@ export class HubService {
           }
           given.add(fp);
           if (problem) problems.push(`disposition of ${fp}: ${problem}`);
+        }
+        // RL-51 REQ-SPL-1: each escalation names an item of the consumed set, once, with no disposition.
+        if (!debrief) {
+          const listed = new Set<string>();
+          const disposed = new Set(fields.dispositions.map((d) => d.fingerprint));
+          for (const e of escalations) {
+            const fp = e.fingerprint;
+            let problem: string | undefined;
+            if (!runFps.has(fp)) problem = `no item ${fp} in the record of ${run?.id ?? step.id}`;
+            else if (listed.has(fp)) problem = "listed twice";
+            else if (disposed.has(fp)) problem = "it also has a disposition";
+            listed.add(fp);
+            if (problem) problems.push(`escalation of ${fp}: ${problem}`);
+          }
         }
       }
       if (problems.length) throw new HubError(422, `the review record has ${problems.length} problem(s): ${problems.join("; ")}`, problems);
@@ -1943,6 +2044,7 @@ export class HubService {
         by: actor.userId,
         ...(sid ? { sid } : {}),
         at: now,
+        ...(escalations.length ? { escalations } : {}),
       };
       if (!(await this.store.addReview(review))) throw new HubError(409, `${step.id} round ${n} already has a review record`);
       await this.emit({
@@ -1965,6 +2067,7 @@ export class HubService {
           already: already.length,
           undeclaredRules,
           ...(suspension ? { suspended: true } : {}),
+          ...(escalations.length ? { escalations: escalations.length } : {}),
         },
       });
       for (const a of applied) {
@@ -2132,8 +2235,11 @@ export class HubService {
     const items: DebriefItem[] = [];
     for (const v of await this.withHistory(lineage, rows)) {
       const first = record?.record.items.find((i) => i.fp === v.fp) ?? (await this.lastRecordItem(lineage, v));
+      // RL-51 REQ-SPL-13: an escalated item of a residual debrief carries its reason.
+      const esc = step.residual?.escalated?.find((x) => x.fp === v.fp);
       items.push({
         ...v,
+        ...(esc ? { escalation: { reason: esc.reason, step: esc.step } } : {}),
         evidence: (first?.evidence ?? []).map((e) => ({ path: e.path, ...(e.lines ? { lines: e.lines } : {}) })),
         nearMatches: all
           .filter((o) => o.fp !== v.fp && o.rule === v.rule && ((v.path !== undefined && o.path === v.path) || (v.symbol !== undefined && o.symbol === v.symbol && o.path !== v.path)))
@@ -2151,6 +2257,8 @@ export class HubService {
   private async debriefSet(step: Step, goal: Goal, steps: readonly Step[]): Promise<{ lineage?: string; record?: StoredReview; fps: Set<string> }> {
     const { run, record } = await this.runRecordOf(step, steps);
     if (!run) return { fps: new Set() };
+    // RL-51 REQ-SPL-9: a residual debrief's set is the items left at the split.
+    if (step.residual) return { lineage: step.residual.lineage, ...(record ? { record } : {}), fps: new Set(step.residual.fps) };
     const lineage = record?.lineage ?? lineageOf(goal, run);
     const fps = new Set(record ? uniqueFps(record.record.items) : []);
     const pulse = goal.refs?.pulse;
@@ -2263,6 +2371,8 @@ export class HubService {
         items: d.items,
         decided,
         ...(step.read ? { read: step.read } : {}),
+        ...(step.residual ? { residualOf: step.residual.of } : {}),
+        ...(step.split ? { split: step.split } : {}),
       };
     });
   }
@@ -2288,7 +2398,16 @@ export class HubService {
       for (const s of mine) {
         const g = (await goalOf(s.goal)) as Goal;
         const d = await this.debriefData(s, g, await this.store.listSteps({ goal: g.id }));
-        debriefs.push({ step: s.id, goal: s.goal, title: s.title, repo: s.repo, state: s.state, items: d.items.length, read: s.read?.round === (s.rounds?.length ?? 0) + 1 });
+        debriefs.push({
+          step: s.id,
+          goal: s.goal,
+          title: s.title,
+          repo: s.repo,
+          state: s.state,
+          items: d.items.length,
+          read: s.read?.round === (s.rounds?.length ?? 0) + 1,
+          ...(s.residual ? { residualOf: s.residual.of } : {}),
+        });
       }
       const since = this.now() - 7 * DAY_MS;
       const ids = (await this.store.listSteps({ updatedSince: since })).filter((s) => isDebrief(s.policy)).map((s) => s.id);
@@ -2510,7 +2629,7 @@ export class HubService {
         else if (given.has(fp)) problem = "listed twice";
         else if (!row) problem = `no item ${fp} in the review of ${review.id}`;
         else if (!consumes.includes(row.state)) problem = `item ${fp} is ${row.state}; ${review.id} acts on ${consumes.join(", ")}`;
-        else problem = stageCapProblem(p, row, d, today, step.id) ?? (await this.personDecided(lineage, row, [goal.id, reviewGoal.id]));
+        else problem = stageCapProblem(p, row, d, decider, today, step.id) ?? (await this.personDecided(lineage, row, [goal.id, reviewGoal.id]));
         if (row && !given.has(fp)) rows.set(fp, row);
         given.add(fp);
         if (problem) problems.push(`disposition of ${fp}: ${problem}`);
@@ -3045,12 +3164,12 @@ export class HubService {
   }
 
   /** End an open offer as withdrawn (inside `goalTx`). */
-  private async withdrawOffer(actor: { userId: string }, step: Step, reason?: string): Promise<Step> {
+  private async withdrawOffer(actor: { userId: string; proposedBy?: string | undefined }, step: Step, reason?: string): Promise<Step> {
     const offer = step.offer as StepOffer;
     const now = this.now();
     const next: Step = { ...step, offer: { ...offer, state: "withdrawn", decidedAt: now }, updatedAt: now };
     await this.saveStepFrom(next, step);
-    await this.emit({ type: "step.offer_withdrawn", user: actor.userId, goal: step.goal, step: step.id, payload: { machine: offer.to.machine, ...(reason ? { reason } : {}) } });
+    await this.emit({ type: "step.offer_withdrawn", user: actor.userId, goal: step.goal, step: step.id, payload: { machine: offer.to.machine, ...(reason ? { reason } : {}), ...markOf(actor) } });
     return next;
   }
 
@@ -3922,6 +4041,8 @@ export class HubService {
       await this.saveStepFrom(next, step);
       if (note) await this.store.addNote({ step: step.id, user: actor.userId, text: note, at: this.now() });
       await this.emit({ type: "step.released", user: actor.userId, goal: step.goal, step: step.id, payload: { note } });
+      // RL-51 REQ-SPL-10: a released debrief is checked at the end of the transaction.
+      this.itemWrites.getStore()?.debriefs.set(step.id, "release");
       await this.slotReleased(goal, step, note);
       return next;
     });
@@ -4300,15 +4421,16 @@ export class HubService {
       const next: Step = { ...step, state: "parked", parkedReason: `stopped: ${reason}`, parkedAt: now, stoppedRun, updatedAt: now };
       for (const f of ["holderUser", "holderSid", "holderMachine", "claimedAt", "pausedAt", "roundStartedAt"] as const) delete next[f];
       await this.saveStepFrom(next, step);
-      const data = { step: step.id, goal: step.goal, reason, by: actor.userId, ...(typeof runId === "string" ? { runId } : {}), ...via };
-      const message = await this.machineMessage(machine.id, actor.userId, "run_stop", `MESH: @${actor.userId} stopped the headless run of ${step.id}: ${reason}${actor.via ? ` (via ${actor.via})` : ""}`, data);
-      await this.emit({ type: "run.stop_requested", user: actor.userId, goal: step.goal, step: step.id, payload: { machine: machine.id, ...(typeof runId === "string" ? { runId } : {}), reason, ...via } });
+      const mark = markOf(actor);
+      const data = { step: step.id, goal: step.goal, reason, by: actor.userId, ...(typeof runId === "string" ? { runId } : {}), ...via, ...mark };
+      const message = await this.machineMessage(machine.id, actor.userId, "run_stop", `MESH: @${actor.userId} stopped the headless run of ${step.id}: ${reason}${actor.via ? ` (via ${actor.via})` : ""}${markText(actor)}`, data);
+      await this.emit({ type: "run.stop_requested", user: actor.userId, goal: step.goal, step: step.id, payload: { machine: machine.id, ...(typeof runId === "string" ? { runId } : {}), reason, ...via, ...mark } });
       await this.emit({
         type: "step.parked",
         user: actor.userId,
         goal: step.goal,
         step: step.id,
-        payload: { reason: `stopped: ${reason}`, operator: true, stopped: true, was: step.state, ...(step.holderUser ? { holder: step.holderUser } : {}), ...via },
+        payload: { reason: `stopped: ${reason}`, operator: true, stopped: true, was: step.state, ...(step.holderUser ? { holder: step.holderUser } : {}), ...via, ...mark },
       });
       // RL-31 REQ-SKIP-3: a stop-run of a skip_on_fail stage is final: the stage is skipped.
       const final = next.policy?.skip_on_fail ? ((await this.skipStage(actor.userId, next, "parked", `skipped: the stage parked: stopped: ${reason}`, now)) ?? next) : next;
@@ -4425,9 +4547,9 @@ export class HubService {
         const t = await this.resolveTarget(actor, input.to);
         if (!t.session) throw new HubError(400, "say needs a session: <machine>/<session>");
         const target = t.session.session.sid;
-        const id = await this.message(target, actor.userId, "say", input.text, actor.via ? viaOf(actor) : undefined);
+        const id = await this.message(target, actor.userId, "say", input.text, actor.via || actor.proposedBy ? { ...viaOf(actor), ...markOf(actor) } : undefined);
         if (id === undefined) throw refuse(404, "session-unknown", `session ${target} is not live on any machine`);
-        await this.emit({ type: "message.sent", user: actor.userId, sid: target, payload: { id, ...viaOf(actor) } });
+        await this.emit({ type: "message.sent", user: actor.userId, sid: target, payload: { id, ...viaOf(actor), ...markOf(actor) } });
         return { id, toSid: target, to: `${machineName(t.machine)}/${sessionName(t.session.session)}` };
       }
       const sid = input.toSid ?? (input.toStep ? (await this.stepOr404(input.toStep, true)).holderSid : undefined);
@@ -4438,9 +4560,9 @@ export class HubService {
         const share = hs ? (await this.store.getMachine(hs.machineId))?.share : undefined;
         if (hs && !sessionVisible(actor.userId, { userId: hs.userId, step: hs.session.step }, share)) throw refuse(404, "session-unknown", `session ${sid} is not live on any machine`);
       }
-      const id = await this.message(sid, actor.userId, "say", input.text, actor.via ? viaOf(actor) : undefined);
+      const id = await this.message(sid, actor.userId, "say", input.text, actor.via || actor.proposedBy ? { ...viaOf(actor), ...markOf(actor) } : undefined);
       if (id === undefined) throw refuse(404, "session-unknown", `session ${sid} is not live on any machine`);
-      await this.emit({ type: "message.sent", user: actor.userId, sid, payload: { id, ...viaOf(actor) } });
+      await this.emit({ type: "message.sent", user: actor.userId, sid, payload: { id, ...viaOf(actor), ...markOf(actor) } });
       return { id, toSid: sid };
     });
   }
@@ -4526,7 +4648,9 @@ export class HubService {
       // RL-14: present when the body has a step-holding session (an empty list unmarks them all).
       // RL-24: the fleet pause, so the daemon starts no queued headless run while it lasts.
       const paused = HubService.pauseOf(await this.store.getFleetPause());
-      return { accepted, ...(share ? { share } : {}), ...(req.sessions.some((s) => s.step !== undefined) ? { notHeld } : {}), paused };
+      // RL-48 REQ-PIN-5: the person's aide pin, after this sync's `touchMachine`.
+      const aide = HubService.pinView(await this.store.listMachines({ userId: actor.userId }), now);
+      return { accepted, ...(share ? { share } : {}), ...(req.sessions.some((s) => s.step !== undefined) ? { notHeld } : {}), paused, aide };
     });
   }
 
@@ -4764,6 +4888,7 @@ export class HubService {
       const now = this.now();
       const mine = await this.store.listMachines({ userId: viewer.userId });
       const sessions = (await this.store.listSessions({ userId: viewer.userId, live: true })).filter((hs) => hs.session.state !== "ended");
+      const holder = pinHolder(mine, now);
       const machines: FleetMachine[] = mine.map((m) => ({
         id: m.id,
         hostname: m.hostname,
@@ -4777,6 +4902,7 @@ export class HubService {
         ...(m.reposAt !== undefined ? { reposAt: m.reposAt } : {}),
         labels: m.labels ?? [],
         ...(m.accept ? { accept: m.accept } : {}),
+        ...(holder?.id === m.id && m.aide ? { aide: { since: m.aide.since } } : {}),
         current: m.id === viewer.machineId,
         sessions: sessions
           .filter((hs) => hs.machineId === m.id)
@@ -4805,6 +4931,58 @@ export class HubService {
       await this.emit({ type: "machine.named", user: actor.userId, payload: { machine: id, nickname: next ?? null } });
       return view(next);
     });
+  }
+
+  /** RL-48: the pin view of the person's machines at `now`; null when no machine holds the pin. */
+  private static pinView(rows: readonly MachineRow[], now: number): AidePin | null {
+    const h = pinHolder(rows, now);
+    const m = h ? rows.find((r) => r.id === h.id) : undefined;
+    return m?.aide ? { machine: m.id, since: m.aide.since, name: m.nickname ?? m.hostname } : null;
+  }
+
+  /**
+   * RL-48 REQ-PIN-3/4: claim (`claim`), move (`take`) or release the aide pin of one of the
+   * caller's own machines. One transaction: the `events` lock, then every machine row of the person
+   * locked, so two claims of one person (also on two replicas) give one 200 and one 409.
+   */
+  private async aidePinOp(actor: Actor, id: string, op: "claim" | "take" | "release"): Promise<{ aide: AidePin | null }> {
+    return await this.store.tx(async () => {
+      await this.store.serialize();
+      const m = await this.store.getMachine(id);
+      if (!m) throw new HubError(404, `no machine ${id}`, undefined, "machine-unknown");
+      if (m.userId !== actor.userId) throw new HubError(403, "not your machine", undefined, "machine-not-yours");
+      const now = this.now();
+      let rows = await this.store.lockUserMachines(actor.userId);
+      if (actor.machineId === id) {
+        // A claim, move or release of the caller's own machine is a sign of life, as a sync is
+        // (review RL-48-diff-r1 N1): else a machine not seen for 24 h gets 200 {aide: null}.
+        await this.store.seeMachine(id, now);
+        rows = rows.map((r) => (r.id === id ? { ...r, lastSeen: now } : r));
+      }
+      const change = pinChange(rows, id, op, now);
+      if (change.kind === "refuse") {
+        const view = HubService.pinView(rows, now) as AidePin;
+        const at = new Date(view.since).toISOString().slice(0, 16).replace("T", " ");
+        throw new HubError(409, `the aide runs on your machine ${view.name} (${view.machine}) since ${at} UTC`, view, "aide-elsewhere");
+      }
+      if (change.kind === "write") {
+        if (change.set !== undefined) await this.store.setMachineAide(change.set, { since: now });
+        for (const x of change.clear) await this.store.setMachineAide(x, undefined);
+        await this.emit({ type: "machine.aide_pinned", user: actor.userId, payload: { machine: change.set ?? null, from: change.from ?? null, cause: change.cause } });
+        rows = await this.store.listMachines({ userId: actor.userId });
+      }
+      return { aide: HubService.pinView(rows, now) };
+    });
+  }
+
+  /** RL-48 REQ-PIN-3: `POST /v1/machines/:id/aide`. */
+  aidePin(actor: Actor, id: string, take: boolean): Promise<{ aide: AidePin | null }> {
+    return this.aidePinOp(actor, id, take ? "take" : "claim");
+  }
+
+  /** RL-48 REQ-PIN-4: `POST /v1/machines/:id/aide/release`. */
+  aideRelease(actor: Actor, id: string): Promise<{ aide: AidePin | null }> {
+    return this.aidePinOp(actor, id, "release");
   }
 
   /**
@@ -5158,7 +5336,7 @@ export class HubService {
       const reason = `paused by ${actor.userId}`;
       const next: Pulse = { ...rest, enabled: false, pausedReason: reason, updatedAt: this.now() };
       await this.store.savePulse(next);
-      await this.emit({ type: "pulse.paused", user: actor.userId, payload: { pulse: p.id, reason, ...viaOf(actor) } });
+      await this.emit({ type: "pulse.paused", user: actor.userId, payload: { pulse: p.id, reason, ...viaOf(actor), ...markOf(actor) } });
       return await this.pulseView(next);
     });
   }
@@ -5173,7 +5351,7 @@ export class HubService {
       const at = nextSlot(p.when, now);
       const next: Pulse = { ...rest, enabled: true, ...(at !== undefined ? { nextAt: at } : {}), updatedAt: now };
       await this.store.savePulse(next);
-      await this.emit({ type: "pulse.resumed", user: actor.userId, payload: { pulse: p.id, ...viaOf(actor) } });
+      await this.emit({ type: "pulse.resumed", user: actor.userId, payload: { pulse: p.id, ...viaOf(actor), ...markOf(actor) } });
       return await this.pulseView(next);
     });
   }
@@ -5203,7 +5381,7 @@ export class HubService {
           HubService.ownerOrAdmin(actor, p);
           const paused = await this.store.getFleetPause();
           if (paused) throw HubService.fleetPaused(paused);
-          return await this.fireSlot(p, slotId, now, now, { manual: true, by: actor.userId, via: actor.via, trial });
+          return await this.fireSlot(p, slotId, now, now, { manual: true, by: actor.userId, via: actor.via, proposedBy: actor.proposedBy, trial });
         }),
       };
     } catch (e) {
@@ -7560,7 +7738,10 @@ export class HubService {
     const run = runOf(sinkStep, steps, (s) => s.policy);
     if (!run) return;
     const lineage = lineageOf(relayGoal, run);
-    const items = await this.filedItems(lineage, relayGoal.id);
+    // RL-51 REQ-SPL-9, -9a: a copy places only the items left at the split; an original dependant never places them.
+    const keep = sinkStep.residual ? new Set(sinkStep.residual.fps) : undefined;
+    const drop = keep ? undefined : splitFpsOf(sinkStep, steps);
+    const items = (await this.filedItems(lineage, relayGoal.id)).filter((i) => (keep ? keep.has(i.row.fp) : !drop?.has(i.row.fp)));
     if (!items.length) return;
     // RL-10: each item is placed in the clean-audit goal of its target repo.
     const w = this.newWork(sinkStep.id, now, { fromStep: sinkStep.id });
@@ -8069,7 +8250,7 @@ export class HubService {
    * window is over, abandon started goals past `maxGoalAge`, skip on overlap, else create the goal
    * and make one attempt.
    */
-  private async fireSlot(p: Pulse, slotId: string, at: number, now: number, o: { manual?: boolean; by?: string; via?: string | undefined; catchUp?: boolean; trial?: boolean }): Promise<PulseSlot> {
+  private async fireSlot(p: Pulse, slotId: string, at: number, now: number, o: { manual?: boolean; by?: string; via?: string | undefined; proposedBy?: string | undefined; catchUp?: boolean; trial?: boolean }): Promise<PulseSlot> {
     const base: PulseSlot = {
       pulse: p.id,
       slot: slotId,
@@ -8127,7 +8308,7 @@ export class HubService {
   }
 
   /** Create a slot's goal, save the fired slot, emit `pulse.fired` and make one attempt (inside the pulse's transaction). */
-  private async slotGoal(p: Pulse, base: PulseSlot, now: number, o: { manual?: boolean | undefined; by?: string | undefined; via?: string | undefined; catchUp?: boolean | undefined; trial?: boolean | undefined; queued?: boolean; from: number }): Promise<PulseSlot> {
+  private async slotGoal(p: Pulse, base: PulseSlot, now: number, o: { manual?: boolean | undefined; by?: string | undefined; via?: string | undefined; proposedBy?: string | undefined; catchUp?: boolean | undefined; trial?: boolean | undefined; queued?: boolean; from: number }): Promise<PulseSlot> {
     const slotId = base.slot;
     const goal = await this.createWithPlan(
       {
@@ -8160,6 +8341,7 @@ export class HubService {
         ...(o.trial ? { trial: true } : {}),
         ...(o.queued ? { queued: true } : {}),
         ...(o.via ? { via: o.via } : {}),
+        ...markOf(o),
       },
     });
     const rsId = await this.runStepOf(goal);
@@ -8227,8 +8409,10 @@ export class HubService {
         const set = await this.debriefSet(d, g, steps);
         if (!set.lineage) continue;
         const consumes: readonly ItemState[] = d.policy?.consumes ?? DEBRIEF_CONSUMES;
-        const key = `${local(d)}\n${set.lineage}`;
-        const entry = carry.get(key) ?? { step: local(d), lineage: set.lineage, rows: new Map<string, ItemRow>() };
+        // RL-51 REQ-SPL-12: a residual debrief carries its items with the step key of the split debrief.
+        const stepKey = d.residual ? d.residual.of.slice(g.id.length + 1) : local(d);
+        const key = `${stepKey}\n${set.lineage}`;
+        const entry = carry.get(key) ?? { step: stepKey, lineage: set.lineage, rows: new Map<string, ItemRow>() };
         for (const fp of set.fps) {
           const row = await this.store.getItem(set.lineage, fp);
           if (row && consumes.includes(row.state)) entry.rows.set(fp, row);
@@ -8387,7 +8571,9 @@ export class HubService {
           const step = await this.store.getStep(seen.id);
           const goal = step ? await this.store.getGoal(step.goal) : undefined;
           if (!step || !goal) return;
-          await this.autoCloseDebrief(goal, step, await this.store.listSteps({ goal: goal.id }), "backfill", now);
+          const steps = await this.store.listSteps({ goal: goal.id });
+          // RL-51 REQ-SPL-10: after RL-42's backfill of the same step, its split.
+          if (!(await this.autoCloseDebrief(goal, step, steps, "backfill", now))) await this.splitDebrief(goal, step, steps, "backfill", now);
         });
       } catch (e) {
         process.stderr.write(`hub tick failed: ${errorText(e)}\n`);
@@ -8418,7 +8604,16 @@ export class HubService {
     await this.emit({ at: now, type: "step.done", goal: goal.id, step: cur.id, payload: { summary, by: "hub", reason: "auto-closed", decided: n, cause } });
     await this.store.addNote({ step: cur.id, user: goal.ownerId, text: `auto-closed by the hub: no items left to decide (${n} decided elsewhere; cause ${cause})`, at: now });
     await this.emit({ at: now, type: "step.noted", user: goal.ownerId, goal: goal.id, step: cur.id });
-    let all = before.map((s) => (s.id === cur.id ? done : s));
+    await this.goOnAfterHubDone(goal, before, cur.id, before.map((s) => (s.id === cur.id ? done : s)), now);
+    return true;
+  }
+
+  /**
+   * RL-42 REQ-DAC-2 and RL-51 REQ-SPL-6: the goal of a debrief the hub closed (`closed`) goes on as
+   * after a done step: settle, offers, ready and skipped events, sinks, goal done, supersede.
+   */
+  private async goOnAfterHubDone(goal: Goal, before: readonly Step[], closed: string, after: readonly Step[], now: number): Promise<void> {
+    let all = [...after];
     const settled = await this.settleSteps(all, now);
     all = all.map((s) => settled.changed.find((x) => x.id === s.id) ?? s);
     const others = endOffersLeavingReady(before, settled.changed, now);
@@ -8427,13 +8622,142 @@ export class HubService {
     const nowReady = settled.changed.filter((s) => s.state === "ready").map((s) => s.id);
     for (const id of nowReady) await this.emitReady(goal.id, id);
     await this.emitSkipped(goal.id, settled.skipped, now);
-    await this.sinkAfter(goal, all, [cur.id, ...settled.skipped], now);
+    await this.sinkAfter(goal, all, [closed, ...settled.skipped], now);
     if (HubService.goalComplete(goal, all)) {
       const doneGoal: Goal = { ...goal, state: "done", updatedAt: now };
       await this.store.saveGoal(doneGoal);
       await this.markGoalDone(doneGoal, now);
     }
     await this.supersedeReviews(nowReady.filter((id) => before.find((x) => x.id === id)?.state === "blocked"), now);
+  }
+
+  /**
+   * RL-51 REQ-SPL-10 (at the end of a `goalTx`): each debrief the transaction made ready or released
+   * that is ready now: RL-42's rule first, then the split, with the cause of the trigger. A close or a
+   * split can make another debrief ready; it is checked in the same loop.
+   */
+  private async debriefChecks(checks: TxChecks, now: number): Promise<void> {
+    for (let pass = 0; checks.debriefs.size && pass < 50; pass++) {
+      const todo = [...checks.debriefs];
+      checks.debriefs.clear();
+      for (const [id, cause] of todo) {
+        const step = await this.store.getStep(id);
+        if (!step || step.state !== "ready" || !isDebrief(step.policy)) continue;
+        const goal = await this.store.getGoal(step.goal);
+        if (!goal) continue;
+        const steps = await this.store.listSteps({ goal: goal.id });
+        const cur = steps.find((x) => x.id === id) ?? step;
+        if (await this.autoCloseDebrief(goal, cur, steps, cause, now)) continue;
+        await this.splitDebrief(goal, cur, steps, cause, now);
+      }
+    }
+  }
+
+  /**
+   * RL-51 REQ-SPL-4 to -7, -11: a ready debrief of an open goal, with items left to decide, at least
+   * one item decided by a decider stage and none decided in it, is split: it is done for the decided
+   * part, and a residual debrief R (and a copy of each blocked step that waits for it, behind R) takes
+   * the items left. Returns whether it split it. When a check fails, it writes nothing.
+   */
+  private async splitDebrief(goal: Goal, cur: Step, before: readonly Step[], cause: SplitCause, now: number): Promise<boolean> {
+    if (cur.state !== "ready" || !isDebrief(cur.policy) || cur.residual || goal.state === "done" || goal.state === "dropped") return false;
+    const set = await this.debriefSet(cur, goal, before);
+    if (!set.lineage) return false;
+    const lineage = set.lineage;
+    const rows = await this.rowsOf(lineage, set.fps);
+    if (!rows.length) return false;
+    const left = (await this.debriefData(cur, goal, before)).items;
+    // REQ-SPL-4: R holds at most 500 items; with more left, the debrief stays whole for its person.
+    if (!left.length || left.length > SPLIT_MAX_LEFT) return false;
+    const deciders = deciderStages(cur, before);
+    if (!deciders.size) return false;
+    // An item that is still left to decide here (a debrief that consumes `accepted`) is not counted as decided.
+    const leftFps = new Set(left.map((i) => i.fp));
+    let byDecider = 0;
+    for (const row of rows) {
+      const changed = (await this.store.itemHistory(lineage, row.fp)).filter((e) => e.to !== e.from).at(-1);
+      // RL-42 REQ-DAC-8: an item decided here leaves the debrief to its person.
+      if (changed?.step === cur.id) return false;
+      if (!leftFps.has(row.fp) && changed?.kind === "disposition" && changed.via === "stage" && deciders.has(changed.step)) byDecider++;
+    }
+    if (!byDecider) return false;
+    // The residual tail: R, then a copy of each blocked step that waits for the debrief (taken before the settle).
+    const byId = new Map(before.map((s) => [s.id, s] as const));
+    const copied = before.filter((s) => s.state === "blocked" && s.id !== cur.id && dependsOn(s, cur.id, byId));
+    for (const s of [cur, ...copied]) {
+      if (local(s).length + "-rest".length > 40 || byId.has(`${s.id}-rest`)) return false;
+    }
+    // The escalated items: the newest review record of each decider stage; the later record wins.
+    const esc = new Map<string, { reason: string; step: Step; at: number }>();
+    for (const d of deciders.values()) {
+      const r = await this.latestReview(d.id);
+      if (!r) continue;
+      for (const e of r.escalations ?? []) {
+        const had = esc.get(e.fingerprint);
+        if (!had || r.at > had.at) esc.set(e.fingerprint, { reason: e.reason, step: d, at: r.at });
+      }
+    }
+    const fps = left.map((i) => i.fp);
+    const m = left.length;
+    const n = rows.length - m;
+    const rId = `${cur.id}-rest`;
+    const rLocal = local(cur) + "-rest";
+    const summary = `split: ${n} decided, ${m} left to ${rLocal}`;
+    const done: Step = { ...cur, state: "done", outcome: "done", summary, split: { residual: rId, decided: n, left: m, fps, at: now }, updatedAt: now };
+    // REQ-SPL-11: the conditional save of the debrief is the first write.
+    if (!(await this.store.saveStepIf(done, cur))) return false;
+    const escalated = left.flatMap((i) => {
+      const e = esc.get(i.fp);
+      return e ? [{ fp: i.fp, reason: e.reason, step: e.step.id }] : [];
+    });
+    const lines = left.map((i) => {
+      const e = esc.get(i.fp);
+      return `- ${i.fp} [${i.severity}] ${i.title}: ${e ? `escalated by ${local(e.step)}: ${e.reason}` : "not decided"}`;
+    });
+    const policy = cur.policy ? Object.fromEntries(Object.entries(cur.policy).filter(([k]) => k !== "when")) : undefined;
+    const residual: Step = {
+      id: rId,
+      goal: goal.id,
+      planVersion: cur.planVersion,
+      kind: cur.kind,
+      repo: cur.repo,
+      title: cutText(`${cur.title} (${m} left)`, 200),
+      brief: cutText(`${cur.brief}\n\nResidual of ${cur.id}: the hub closed the decided part. Items left:\n${lines.join("\n")}`, 8000),
+      deps: [...cur.deps],
+      state: "ready",
+      fixCycles: 0,
+      ...(policy ? { policy: policy as StepPolicy } : {}),
+      ...(cur.overdue ? { overdue: cur.overdue } : {}),
+      residual: { of: cur.id, lineage, fps, ...(escalated.length ? { escalated } : {}) },
+      updatedAt: now,
+    };
+    const toCopy = new Map<string, string>([[cur.id, rId], ...copied.map((s) => [s.id, `${s.id}-rest`] as const)]);
+    const copies: Step[] = copied.map((s) => ({
+      id: `${s.id}-rest`,
+      goal: goal.id,
+      planVersion: s.planVersion,
+      kind: s.kind,
+      repo: s.repo,
+      title: s.title,
+      brief: cutText(
+        `${s.brief}\n\nResidual copy of ${s.id}: work only on the items of ${rId}. Where this brief names the step ${local(s)}, use ${local(s)}-rest; where it names another step that is copied, use that copy.`,
+        8000,
+      ),
+      deps: s.deps.map((d) => toCopy.get(d) ?? d),
+      state: "blocked",
+      fixCycles: 0,
+      ...(s.policy ? { policy: s.policy } : {}),
+      residual: { of: cur.id, lineage, fps, copies: s.id },
+      updatedAt: now,
+    }));
+    await this.store.saveSteps([residual, ...copies]);
+    await this.emit({ at: now, type: "step.done", goal: goal.id, step: cur.id, payload: { summary, by: "hub", reason: "split", decided: n, left: m, residual: rId, cause } });
+    const e = escalated.length;
+    await this.store.addNote({ step: cur.id, user: goal.ownerId, text: `split by the hub: ${n} decided, ${m} left to ${rId} (${e} escalated, ${m - e} not decided; cause ${cause})`, at: now });
+    await this.emit({ at: now, type: "step.noted", user: goal.ownerId, goal: goal.id, step: cur.id });
+    await this.emit({ at: now, type: "debrief.split", goal: goal.id, step: cur.id, payload: { residual: rId, copies: copies.map((c) => c.id), decided: n, left: m, escalated: e, cause } });
+    await this.emitReady(goal.id, rId);
+    await this.goOnAfterHubDone(goal, before, cur.id, [...before.map((s) => (s.id === cur.id ? done : s)), residual, ...copies], now);
     return true;
   }
 
@@ -8922,12 +9246,12 @@ export class HubService {
 
   private lastPrune = 0;
   /** RL-42: the item writes of the current `goalTx`, by lineage. */
-  private readonly itemWrites = new AsyncLocalStorage<Map<string, AutoCloseCause>>();
+  private readonly itemWrites = new AsyncLocalStorage<TxChecks>();
   /** RL-42: whether this process ran the debrief auto-close backfill (its first tick as leader). */
   private debriefBackfilled = false;
   /** RL-1: when artifact content was last pruned (undefined: not since start). */
   private lastArtifactPrune: number | undefined;
-  /** RL-49: when run activity was last pruned (undefined: not since start). */
+  /** RL-54: when run activity was last pruned (undefined: not since start). */
   private lastRunActivityPrune: number | undefined;
 
   /** RL-1: drop the content of artifacts of done/dropped goals older than `retentionDays`. */
@@ -9152,6 +9476,12 @@ export function describeEvent(type: string, subject: string | undefined, payload
     case "machine.named": {
       const host = hostnames?.get(String(payload.machine)) ?? String(payload.machine);
       return payload.nickname ? `named machine ${host} ${String(payload.nickname)}` : `cleared the name of machine ${host}`;
+    }
+    case "machine.aide_pinned": {
+      const host = (m: unknown) => hostnames?.get(String(m)) ?? String(m);
+      if (payload.cause === "release") return `released the aide pin of machine ${host(payload.from)}`;
+      if (payload.cause === "take" && payload.from) return `moved the aide from machine ${host(payload.from)} to ${host(payload.machine)}`;
+      return `pinned the aide to machine ${host(payload.machine)}`;
     }
     case "machine.labelled": {
       const host = hostnames?.get(String(payload.machine)) ?? String(payload.machine);

@@ -11,6 +11,7 @@ import { repoForCwd } from "../../src/daemon/git.ts";
 import { buildHubConfig, startHub, type HubConfig, type RunningHub } from "../../src/hub/index.ts";
 import type { AgentEntry, Credentials, DaemonConfig, HookHeaders, HookInput, LoginResult, Session } from "../../src/protocol/index.ts";
 import { DaemonStore, HubStore } from "../../src/store/index.ts";
+import { cloneTo, makeOrigin } from "./git-real.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- JSON responses in assertions
 export type Json = any;
@@ -43,6 +44,13 @@ export interface Person {
   acks: { id: number; state: string; method?: string }[];
   /** MM-3: every request this daemon sent to the hub (method, path, Idempotency-Key header). */
   requests: { method: string; path: string; key: string | null }[];
+  /**
+   * RL-46: every request this daemon sent to the hub (past the `offline` check), with its query, its
+   * JSON body and the `x-mesh-proposed-by` header (null when absent), in the order of `requests`.
+   */
+  sent: { method: string; path: string; search: string; key: string | null; proposedBy: string | null; body?: Json }[];
+  /** RL-46: these request headers are removed before a request reaches the hub (a hub without a feature). */
+  dropHeaders?: string[];
   /** MM-3: every `launchStep` call of this daemon (a fake: nothing is started). */
   launches: { repo: string; step: string }[];
   /** MM-3: what the `launchStep` fake answers (default `{ok: true}`). */
@@ -71,6 +79,22 @@ export interface Person {
   keys: { pane: string; key: string }[];
   signals: { pid: number; signal: string }[];
   bgStops: string[];
+  /** RL-44: extra Daemon options and deps this machine's daemon was made with (kept across `restart`). */
+  daemonExtra?: DaemonExtra | undefined;
+  /**
+   * RL-52 (`headless.realCheckouts`): the bare origin of `repoDir` (outside the root) and its commit
+   * ids, oldest first. `repoDir` is a clone at the newest; `<dir>/v6worktree/<repo>` a clone at the oldest.
+   */
+  origin?: { dir: string; shas: string[] } | undefined;
+}
+
+/**
+ * RL-44: extra `Daemon` constructor options and `DaemonDeps` for one machine, passed loosely (the
+ * aide paths and `readAideConfig` of docs/specs/RL-44.md REQ-AD-6 and step 7).
+ */
+export interface DaemonExtra {
+  options?: Record<string, unknown>;
+  deps?: Record<string, unknown>;
 }
 
 /** RL-1: daemon deps for headless runs. The real `claude` is never used: `claudeBin` defaults to the fake. */
@@ -87,10 +111,25 @@ export interface HeadlessOptions {
   keepRoots?: boolean;
   /** Default: the person's checkout for the repo `repo` (by name or id), else none. */
   findCheckout?: (repo: string) => string | undefined;
+  /**
+   * RL-52: no `findCheckout` dep (the daemon chooses from its roots), and `<dir>/<repo>` and
+   * `<dir>/v6worktree/<repo>` are real clones of a bare origin outside the root, with the origin URL
+   * `https://example.org/team/<repo>.git`; the v6worktree clone has HEAD at an older commit.
+   */
+  realCheckouts?: boolean;
 }
 
 /** RL-1: the fake `claude` executable (test/fixtures/claude/fake-claude/claude). */
 export const FAKE_CLAUDE = join(import.meta.dirname, "..", "fixtures", "claude", "fake-claude", "claude");
+
+/** RL-46: a request body as JSON, or the text when it is not JSON. */
+function parseOr(text: string): Json {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
 
 /** RL-43: wait for a hold (a promise, or a function run once for this call), or until `signal` aborts. */
 function holdUntil(until: Promise<void> | (() => Promise<void>), signal: AbortSignal | undefined): Promise<void> {
@@ -129,6 +168,8 @@ export interface PersonOptions {
   headless?: HeadlessOptions;
   /** RL-43: extra options of the `Daemon` constructor (e.g. `readDeadlineMs`), passed loosely. */
   daemon?: Record<string, unknown>;
+  /** RL-44: extra Daemon options and deps (kept across `restart`). */
+  daemonExtra?: DaemonExtra;
 }
 
 export class World {
@@ -212,8 +253,19 @@ export class World {
     const dir = mkdtempSync(join(tmpdir(), `mesh-world-${name}-`));
     this.dirs.push(dir);
     const repoDir = join(dir, repo);
-    mkdirSync(repoDir);
-    execFileSync("git", ["init", "-q"], { cwd: repoDir });
+    let origin: Person["origin"];
+    if (opts.headless?.realCheckouts) {
+      // RL-52: two real clones under the root, the origin in its own temporary folder.
+      const origins = mkdtempSync(join(tmpdir(), "mesh-rl52-"));
+      this.dirs.push(origins);
+      const o = makeOrigin(origins, repo, 3);
+      cloneTo(o.origin, repoDir, repo);
+      cloneTo(o.origin, join(dir, "v6worktree", repo), repo, o.shas[0]);
+      origin = { dir: o.origin, shas: o.shas };
+    } else {
+      mkdirSync(repoDir);
+      execFileSync("git", ["init", "-q"], { cwd: repoDir });
+    }
     const hostname = opts.hostname ?? `${name}-laptop`;
     const login = await this.login(name, { hostname, ...(opts.install ? { install: opts.install } : {}) });
     const credentialsPath = join(dir, "credentials.json");
@@ -250,11 +302,13 @@ export class World {
       syncs: [],
       acks: [],
       requests: [],
+      sent: [],
       launches: [],
       logs: [],
       keys: [],
       signals: [],
       bgStops: [],
+      ...(origin ? { origin } : {}),
       dropReplyOnce: (path) => void drops.push(path),
       failOnce: (path, status) => void fails.push({ path, status }),
       rawReplyOnce: (path, status, body) => void fails.push({ path, status, body }),
@@ -267,6 +321,7 @@ export class World {
       p.headless = opts.headless;
       if (!opts.headless.keepRoots) p.config.workspaceRoots = [dir];
     }
+    if (opts.daemonExtra) p.daemonExtra = opts.daemonExtra;
     p.daemon = this.makeDaemon(p, opts);
     await p.daemon.start(0);
     writeFileSync(p.configPath, JSON.stringify({ ...config, port: p.daemon.port }));
@@ -315,7 +370,7 @@ export class World {
       if (p.runsDir) headlessDeps.runsDir = p.runsDir;
       headlessDeps.claudeBin = h.claudeBin ?? FAKE_CLAUDE;
       headlessDeps.meshCommand = [process.execPath, join(import.meta.dirname, "..", "..", "dist", "main.mjs")];
-      headlessDeps.findCheckout = h.findCheckout ?? ((repo: string) => (repo === p.repo || repo === repoId || repo.endsWith(`/${p.repo}`) ? p.repoDir : undefined));
+      if (!h.realCheckouts) headlessDeps.findCheckout = h.findCheckout ?? ((repo: string) => (repo === p.repo || repo === repoId || repo.endsWith(`/${p.repo}`) ? p.repoDir : undefined));
     }
     // MM-3: DaemonDeps.launchStep, a fake that records the call.
     const launch = {
@@ -331,12 +386,19 @@ export class World {
       const path = new URL(String(url)).pathname;
       const method = init?.method ?? "GET";
       p.requests.push({ method, path, key: new Headers(init?.headers).get("idempotency-key") });
+      const heads = new Headers(init?.headers);
+      p.sent.push({ method, path, search: new URL(String(url)).search, key: heads.get("idempotency-key"), proposedBy: heads.get("x-mesh-proposed-by"), ...(typeof init?.body === "string" ? { body: parseOr(init.body) } : {}) });
       const ack = /^\/v1\/inbox\/(\d+)\/ack$/.exec(path);
       if (ack && method === "POST" && typeof init?.body === "string") {
         const b = JSON.parse(init.body) as { state: string; method?: string };
         p.acks.push({ id: Number(ack[1]), state: b.state, ...(b.method !== undefined ? { method: b.method } : {}) });
       }
       if (p.hold && p.hold.path.test(path)) await holdUntil(p.hold.until, init?.signal ?? undefined);
+      if (p.dropHeaders?.length && init) {
+        const h = new Headers(init.headers);
+        for (const n of p.dropHeaders) h.delete(n);
+        init = { ...init, headers: h };
+      }
       const f = fails.findIndex((x) => x.path.test(path));
       if (f >= 0) {
         const fail = fails.splice(f, 1)[0];
@@ -351,7 +413,9 @@ export class World {
       }
       return res;
     };
+    const extra = opts.daemonExtra ?? p.daemonExtra;
     return new Daemon({
+      ...((extra?.options ?? {}) as object),
       config: p.config,
       store: p.store,
       credentialsPath: p.credentialsPath,
@@ -402,6 +466,7 @@ export class World {
         }) as typeof fetch,
         ...launch,
         ...(headlessDeps as Partial<Parameters<typeof defaultDeps>[0]>),
+        ...((extra?.deps ?? {}) as Partial<Parameters<typeof defaultDeps>[0]>),
       }),
       intervals: { reconcileMs: 0, transcriptMs: 0, tickMs: 0, deliveryMs: 0 },
       ...((opts.daemon ?? {}) as object),

@@ -1,15 +1,31 @@
 // `mesh up`: the local daemon and its Solo hub, wired from the real modules. Outside every
 // boundary module, like src/main.ts, so it may import daemon, store, hub and cli; src/main.ts only
 // builds the real deps and registers the command, and tests import `upCommand` with temp paths.
-import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { listAgents, processRunner, stopBackground, stoppedPids, toolShells, wakeBackground } from "./claude/index.ts";
+import { claudeVersion, listAgents, processRunner, run, stopBackground, stoppedPids, toolShells, wakeBackground, type Runner } from "./claude/index.ts";
 import { installService, loadConfig, parseArgs, pidAlive, reexec as realReexec, upgradeHeld, upgradeLockPath, webRootFor, type Command, type Io } from "./cli/index.ts";
 import { releaseBase } from "./core/index.ts";
 import { Daemon, defaultDeps, type DaemonDeps, type UpdateOptions } from "./daemon/index.ts";
 import { buildHubConfig, startHub, type RunningHub } from "./hub/index.ts";
-import { desktopNotify, paneText, pasteToPane, sendKeyToPane, spawnDetached, terminalNotify } from "./mux/index.ts";
+import {
+  desktopNotify,
+  hasSession,
+  killPane,
+  moveClientsBack,
+  newSession,
+  newWindow,
+  paneSocket,
+  paneText,
+  paneWhere,
+  pasteToPane,
+  sendKeyToPane,
+  setSessionOption,
+  spawnDetached,
+  terminalNotify,
+  tmuxVersion,
+} from "./mux/index.ts";
 import { notifyChannels, parseSemver, writeFileAtomic, type Credentials, type DaemonConfig, type MeshPaths } from "./protocol/index.ts";
 import { DaemonStore } from "./store/index.ts";
 
@@ -116,6 +132,8 @@ export function upCommand(deps: UpDeps): Command {
         ...(solo ? { solo: () => solo?.creds } : {}),
         version: deps.version,
         update: updateOptions(config, env, p, deps.version, self[1] as string),
+        // RL-44: the aide's folders and files.
+        paths: p,
         deps: defaultDeps({
           listAgents: () => listAgents(),
           shells: (pids) => toolShells(pids),
@@ -136,6 +154,17 @@ export function upCommand(deps: UpDeps): Command {
           },
           // MM-3: an auto offer with no idle session under `assignments: launch` starts one.
           launchStep: (repo, step) => spawnDetached(self[0] as string, [self[1] as string, "run", repo, "--step", step, "--no-tui"]),
+          // RL-46 REQ-PR-9: a confirmed `run` proposal: `mesh run <checkout folder> ... --no-tui`, detached.
+          launchRun: (r) =>
+            spawnDetached(self[0] as string, [
+              self[1] as string,
+              "run",
+              r.repo,
+              ...(r.step !== undefined ? ["--step", r.step] : []),
+              ...(r.prompt !== undefined ? ["--prompt", r.prompt] : []),
+              ...(r.label !== undefined ? ["--label", r.label] : []),
+              "--no-tui",
+            ]),
           // RL-1: headless steps run as `claude -p` under <stateDir>/runs.
           headless: processRunner,
           runsDir: `${p.stateDir}/runs`,
@@ -146,6 +175,13 @@ export function upCommand(deps: UpDeps): Command {
           // RL-33: `POST /local/restart` ends the wait below; a live upgrade lock holds new runs.
           restart: () => stopping.request(),
           upgradeHeld: held,
+          // RL-44 REQ-AD-6: the `aide` key, read again at each ticket (pack add and model apply without a restart).
+          readAideConfig: () => rawAide(p.daemonConfig),
+          // RL-45 REQ-AS-2: the Claude the supervised aide runs (`MESH_CLAUDE_BIN`, else `claude`).
+          claudeVersion: () => claudeVersion(run, env.MESH_CLAUDE_BIN || "claude"),
+          // RL-45 REQ-AS-11: the supervised aide's tmux window, on the daemon's default tmux server.
+          ...aideTmuxDeps(run),
+          aideEndGraceMs: 5_000,
           ...deps.overrides,
         }),
       });
@@ -217,4 +253,82 @@ async function startSolo(deps: UpDeps): Promise<{ hub: RunningHub; creds: Creden
   const creds: Credentials = { hub: hub.url, token: login.token, user: login.user, ...(login.machine ? { machine: login.machine } : {}) };
   writeFileAtomic(p.soloCredentials, `${JSON.stringify(creds, null, 2)}\n`, { mode: 0o600 });
   return { hub, creds };
+}
+
+/** RL-49 REQ-TS-1: the tmux session of the supervised aide. The daemon never touches the session `mesh`. */
+export const AIDE_TMUX_SESSION = "mesh-aide";
+
+/** RL-49 REQ-TS-1: the `warning` of `openAideWindow` when the session option could not be set. */
+const DOD_WARNING = `could not set detach-on-destroy off on ${AIDE_TMUX_SESSION}`;
+
+/**
+ * RL-45 REQ-AS-11, RL-49 REQ-TS-1 and REQ-TS-2: the tmux deps of the supervised aide, on the daemon's
+ * default tmux server (no -L, no -S). `openAideWindow` puts the window `aide` in the aide's own
+ * session `mesh-aide`: it makes the session (detached, with the option `detach-on-destroy off` as a
+ * fallback) when it does not exist, else it adds the window. It makes no session `mesh`, adds no
+ * window to another session and binds no key. Every later call for the launch passes the socket that
+ * tmux reports for its pane. `killAideWindow` kills only a pane that is in the window `aide` of
+ * `mesh-aide` (or, for a launch of 0.1.66 to 0.1.69, of `mesh`); before a kill that ends the session
+ * `mesh-aide`, it moves the clients of that session back to their last session.
+ */
+export function aideTmuxDeps(runner: Runner = run): {
+  tmuxVersion(): Promise<string | undefined>;
+  openAideWindow(a: { cwd: string; argv: string[] }): Promise<{ pane: string; tmuxSocket?: string | undefined; warning?: string | undefined }>;
+  killAideWindow(pane: string, socket: string | undefined, legacy?: boolean): Promise<boolean>;
+  releaseAideClients(pane: string, socket: string | undefined): Promise<number>;
+} {
+  const o = { runner };
+  const on = (socket: string | undefined) => ({ runner, ...(socket ? { socketPath: socket } : {}) });
+  /** RL-49 REQ-TS-2, the client move rule: only when the end of the pane ends the session `mesh-aide`. */
+  const moveRule = async (where: { session: string; window: string; windows: number } | undefined, so: { runner: Runner; socketPath?: string }): Promise<number> => {
+    if (where?.session !== AIDE_TMUX_SESSION || where.window !== "aide" || where.windows !== 1) return 0;
+    return await moveClientsBack(AIDE_TMUX_SESSION, so);
+  };
+  return {
+    tmuxVersion: () => tmuxVersion(o),
+    async openAideWindow(a) {
+      const spec = { name: "aide", cwd: a.cwd, argv: a.argv };
+      let pane: string;
+      let warning: string | undefined;
+      if (await hasSession(AIDE_TMUX_SESSION, o)) {
+        pane = await newWindow(AIDE_TMUX_SESSION, spec, o);
+      } else {
+        let made: string | undefined;
+        try {
+          made = await newSession(AIDE_TMUX_SESSION, spec, o);
+        } catch (e) {
+          // REQ-TS-1 step 3: the session was made between has-session and new-session; add the window once.
+          if (!(e instanceof Error && e.message.includes("duplicate session"))) throw e;
+        }
+        if (made === undefined) {
+          pane = await newWindow(AIDE_TMUX_SESSION, spec, o);
+        } else {
+          pane = made;
+          if (!(await setSessionOption(AIDE_TMUX_SESSION, "detach-on-destroy", "off", o))) warning = DOD_WARNING;
+        }
+      }
+      const tmuxSocket = await paneSocket(pane, o);
+      return { pane, ...(tmuxSocket ? { tmuxSocket } : {}), ...(warning ? { warning } : {}) };
+    },
+    async killAideWindow(pane, socket, legacy = false) {
+      const so = on(socket);
+      const w = await paneWhere(pane, so);
+      if (!w || w.window !== "aide" || !(w.session === AIDE_TMUX_SESSION || (legacy && w.session === "mesh"))) return false;
+      await moveRule(w, so);
+      return await killPane(pane, so);
+    },
+    async releaseAideClients(pane, socket) {
+      const so = on(socket);
+      return await moveRule(await paneWhere(pane, so), so);
+    },
+  };
+}
+
+/** RL-44: the raw `aide` value of daemon.json (undefined: no key). */
+function rawAide(file: string): unknown {
+  try {
+    return (JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>).aide;
+  } catch {
+    return undefined;
+  }
 }

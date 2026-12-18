@@ -1,4 +1,4 @@
-// RL-49: `mesh watch <step-id | run-id>`: follow the live activity of a headless run, read-only.
+// RL-54: `mesh watch <step-id | run-id>`: follow the live activity of a headless run, read-only.
 
 import { activityLine } from "../core/index.ts";
 import type { RunActivityView } from "../protocol/index.ts";

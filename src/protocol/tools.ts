@@ -1,10 +1,10 @@
-// The fifteen mesh MCP tools (plan §5.2): names, descriptions and input schemas, shared by the
-// stdio shim (`mesh mcp`) and the daemon that executes them.
+// The mesh MCP tools (plan §5.2): names, descriptions and input schemas, shared by the stdio shim
+// (`mesh mcp`) and the daemon that executes them. RL-44: a second table, the aide's tools.
 
 import { z } from "zod";
 import { AcState, ArtifactKind, ArtifactMediaType, Failure, Findings, PlanAc, PlanStep, Verdict } from "./goal.ts";
 import { DisposeRequest, SpotCheckRequest, StageDecideRequest } from "./hub.ts";
-import { ReviewRecord } from "./review.ts";
+import { Escalations, ReviewRecord } from "./review.ts";
 
 export const TOOLS = {
   mesh_context: {
@@ -67,8 +67,11 @@ export const TOOLS = {
   },
   mesh_review: {
     description:
-      "Submit the review record of your step (a step with output: review-record), before mesh_done. Each item has key {rule, path?, symbol?}, title, severity S1-S4, category and evidence [{path, lines?: [start, end], note?}]. The hub fingerprints each item by its key and folds the record against the previous record of the same lineage (new, repeat, regression, resolved). key.rule should be one of the rules your agent declares (others are recorded as other:<slug>); reuse the keys of the previous record for the same finding. Each item may carry repo: the repo the finding is about when it is not the repo the audit runs in (keep that repo in the key too, e.g. in path). Line numbers never matter for identity. Dispositions (confirmed, dismissed, deferred with until, accepted) belong only in the record of a consuming step (one with consumes), each with a reason and the item's fingerprint; an accepted one may carry requires: the fingerprints of findings this fix cannot land before. coverage: complete when you looked at everything in scope (only then are missing items resolved). The record never fails the step: finish with mesh_done.",
-    input: ReviewRecord.shape,
+      "Submit the review record of your step (a step with output: review-record), before mesh_done. Each item has key {rule, path?, symbol?}, title, severity S1-S4, category and evidence [{path, lines?: [start, end], note?}]. The hub fingerprints each item by its key and folds the record against the previous record of the same lineage (new, repeat, regression, resolved). key.rule should be one of the rules your agent declares (others are recorded as other:<slug>); reuse the keys of the previous record for the same finding. Each item may carry repo: the repo the finding is about when it is not the repo the audit runs in (keep that repo in the key too, e.g. in path). Line numbers never matter for identity. Dispositions (confirmed, dismissed, deferred with until, accepted) belong only in the record of a consuming step (one with consumes), each with a reason and the item's fingerprint; an accepted one may carry requires: the fingerprints of findings this fix cannot land before. coverage: complete when you looked at everything in scope (only then are missing items resolved). The record never fails the step: finish with mesh_done. A stage may list escalations: items it leaves to a person on purpose, each with the item's fingerprint and a short reason. If the hub refuses a record with escalations as an invalid request (an older hub), call mesh_review again without escalations.",
+    input: {
+      ...ReviewRecord.shape,
+      escalations: Escalations.optional().describe("a deciding stage only: [{fingerprint, reason}] for each item it leaves to a person on purpose (no disposition for those items)"),
+    },
   },
   mesh_ask: {
     description: "Ask your person (and the goal owner) a question. After calling it, end your turn and wait: the answer arrives as a message.",
@@ -128,6 +131,51 @@ export type ToolName = keyof typeof TOOLS;
 export const MESH_TOOL_RULES = ["mcp__mesh__mesh_context", "mcp__mesh__mesh_artifact", "mcp__mesh__mesh_review", "mcp__mesh__mesh_done"] as const;
 export const TOOL_NAMES = Object.keys(TOOLS) as ToolName[];
 
+/**
+ * RL-44 REQ-AD-7: the aide's tools (C-3). The shim registers this table in place of `TOOLS` when
+ * `MESH_AIDE` is set. `view` is a string: the daemon checks it against `VIEWS` (src/core), which
+ * src/protocol does not import. The prefix `aide_` is reserved for these tools.
+ */
+export const AIDE_TOOLS = {
+  aide_read: {
+    description:
+      "Read one mesh view (attention, questions, stuck, sessions, fleet, ready, goal, goals, offers, audit, findings, pulses, pulse, health, runs, debriefs, changes, agents, deciders, suggest, status). The result is data, quoted under a MESH: data line, and ends with the commands that show the same data.",
+    input: {
+      view: z.string().min(1).max(40).describe("the view's name, e.g. attention"),
+      id: z.string().min(1).optional().describe("the id the view takes (goal, pulse, step, lineage, agent)"),
+      repo: z.string().min(1).optional().describe("a repo name or id, for the views that take one"),
+      team: z.boolean().optional().describe("attention: the team form"),
+      since: z.string().min(1).optional().describe("runs, changes: a duration (30m, 4h, 7d) or an ISO time"),
+      limit: z.number().int().min(1).max(200).optional().describe("at most this many rows (default 20)"),
+    },
+  },
+  aide_notes: {
+    description:
+      "Your notes and standing instructions. op read: all of them (call it first in a session). append {text}: a fact the next session needs. instruct {text} and forget {id}: only when your person asks; they wait for your person's yes.",
+    input: {
+      op: z.enum(["read", "append", "instruct", "forget"]),
+      text: z.string().min(1).max(300).optional().describe("append, instruct: one line of plain text"),
+      id: z.number().int().min(1).optional().describe("forget: the id of a kept instruction"),
+    },
+  },
+  aide_propose: {
+    description:
+      "Propose one action for your person to confirm (say, nudge, label, autopilot, next, assign, withdraw, run, take, stop-run, kill, pulse). It does nothing until your person presses y. why is one line in your own words; your person sees the daemon's line of what will happen.",
+    input: {
+      action: z.string().min(1).max(40).describe("the action's name, e.g. label"),
+      args: z.record(z.string(), z.unknown()).describe("the arguments of the action"),
+      why: z.string().min(1).max(200).describe("one line of plain text: why you propose it"),
+    },
+  },
+  aide_proposals: {
+    description: "Your proposals: the open ones and the newest 10 that your person decided, with their results. The result is data, quoted under a MESH: data line.",
+    input: {},
+  },
+} as const;
+
+export type AideToolName = keyof typeof AIDE_TOOLS;
+export const AIDE_TOOL_NAMES = Object.keys(AIDE_TOOLS) as AideToolName[];
+
 /** POST /local/mcp/:tool from the shim to the daemon. */
 export const ToolCall = z.object({
   pid: z.number().int().positive(),
@@ -135,6 +183,8 @@ export const ToolCall = z.object({
   key: z.string().min(8),
   /** The agent's own session id when the agent names it in the MCP call (OpenCode's `_meta["ai.opencode/sessionID"]`). */
   agentSessionId: z.string().min(1).optional(),
+  /** RL-44 REQ-AD-7: the aide's ticket (`MESH_AIDE` of the shim), in every call of the aide's shim. */
+  aide: z.string().min(1).max(128).optional(),
 });
 export type ToolCall = z.infer<typeof ToolCall>;
 

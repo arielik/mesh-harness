@@ -34,7 +34,9 @@ import {
   type ActivityEntry,
   type RunActivityView,
 } from "../protocol/index.ts";
+import { remoteNameForCwd } from "./git.ts";
 import { HubRpcError, type HubLink } from "./hub-link.ts";
+import { checkStale, type CheckoutChoice, type StaleCheckout } from "./repos.ts";
 
 export interface RunsDeps {
   runner: HeadlessRunner;
@@ -43,7 +45,10 @@ export interface RunsDeps {
   /** The absolute command that starts this mesh (`mcp.json` runs `<command> mcp`). */
   meshCommand: readonly string[];
   workspaceRoots(): readonly string[];
-  findCheckout(repo: string): string | undefined;
+  /** RL-52: the chosen checkout of a repo on this machine (the daemon's ranked chooser). */
+  findCheckout(repo: string): Promise<CheckoutChoice | undefined>;
+  /** RL-52: the `staleCheckout` key of daemon.json, with its defaults. */
+  staleCheckout(): StaleCheckout;
   link(): HubLink | undefined;
   /** This machine's id at the hub. */
   machineId(): string | undefined;
@@ -73,7 +78,7 @@ export interface RunsDeps {
   log(line: string): void;
   /** RL-26: tell the machine's owner (a stopped run's end). */
   notify?(body: string): Promise<unknown>;
-  /** RL-49: push the runs' activity to the hub (`runActivity` in daemon.json; absent: true). */
+  /** RL-54: push the runs' activity to the hub (`runActivity` in daemon.json; absent: true). */
   runActivity?(): boolean;
 }
 
@@ -91,17 +96,17 @@ function agentsJsonEntry(text: string): Record<string, unknown> {
  */
 export const DONE_GRACE_MS = 60_000;
 
-/** RL-49: a running run's activity is pushed at most this often. */
+/** RL-54: a running run's activity is pushed at most this often. */
 export const ACTIVITY_PUSH_MS = 5_000;
-/** RL-49: at most this many pending entries are sent (the newest); the hub sees the seq gap. */
+/** RL-54: at most this many pending entries are sent (the newest); the hub sees the seq gap. */
 const ACTIVITY_KEEP = 500;
 const ACTIVITY_BATCH = 100;
 const ACTIVITY_BATCH_BYTES = 64 * 1024;
 const ACTIVITY_CALLS = 5;
-/** RL-49: a push answered with one of these is final for the run. */
+/** RL-54: a push answered with one of these is final for the run. */
 const ACTIVITY_FINAL = [400, 403, 404, 409];
 
-/** RL-49: `<runDir>/activity.json`: the stream offset read so far, the last seq sent, and why pushes stopped. */
+/** RL-54: `<runDir>/activity.json`: the stream offset read so far, the last seq sent, and why pushes stopped. */
 interface ActivityState {
   offset: number;
   seq: number;
@@ -170,7 +175,7 @@ export class HeadlessRuns {
   private starting = new Set<string>();
   /** The start in progress of each runId in `starting`, for a reconcile to wait on. */
   private starts = new Map<string, Promise<void>>();
-  /** RL-49: when each run's activity was last sent (in this process). */
+  /** RL-54: when each run's activity was last sent (in this process). */
   private activityAt = new Map<string, number>();
 
   constructor(deps: RunsDeps) {
@@ -539,8 +544,9 @@ export class HeadlessRuns {
       }
     };
     if (!this.canRun()) return await decline("this machine cannot run headless steps");
-    const checkout = this.deps.findCheckout(repo);
-    if (!checkout) return await decline(`repo ${repo} is not on this machine`);
+    const choice = await this.deps.findCheckout(repo);
+    if (!choice) return await decline(`repo ${repo} is not on this machine`);
+    const checkout = choice.dir;
     const snap = ProfileSnapshot.safeParse(d.profile);
     if (!snap.success) return { state: "failed", method: "the offer carries no valid profile" };
     const b = (d.budget ?? {}) as { turns?: unknown; minutes?: unknown; usd?: unknown };
@@ -549,6 +555,14 @@ export class HeadlessRuns {
       minutes: typeof b.minutes === "number" ? b.minutes : 30,
       ...(typeof b.usd === "number" ? { usd: b.usd } : {}),
     };
+    // RL-52 REQ-CK-6: the staleness check of the chosen checkout, before the accept. The note names
+    // no folder (the hub never gets a path).
+    const cfg = this.deps.staleCheckout();
+    const verdict = await checkStale(checkout, this.deps.runner.git.bind(this.deps.runner), cfg, remoteNameForCwd);
+    if (verdict.line) this.deps.log(verdict.line);
+    if (verdict.refuse && verdict.stale) {
+      return await decline(`the checkout of ${repo} on this machine is ${verdict.stale.count} commits behind ${verdict.stale.ref} (limit ${verdict.stale.behind})`);
+    }
     const link = this.deps.link();
     if (!link) return "retry";
     try {
@@ -571,6 +585,12 @@ export class HeadlessRuns {
       deadline: typeof d.deadline === "number" ? d.deadline : now + 30 * 60_000,
       sessionId: randomUUID(),
       checkout,
+      checkoutPick: {
+        why: choice.why,
+        candidates: choice.candidates,
+        ...(choice.head ? { head: choice.head } : {}),
+        ...(verdict.known ? { behind: verdict.known.count, ref: verdict.known.ref, stale: verdict.known.count >= cfg.behind } : {}),
+      },
       dir,
       profile: { name: snap.data.name, sha256: snap.data.sha256, base: snap.data.base, ...(snap.data.push ? { push: snap.data.push.branches } : {}) },
       budget,
@@ -717,7 +737,7 @@ export class HeadlessRuns {
     }
     next = { ...next, state: "running", pid: r.pid, startId: r.startId, startedAt: this.deps.now() };
     this.save(next);
-    this.deps.log(`run ${run.runId}: started ${run.step} (pid ${r.pid})`);
+    this.deps.log(`run ${run.runId}: started ${run.step} (pid ${r.pid}) in ${run.checkout} at ${next.baseCommit ? next.baseCommit.slice(0, 12) : "?"}`);
     // RL-7: the run's session exists and holds the step before the hub hears the run started.
     try {
       await this.deps.registerRunSession({ runId: run.runId, claudeSessionId: run.sessionId, pid: r.pid, cwd: worktree, step: run.step });
@@ -761,7 +781,7 @@ export class HeadlessRuns {
     return "no-run";
   }
 
-  // ---------- activity (RL-49) ----------
+  // ---------- activity (RL-54) ----------
 
   /**
    * Send the run's new activity: the complete stream lines after the saved offset, mapped and
@@ -860,7 +880,7 @@ export class HeadlessRuns {
   }
 
   /**
-   * RL-49 `GET /local/activity`: the activity of a run of this machine (by runId, or the newest run of
+   * RL-54 `GET /local/activity`: the activity of a run of this machine (by runId, or the newest run of
    * `step`), mapped from its whole stream (`at` is the read time), or undefined when it is not here.
    */
   localActivity(q: { runId?: string | undefined; step?: string | undefined }, after: number, limit: number): RunActivityView | undefined {
@@ -1132,7 +1152,7 @@ export class HeadlessRuns {
     }
 
     if (!e.finishedDone) {
-      // RL-49: the last activity goes before the end report.
+      // RL-54: the last activity goes before the end report.
       await this.pushActivity(run, true);
       // RL-13: the run's result commit: what it pushed, else the commit it started from. Both are
       // fixed once the push step is done, so a retried report sends the same value.

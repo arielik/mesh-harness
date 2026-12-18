@@ -130,7 +130,7 @@ export const HUB_MIGRATIONS: readonly string[] = [
      AND json_extract(g.value, '$.spotCheck') IS NULL
      AND json_extract(g.value, '$.sink') IS NULL
      AND EXISTS (SELECT 1 FROM json_each(u.roles) WHERE value = 'member');`,
-  // RL-49: one record per headless run of a step, and its activity entries (newest 500 kept).
+  // RL-54: one record per headless run of a step, and its activity entries (newest 500 kept).
   `CREATE TABLE IF NOT EXISTS run_record (step TEXT NOT NULL, run_id TEXT NOT NULL, goal TEXT NOT NULL, machine TEXT,
      started_at INTEGER NOT NULL, finished_at INTEGER, max_seq INTEGER NOT NULL DEFAULT -1, dropped INTEGER NOT NULL DEFAULT 0,
      PRIMARY KEY (step, run_id));
@@ -267,7 +267,7 @@ export interface AlertEpisodeRow {
   notices: { machine: string; message: number }[];
 }
 
-/** RL-49: the hub's record of one headless run of a step. */
+/** RL-54: the hub's record of one headless run of a step. */
 export interface RunRecordRow {
   step: string;
   runId: string;
@@ -371,8 +371,10 @@ export interface MachineRow {
   runStop?: boolean;
   /** RL-32: its daemon guards a run's pushes (`run-push`). */
   runPush?: boolean;
-  /** RL-49: its daemon pushes its runs' activity. */
+  /** RL-54: its daemon pushes its runs' activity. */
   runActivity?: boolean;
+  /** RL-48 REQ-PIN-1: the aide pin of its person is on this row (the hub's clock at the claim or the move). */
+  aide?: { since: number };
 }
 
 /** Facts a sync reports about its machine (MM-1; `accept`: MM-3; `headless`: RL-1). */
@@ -487,7 +489,7 @@ type MachineDbRow = {
   extra?: string | null;
 };
 /** The JSON column `machine.extra`: per-machine facts beyond the indexed columns. */
-type MachineExtra = { repos?: Repo[]; reposAt?: number; labels?: string[]; accept?: string[]; headless?: boolean; remoteStop?: boolean; teamOffers?: boolean; runStop?: boolean; runPush?: boolean; runActivity?: boolean };
+type MachineExtra = { repos?: Repo[]; reposAt?: number; labels?: string[]; accept?: string[]; headless?: boolean; remoteStop?: boolean; teamOffers?: boolean; runStop?: boolean; runPush?: boolean; runActivity?: boolean; aide?: { since: number } };
 const machineExtra = (raw: string | null | undefined): MachineExtra => (raw ? (JSON.parse(raw) as MachineExtra) : {});
 const machineFrom = (r: MachineDbRow): MachineRow => {
   const x = machineExtra(r.extra);
@@ -510,6 +512,7 @@ const machineFrom = (r: MachineDbRow): MachineRow => {
     ...(typeof x.runStop === "boolean" ? { runStop: x.runStop } : {}),
     ...(typeof x.runPush === "boolean" ? { runPush: x.runPush } : {}),
     ...(typeof x.runActivity === "boolean" ? { runActivity: x.runActivity } : {}),
+    ...(typeof x.aide?.since === "number" ? { aide: { since: x.aide.since } } : {}),
   };
 };
 
@@ -789,6 +792,31 @@ export class HubStore {
       const rest = machineExtra(r.extra);
       delete rest.labels;
       await this.db.run("UPDATE machine SET extra = ? WHERE id = ?", json(labels.length ? { ...rest, labels: [...labels] } : rest), id);
+    });
+  }
+
+  /**
+   * RL-48 REQ-PIN-1: every machine row of the user, locked (Postgres `FOR UPDATE`; SQLite's write
+   * lock). Call it inside a transaction.
+   */
+  async lockUserMachines(userId: string): Promise<MachineRow[]> {
+    const rows = await this.db.all<MachineDbRow>(`SELECT * FROM machine WHERE user_id = ? ORDER BY id${this.db.dialect.forUpdate}`, userId);
+    return rows.map(machineFrom);
+  }
+
+  /** RL-48 (review RL-48-diff-r1 N1): set `last_seen` of a machine only; a pin claim is a sign of life, as a sync is. */
+  async seeMachine(id: string, now: number): Promise<void> {
+    await this.db.run("UPDATE machine SET last_seen = ? WHERE id = ?", now, id);
+  }
+
+  /** RL-48 REQ-PIN-1: set or (undefined) remove the aide pin of a machine; every other key of `extra` stays. An unknown id changes nothing. */
+  async setMachineAide(id: string, aide: { since: number } | undefined): Promise<void> {
+    await this.tx(async () => {
+      const r = await this.db.get<{ extra: string | null }>(`SELECT extra FROM machine WHERE id = ?${this.db.dialect.forUpdate}`, id);
+      if (!r) return;
+      const rest = machineExtra(r.extra);
+      delete rest.aide;
+      await this.db.run("UPDATE machine SET extra = ? WHERE id = ?", json(aide ? { ...rest, aide: { since: aide.since } } : rest), id);
     });
   }
 
@@ -1687,7 +1715,7 @@ export class HubStore {
     return r.changes > 0;
   }
 
-  // ---------- run records and activity (RL-49) ----------
+  // ---------- run records and activity (RL-54) ----------
 
   /** The first `started` of (step, runId) makes the record; a repeat changes nothing. */
   async addRunRecord(r: { step: string; runId: string; goal: string; machine: string | null; startedAt: number }): Promise<void> {

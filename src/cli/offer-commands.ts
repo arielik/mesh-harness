@@ -1,6 +1,6 @@
 // Assign (MM-3): mesh assign, offers, accept, decline, withdraw, and mesh session accept.
 
-import { assignText, findSession, offerLine, sessionName } from "../core/index.ts";
+import { assignText, findSession, hubOps, offerLine, sessionName } from "../core/index.ts";
 import { parseAccept, type AssignResult, type GoalAssignResult, type GoalWithdrawResult, type OfferView, type Step, type StepView, type SuggestView } from "../protocol/index.ts";
 import { DaemonClient } from "./client.ts";
 import type { Command } from "./commands.ts";
@@ -50,14 +50,10 @@ export function assignCommand(c: CliEnv): Command {
       if (!to) return 2;
       const stick = a.has("stick");
       const note = a.str("note");
-      const body = { to, stick, ...(note ? { note } : {}) };
       return orFail(c, async () => {
         const hub = HubClient.from(c.paths);
         const kind = isStep(target) ? "step" : "goal";
-        const r =
-          kind === "step"
-            ? await hub.post<AssignResult>(`/v1/steps/${enc(target)}/assign`, body)
-            : await hub.post<GoalAssignResult>(`/v1/goals/${enc(target)}/assign`, body);
+        const r = await hub.send<AssignResult | GoalAssignResult>(hubOps.assign({ target, to, stick, ...(note ? { note } : {}) }));
         for (const line of assignText(kind, target, to, r, stick)) c.io.out(line);
         return 0;
       });
@@ -185,10 +181,10 @@ export function withdrawCommand(c: CliEnv): Command {
       return orFail(c, async () => {
         const hub = HubClient.from(c.paths);
         if (isStep(target)) {
-          await hub.post<Step>(`/v1/steps/${enc(target)}/withdraw`, {});
+          await hub.send<Step>(hubOps.withdraw({ target }));
           c.io.out(`Withdrew the offer of ${target}.`);
         } else {
-          const r = await hub.post<GoalWithdrawResult>(`/v1/goals/${enc(target)}/withdraw`, {});
+          const r = await hub.send<GoalWithdrawResult>(hubOps.withdraw({ target }));
           c.io.out(`Withdrew the offers of ${target}: ${r.withdrawn.length ? r.withdrawn.join(", ") : "none"}; later steps are no longer offered.`);
         }
         return 0;
@@ -269,7 +265,7 @@ export function stopCommand(c: CliEnv): Command {
       }
       const reason = words.join(" ");
       return orFail(c, async () => {
-        const r = await HubClient.from(c.paths).post<{ step: Step; message: number; online: boolean }>(`/v1/steps/${enc(step)}/stop-run`, { reason });
+        const r = await HubClient.from(c.paths).send<{ step: Step; message: number; online: boolean }>(hubOps.stopRun({ step, reason }));
         const machine = r.step.stoppedRun?.machine ?? "its machine";
         c.io.out(`${step} parked: stopped: ${reason}; asked ${machine} to stop the run${r.online ? "" : " (machine offline: it stops when it is back)"}`);
         return 0;

@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { basename } from "node:path";
 import { sha256 } from "../auth/index.ts";
-import { checkoutAgentSteps, instantiate, parseAgentFile, parsePreset, presetText } from "../core/index.ts";
+import { checkoutAgentSteps, hubOps, instantiate, parseAgentFile, parsePreset, presetText } from "../core/index.ts";
 import type { FireResult, PlanInput, PresetSnapshot, PulseDetail, PulseSlot, PulseView } from "../protocol/index.ts";
 import type { Command } from "./commands.ts";
 import { parseArgs, type CliEnv } from "./context.ts";
@@ -238,20 +238,20 @@ export function pulseCommand(c: CliEnv): Command {
           }
           case "pause": {
             if (!id) break;
-            const p = await hub().post<PulseView>(`/v1/pulses/${encodeURIComponent(id)}/pause`);
+            const p = await hub().send<PulseView>(hubOps.pulse({ id, op: "pause" }));
             c.io.out(`Paused pulse ${p.id}.`);
             return 0;
           }
           case "resume": {
             if (!id) break;
-            const p = await hub().post<PulseView>(`/v1/pulses/${encodeURIComponent(id)}/resume`);
+            const p = await hub().send<PulseView>(hubOps.pulse({ id, op: "resume" }));
             c.io.out(`Resumed pulse ${p.id}; next run ${iso(p.nextAt)}.`);
             return 0;
           }
           case "fire": {
             if (!id) break;
             const trial = a.has("trial");
-            const { slot } = await hub().post<FireResult>(`/v1/pulses/${encodeURIComponent(id)}/fire`, trial ? { trial: true } : {});
+            const { slot } = await hub().send<FireResult>(hubOps.pulse({ id, op: "fire", ...(trial ? { trial: true } : {}) }));
             // RL-11: a hub before 0.1.30 ignores the body and fires a normal slot.
             if (trial && slot.trial !== true) {
               c.io.err(

@@ -12,7 +12,7 @@ const TOKENS = [
   /AIza[0-9A-Za-z_-]{35}/g,
 ];
 const ASSIGNMENT = /\b(password|passwd|secret|token|api[_-]?key)(\s*[=:]\s*)(["']?)([^\s"']{6,})\3/gi;
-// RL-49 S1 to S4 (shared, high precision): an upper-case env assignment, URL userinfo, a Bearer
+// RL-54 S1 to S4 (shared, high precision): an upper-case env assignment, URL userinfo, a Bearer
 // value, the value of an HTTP auth header.
 const ENV_ASSIGNMENT = /(?<![A-Za-z0-9_])([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?)(?:_[A-Z0-9]+)*=)(["']?)([^\s"']{8,})\2/g;
 const USERINFO = /(\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:@/]+:)([^\s@/]+)@/g;
@@ -20,7 +20,7 @@ const BEARER = /\b(Bearer\s+)([A-Za-z0-9._~+/=-]{8,})/g;
 // r1 N4: the value is a scheme and its token, or one token that ends the value (a quote or the line's
 // end follows), so prose after a header name is kept; the name may be quoted (JSON).
 const AUTH_HEADER = /((?:^[ \t]*|(?:-H|--header)(?:\s+|=)["']?|["'])(?:(?:Proxy-)?Authorization|PRIVATE-TOKEN|X-Api-Key|[A-Za-z0-9-]*-Token)["']?[ \t]*:[ \t]*["']?)((?:Basic|Bearer|Token|Digest|Negotiate)[ \t]+[A-Za-z0-9._~+/=:-]{8,}|[A-Za-z0-9._~+/=:-]{8,}(?=["']|[ \t]*$))/gim;
-// RL-49 C1 to C3 (redactCommand only): broad command-line nets that would mangle prose.
+// RL-54 C1 to C3 (redactCommand only): broad command-line nets that would mangle prose.
 const USER_FLAG = /((?:^|\s)(?:-u|--user)(?:\s+|=)["']?[^\s:'"]+:)([^\s'"]+)/g;
 const SECRET_FLAG = /((?:^|\s)--(?:password|passwd|token|secret|api-key)(?:=|\s+))(["']?)([^\s"']+)\2/g;
 const MYSQL_P = /(\b(?:mysql|mariadb|mysqldump)\b[^\n|;&]*?\s-p)([^\s'"]+)/g;
@@ -99,7 +99,7 @@ function redactValues(text: string, forms: readonly RegExp[], counted: () => voi
 }
 
 /**
- * RL-49: `redactSecrets`, then the command-line nets C1 to C3 (`-u user:password`, `--password` and
+ * RL-54: `redactSecrets`, then the command-line nets C1 to C3 (`-u user:password`, `--password` and
  * the like, `mysql -p<value>`). Only for a `Bash` command, never for prose.
  */
 export function redactCommand(text: string, literals?: readonly string[]): { text: string; count: number } {

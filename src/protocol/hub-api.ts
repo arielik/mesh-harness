@@ -5,6 +5,8 @@
 import { z } from "zod";
 import {
   AckRequest,
+  AidePinRequest,
+  AideReleaseRequest,
   AlertWebhook,
   AlertWebhookResult,
   AnswerRequest,
@@ -199,6 +201,8 @@ export const HUB_API: readonly HubApiRoute[] = [
   },
   { method: "POST", path: "/v1/machines/:id/name", rule: "member", tag: "daemon", body: MachineName, summary: "Name one of your machines (or clear its name with null)." },
   { method: "POST", path: "/v1/machines/:id/labels", rule: "member", tag: "daemon", body: MachineLabels, summary: "Label one of your machines (replace, or add/remove)." },
+  { method: "POST", path: "/v1/machines/:id/aide", rule: "member", tag: "daemon", body: AidePinRequest, summary: "Claim the aide pin for one of your machines (take: true moves it there)." },
+  { method: "POST", path: "/v1/machines/:id/aide/release", rule: "member", tag: "daemon", body: AideReleaseRequest, summary: "Release the aide pin of one of your machines." },
   {
     method: "GET",
     path: "/v1/attention",

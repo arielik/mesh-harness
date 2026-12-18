@@ -687,7 +687,7 @@ describe("RL-6 AC-16 checks, schema, routes", () => {
 
   it("test_AC16_version", () => {
     // RL-12 AC-12: the release is v0.1.31 (was v0.1.30).
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.64");
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.73");
   });
 
   it("test_AC07_route_table", () => {
@@ -783,7 +783,7 @@ describe("RL-9 AC-18/AC-19 routes and schema", () => {
   });
 
   it("test_AC19_version", () => {
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.64"); // RL-12 AC-12 (was 0.1.30)
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.73"); // RL-12 AC-12 (was 0.1.30)
   });
 
   it("test_AC19_schema_version", () => {
@@ -822,10 +822,177 @@ describe("RL-10 AC-12/AC-13 routes and schema", () => {
   });
 
   it("test_AC13_version", () => {
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.64"); // RL-12 AC-12 (was 0.1.30)
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.73"); // RL-12 AC-12 (was 0.1.30)
   });
 
   it("test_AC13_schema_version", () => {
     expect(HubStore.SCHEMA_VERSION).toBe(16);
+  });
+});
+
+// RL-45 AC-25 (docs/specs/RL-45.md REQ-AS-10): `pnpm schemas` changes the hub API document only by
+// the `role` property of `Session`; `HUB_FEATURES` does not change; the route list test above
+// ("lists exactly the routes the hub serves") passes unchanged, so no hub route is added.
+describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
+  // The SHA-256 of `JSON.stringify` of schemas/hub-api.openapi.json at 0.1.65 (before RL-45).
+  const BEFORE = "eba85e0fc82af32b16d72d90038b1dc4708c525deaeba3ad62377b342cd25052";
+  const FEATURES_0165 = ["agent-compare", "agent-runs", "alert-notify", "changes", "commits", "debrief-auto-close", "debrief-sla", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "pulse-runs", "questions-list", "review-decisions", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
+
+  /** Every schema object of the document that is a `Session` (it has `claudeSessionIds`). */
+  function sessions(v: unknown, out: Record<string, unknown>[] = []): Record<string, unknown>[] {
+    if (v && typeof v === "object") {
+      const o = v as Record<string, unknown>;
+      const props = o.properties as Record<string, unknown> | undefined;
+      if (props && "claudeSessionIds" in props) out.push(o);
+      for (const x of Object.values(o)) sessions(x, out);
+    }
+    return out;
+  }
+
+  it("test_AC25_role_is_the_only_change", async () => {
+    const doc = JSON.parse(read("schemas/hub-api.openapi.json")) as unknown;
+    const found = sessions(doc);
+    expect(found.length).toBeGreaterThan(0);
+    for (const s of found) {
+      const role = (s.properties as Record<string, { enum?: unknown }>).role;
+      expect(role, "Session.role").toBeDefined();
+      expect(role?.enum).toEqual(["aide"]);
+      expect((s.required as string[] | undefined) ?? []).not.toContain("role");
+      delete (s.properties as Record<string, unknown>).role;
+    }
+    // RL-48 REQ-PIN-6 adds the two aide pin paths (and their bodies, inline) and nothing else.
+    const paths = (doc as { paths: Record<string, unknown> }).paths;
+    delete paths["/v1/machines/{id}/aide"];
+    delete paths["/v1/machines/{id}/aide/release"];
+    // RL-51 AC-9 adds the optional `escalations` to the body of POST /v1/steps/{id}/review and nothing else.
+    const review = paths["/v1/steps/{id}/review"] as { post: { requestBody: { content: Record<string, { schema: { properties: Record<string, unknown> } }> } } };
+    delete review.post.requestBody.content["application/json"]?.schema.properties.escalations;
+    // RL-54 adds the run activity path (push and read) and the sync's optional machine fact `runActivity`.
+    delete paths["/v1/steps/{id}/activity"];
+    const sync = paths["/v1/sync"] as { post: { requestBody: { content: Record<string, { schema: { properties: { machine: { properties: Record<string, unknown> } } } }> } } };
+    delete sync.post.requestBody.content["application/json"]?.schema.properties.machine.properties.runActivity;
+    const { createHash } = await import("node:crypto");
+    expect(createHash("sha256").update(JSON.stringify(doc)).digest("hex")).toBe(BEFORE);
+  });
+
+  it("test_AC25_HUB_FEATURES_unchanged", async () => {
+    const { HUB_FEATURES } = await import("../src/protocol/index.ts");
+    // RL-46 REQ-PR-12 adds `proposed-by` (sorted: after `profile-fit`); RL-45 adds none.
+    const after = [...FEATURES_0165];
+    after.splice(after.indexOf("profile-fit") + 1, 0, "proposed-by");
+    // RL-48 REQ-PIN-6 adds `aide-pin` (sorted: after `agent-runs`).
+    after.splice(after.indexOf("agent-runs") + 1, 0, "aide-pin");
+    // RL-50 REQ-S2-5 adds `stage-caps-s2` (sorted: after `stage-caps`).
+    after.splice(after.indexOf("stage-caps") + 1, 0, "stage-caps-s2");
+    // RL-51 AC-9 adds `debrief-split` (sorted: after `debrief-sla`).
+    after.splice(after.indexOf("debrief-sla") + 1, 0, "debrief-split");
+    // RL-54 adds `run-activity` (sorted: after `review-decisions`).
+    after.splice(after.indexOf("review-decisions") + 1, 0, "run-activity");
+    expect([...HUB_FEATURES]).toEqual(after);
+  });
+});
+
+// RL-48 AC-6 (the two pin routes, `aide-pin` in HUB_FEATURES, the OpenAPI document) and AC-7 (no
+// migration). Written from docs/specs/RL-48.md only. The tests above ("is up to date", "lists
+// exactly the routes the hub serves") cover "passes after `corepack pnpm schemas`".
+describe("RL-48 AC-6 AC-7 the aide pin routes, feature and migrations", () => {
+  const PIN_ROUTES = [
+    { method: "POST", path: "/v1/machines/:id/aide", rule: "member", tag: "daemon" },
+    { method: "POST", path: "/v1/machines/:id/aide/release", rule: "member", tag: "daemon" },
+  ];
+
+  it("test_AC6_route_list_has_the_two_routes_member_daemon", () => {
+    const svc = { config: { url: "http://127.0.0.1:1" } } as unknown as HubService;
+    const served = createApp(svc).routes.map((r) => `${r.method} ${r.path} ${r.rule}`);
+    for (const want of PIN_ROUTES) {
+      const row = HUB_API.find((x) => x.method === want.method && x.path === want.path) as { rule: string; scope?: string; tag: string } | undefined;
+      expect(row, `${want.method} ${want.path} in HUB_API`).toBeDefined();
+      expect({ rule: row?.rule, scope: row?.scope, tag: row?.tag }).toStrictEqual({ rule: want.rule, scope: undefined, tag: want.tag });
+      expect(served, `${want.method} ${want.path} served`).toContain(`${want.method} ${want.path} ${want.rule}`);
+    }
+    // After the line of /v1/machines/:id/labels.
+    const at = (p: string) => HUB_API.findIndex((x) => x.method === "POST" && x.path === p);
+    expect(at("/v1/machines/:id/aide")).toBe(at("/v1/machines/:id/labels") + 1);
+    expect(at("/v1/machines/:id/aide/release")).toBe(at("/v1/machines/:id/labels") + 2);
+  });
+
+  it("test_AC6_openapi_has_the_two_paths_with_strict_bodies", () => {
+    expect(`${JSON.stringify(hubOpenApi(), null, 2)}\n`).toBe(readFileSync(join(import.meta.dirname, "..", "schemas/hub-api.openapi.json"), "utf8"));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- JSON document
+    const doc = JSON.parse(readFileSync(join(import.meta.dirname, "..", "schemas/hub-api.openapi.json"), "utf8")) as any;
+    const pin = doc.paths["/v1/machines/{id}/aide"]?.post;
+    const rel = doc.paths["/v1/machines/{id}/aide/release"]?.post;
+    expect(pin, "POST /v1/machines/{id}/aide").toBeDefined();
+    expect(rel, "POST /v1/machines/{id}/aide/release").toBeDefined();
+    const pinBody = pin.requestBody.content["application/json"].schema;
+    expect(pinBody.properties.take).toMatchObject({ type: "boolean" });
+    expect(pinBody.required).toStrictEqual(["take"]);
+    expect(pinBody.additionalProperties).toBe(false);
+    const relBody = rel.requestBody.content["application/json"].schema;
+    expect(Object.keys(relBody.properties ?? {})).toStrictEqual([]);
+    expect(relBody.additionalProperties).toBe(false);
+  });
+
+  it("test_AC6_feature_aide_pin_sorted", async () => {
+    const { HUB_FEATURES } = (await import("../src/protocol/hub.ts")) as { HUB_FEATURES: readonly string[] };
+    expect(HUB_FEATURES).toContain("aide-pin");
+    expect([...HUB_FEATURES]).toStrictEqual([...HUB_FEATURES].sort());
+    const i = HUB_FEATURES.indexOf("aide-pin");
+    expect([HUB_FEATURES[i - 1], HUB_FEATURES[i + 1]]).toStrictEqual(["agent-runs", "alert-notify"]);
+  });
+
+  it("test_AC7_no_migration", async () => {
+    const { HUB_MIGRATIONS, HUB_MIGRATIONS_PG } = await import("../src/store/hub-store.ts");
+    const { DAEMON_MIGRATIONS } = await import("../src/store/daemon-store.ts");
+    const aideStore = (await import(/* @vite-ignore */ new URL("../src/store/aide-store.ts", import.meta.url).href)) as { AIDE_MIGRATIONS?: readonly string[]; AIDE_SESSION_MIGRATIONS?: readonly string[] };
+    // RL-48 adds none; RL-54 adds migration 16 (run_record, run_activity).
+    expect(HUB_MIGRATIONS.length).toBe(16);
+    expect(HUB_MIGRATIONS_PG.length).toBe(16);
+    expect(HubStore.SCHEMA_VERSION).toBe(16);
+    expect(DAEMON_MIGRATIONS.length).toBe(4);
+    expect(aideStore.AIDE_MIGRATIONS?.length).toBe(1);
+    // RL-45 REQ-AS-14: `AIDE_SESSION_MIGRATIONS` has one entry; RL-48 adds none.
+    expect(aideStore.AIDE_SESSION_MIGRATIONS?.length, "AIDE_SESSION_MIGRATIONS (RL-45)").toBe(1);
+  });
+});
+
+// RL-51 AC-9 (docs/specs/RL-51.md): the review body gets the optional `escalations`, the tool input of
+// `mesh_review` gets the same key, and `HUB_FEATURES` gets `debrief-split` (sorted). The tests above
+// ("is up to date", "match the protocol") cover "passes after `corepack pnpm schemas`".
+describe("RL-51 AC-9 escalations in the review body, the tool input and the feature", () => {
+  it("RL-51 AC-9 HUB_FEATURES has debrief-split, sorted", async () => {
+    const { HUB_FEATURES } = (await import("../src/protocol/hub.ts")) as { HUB_FEATURES: readonly string[] };
+    expect(HUB_FEATURES).toContain("debrief-split");
+    expect([...HUB_FEATURES]).toStrictEqual([...HUB_FEATURES].sort());
+    const i = HUB_FEATURES.indexOf("debrief-split");
+    expect(HUB_FEATURES[i - 1]).toBe("debrief-sla");
+  });
+
+  it("RL-51 AC-9 the OpenAPI body of POST /v1/steps/{id}/review has the optional escalations", () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- JSON document
+    const doc = JSON.parse(read("schemas/hub-api.openapi.json")) as any;
+    const body = doc.paths["/v1/steps/{id}/review"].post.requestBody.content["application/json"].schema;
+    const esc = body.properties.escalations;
+    expect(esc, "escalations").toBeDefined();
+    expect(esc).toMatchObject({ type: "array", maxItems: 500 });
+    expect(Object.keys(esc.items.properties).sort()).toStrictEqual(["fingerprint", "reason"]);
+    expect([...(esc.items.required as string[])].sort()).toStrictEqual(["fingerprint", "reason"]);
+    expect(esc.items.properties.reason).toMatchObject({ type: "string", minLength: 1, maxLength: 500 });
+    expect((body.required as string[] | undefined) ?? []).not.toContain("escalations");
+  });
+
+  it("RL-51 AC-9 the protocol: ReviewUpload and the mesh_review input take escalations; StoredRecord does not", async () => {
+    const P = await import("../src/protocol/index.ts");
+    const fp = "a".repeat(16);
+    const rec = { coverage: "complete", assessment: "issues", items: [], dispositions: [], summary: "s" };
+    expect(P.ReviewUpload.safeParse({ ...rec, escalations: [{ fingerprint: fp, reason: "s1" }] }).success).toBe(true);
+    expect(P.ReviewUpload.safeParse({ ...rec, escalations: [{ fingerprint: fp, reason: "" }] }).success).toBe(false);
+    expect(P.ReviewUpload.safeParse({ ...rec, escalations: [{ fingerprint: fp, reason: "x".repeat(501) }] }).success).toBe(false);
+    expect(P.ReviewUpload.safeParse({ ...rec, escalations: Array.from({ length: 501 }, () => ({ fingerprint: fp, reason: "r" })) }).success).toBe(false);
+    expect(P.StoredRecord.safeParse({ ...rec, escalations: [] }).success).toBe(false);
+    const input = P.TOOLS.mesh_review.input as Record<string, { isOptional(): boolean }>;
+    expect(Object.keys(input)).toContain("escalations");
+    expect(input.escalations?.isOptional()).toBe(true);
+    expect(P.TOOLS.mesh_review.description).toContain("A stage may list escalations: items it leaves to a person on purpose, each with the item's fingerprint and a short reason.");
   });
 });

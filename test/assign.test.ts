@@ -15,6 +15,12 @@ import { stepMessage } from "../src/daemon/tools.ts";
 import { resolvePaths, type DaemonConfig, type Session } from "../src/protocol/index.ts";
 import { World, type Json, type Person } from "./helpers/world.ts";
 
+// Each test starts its own World in `cast()`: a hub, six daemons, six `git init` runs and seven
+// logins. This takes about 0.1 s on a fast box and 0.4 s with the CPU shared nine ways, and it uses
+// no fake clock and no real-time wait. A slow CI runner (ubuntu, 0507d98) went past the default
+// 5 s once. The higher limit is for that setup cost only; a test that hangs still fails.
+vi.setConfig({ testTimeout: 30_000 });
+
 // Copied from the spec, not imported, so a changed text turns the tests red.
 const RULE = "an accept rule is self, off, user:<id> or machine:<nickname or id>";
 const NOT_YOURS = (sid: string) => `session ${sid} is not yours on this machine`;

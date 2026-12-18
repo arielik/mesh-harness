@@ -74,6 +74,14 @@ reason, belong only in the record of a consuming step (a step with \`consumes\`;
 \`accepted\` disposition may carry \`requires\`: the fingerprints of findings this fix cannot land
 before. The record never fails the step: finish with \`mesh_done\`.
 
+A deciding stage (a stage that may set \`accepted\` or \`deferred\`) may list \`escalations\`:
+the items it leaves to a person on purpose, each as \`{fingerprint, reason}\` with a short reason
+(1 to 500 characters). An escalated item has no disposition in the same record. The hub keeps the
+reasons and shows them to the person in the debrief that takes the items left (feature
+\`debrief-split\`). If the hub refuses the record as an invalid request because of
+\`escalations\` (an older hub), call \`mesh_review\` again without \`escalations\`; the items
+then reach the person with no reason.
+
 ## Debriefs
 
 A step with \`mode: debrief\` is run only by its assignee (the goal owner by default), never
@@ -227,7 +235,11 @@ items; the person decides. You never decide for the person.
      text);
    - the reasons of earlier dispositions from the item's history (for example the validator's
      reason);
-   - each near-match as \`possible repeat of <fp>\`.
+   - each near-match as \`possible repeat of <fp>\`;
+   - in a residual debrief (a step the hub added for the items a deciding stage left: its pre-read
+     has \`residualOf\`, and its brief has a line that starts "Residual of"), why the item was
+     left: its \`escalation.reason\` and the stage that escalated it, or "not decided" when it has no
+     \`escalation\`. The brief lists the same.
 3. Ask the person what to do with the item, then end your turn and wait for the answer.
 4. Record the decision with \`mesh_dispose\`: the \`fingerprint\`, a \`disposition\` the step's
    \`may_set\` allows, the decision's \`reason\`, and \`answer\` = the person's words, verbatim.

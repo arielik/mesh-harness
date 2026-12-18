@@ -1,4 +1,4 @@
-// RL-49 AC-4 (REQ-WATCH-2, REQ-WATCH-5): the daemon pushes a running run's activity (docs/specs/RL-49.md,
+// RL-54 AC-4 (REQ-WATCH-2, REQ-WATCH-5): the daemon pushes a running run's activity (docs/specs/RL-54.md,
 // The daemon). HeadlessRuns with a fake hub link and a fake clock; the sync fact on a World daemon.
 
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -74,7 +74,8 @@ class Fake {
       claudeBin: "claude",
       meshCommand: ["mesh"],
       workspaceRoots: () => [this.dir],
-      findCheckout: () => undefined,
+      findCheckout: async () => undefined,
+      staleCheckout: () => ({ behind: 200, action: "off" }),
       link: () => link,
       machineId: () => "m-1",
       secrets: () => [],

@@ -1,5 +1,5 @@
-// RL-49 AC-6 (REQ-WATCH-4): `GET /local/activity` and `mesh watch` against a World hub and daemon
-// (docs/specs/RL-49.md, The daemon, The TUI and the CLI). Written from the spec only.
+// RL-54 AC-6 (REQ-WATCH-4): `GET /local/activity` and `mesh watch` against a World hub and daemon
+// (docs/specs/RL-54.md, The daemon, The TUI and the CLI). Written from the spec only.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

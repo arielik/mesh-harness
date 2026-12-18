@@ -470,6 +470,7 @@ describe("AC-11 runs wait for the lock", { timeout: 40_000 }, () => {
     const m2 = await relay.autoOffer(ann, `${G}.b`, self);
     await relay.pull(ann);
     expect(await until(() => ann.acks.some((a) => a.id === m2.id))).toBe(true);
-    expect(ann.launches).toStrictEqual([{ repo: "svc", step: `${G}.b` }]);
+    // RL-52 REQ-CK-7 (AC-16): the launch gets the chosen folder (here the `findCheckout` dep: the person's checkout).
+    expect(ann.launches).toStrictEqual([{ repo: ann.repoDir, step: `${G}.b` }]);
   });
 });

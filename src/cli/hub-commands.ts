@@ -8,7 +8,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { stringify, parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { sha256 } from "../auth/index.ts";
-import { BUILTIN_PRESETS, instantiate, jsonSafe, parsePreset, presetKindProblem, presetText, repoMatches, type Preset } from "../core/index.ts";
+import { BUILTIN_PRESETS, hubOps, instantiate, jsonSafe, parsePreset, presetKindProblem, presetText, repoMatches, type Preset } from "../core/index.ts";
 import { NICKNAME_RULE, nicknameOk, PlanAc, PlanInput, writeFileAtomic, type Goal, type GoalDetail, type GoalMembership, type Step, type TopicView, type TrailFile } from "../protocol/index.ts";
 import { DaemonClient } from "./client.ts";
 import type { Command } from "./commands.ts";
@@ -468,7 +468,7 @@ export function takeCommand(c: CliEnv): Command {
         c.io.err("usage: mesh take <step>");
         return 2;
       }
-      const s = await HubClient.from(c.paths).post<Step>(`/v1/steps/${encodeURIComponent(id)}/take`, {});
+      const s = await HubClient.from(c.paths).send<Step>(hubOps.take({ step: id }));
       c.io.out(`You hold ${s.id} now. Continue with: mesh run ${s.repo || "<repo>"} --step ${s.id}`);
       return 0;
     },

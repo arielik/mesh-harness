@@ -49,7 +49,7 @@ export const TABLES: readonly { name: string; identity?: string }[] = [
   { name: "alert_episode" },
   // RL-28: goal members.
   { name: "goal_member" },
-  // RL-49: run records and their activity.
+  // RL-54: run records and their activity.
   { name: "run_record" },
   { name: "run_activity" },
 ];

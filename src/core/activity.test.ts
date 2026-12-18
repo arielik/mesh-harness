@@ -1,5 +1,5 @@
-// RL-49 AC-1 (REQ-WATCH-1): activityFromStream, the redactSecrets forms S1 to S4 and redactCommand
-// (docs/specs/RL-49.md, The mapping). Secret-looking fixtures are built at run time from parts, so no
+// RL-54 AC-1 (REQ-WATCH-1): activityFromStream, the redactSecrets forms S1 to S4 and redactCommand
+// (docs/specs/RL-54.md, The mapping). Secret-looking fixtures are built at run time from parts, so no
 // such literal is committed.
 
 import { describe, expect, it } from "vitest";

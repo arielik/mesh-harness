@@ -1,5 +1,7 @@
 import { join } from "node:path";
 import { z } from "zod";
+import { PackTool } from "./aide-pack.ts";
+import { DURATION_RE } from "./duration.ts";
 
 /**
  * Which sessions a daemon reports to the hub (Q5, MM-1). `steps`: only sessions holding a step;
@@ -38,6 +40,65 @@ export function parseAccept(input: string | readonly string[]): { accept: string
   if (out.length > 20) return { error: "at most 20 accept rules" };
   return { accept: out };
 }
+
+/** RL-44 (C-1): one accepted pack, written by `mesh aide pack add` after the person's `y`. */
+export const AidePackEntry = z.object({
+  name: z.string().regex(/^[a-z0-9-]{1,32}$/),
+  /** The pack folder, absolute. */
+  dir: z.string().min(1).max(4096),
+  /** `packHash` of the two files and the captured tools (REQ-PK-3). */
+  hash: z.string().regex(/^[0-9a-f]{64}$/),
+  /** When the person accepted it (ISO time). */
+  acceptedAt: z.string().refine((t) => !Number.isNaN(Date.parse(t)), "an ISO time"),
+  inheritEnv: z.array(z.string()).default([]),
+  /** The allowed tools as `pack add` captured them (an addition to C-1). */
+  tools: z.array(PackTool).default([]),
+});
+export type AidePackEntry = z.infer<typeof AidePackEntry>;
+
+const Duration = z.string().regex(DURATION_RE, "a duration is a number and m, h or d, e.g. 30m, 4h, 7d");
+
+/**
+ * RL-44 REQ-AD-4: the `aide` key of daemon.json, the whole object of contract C-1 with its
+ * defaults, so a mesh of this release keeps a key a later release writes. Unknown inner keys are
+ * dropped. This release uses `cwd`, `model` and `packs`; `enabled` and `wakes` are only shown.
+ */
+export const AideConfig = z.object({
+  enabled: z.boolean().default(false),
+  /** The aide's folder. A string here; the ticket route and `mesh doctor` check that it is absolute. */
+  cwd: z.string().min(1).max(4096).optional(),
+  start: z.enum(["first-use", "up"]).default("first-use"),
+  model: z.string().min(1).max(100).optional(),
+  maxContext: z.number().int().min(20000).max(900000).default(100000),
+  maxAge: Duration.default("24h"),
+  idleStop: z.union([z.literal("off"), Duration]).default("12h"),
+  packs: z.array(AidePackEntry).default([]),
+  digest: z.union([z.literal("off"), z.number().int().min(10).max(240)]).default("off"),
+  wakes: z.object({ hour: z.number().int().min(0), day: z.number().int().min(0) }).default({ hour: 4, day: 24 }),
+  auto: z.array(z.enum(["nudge", "label", "reply"])).default([]),
+  autoLimits: z.object({ nudgePerSessionHour: z.literal(1), nudgeDay: z.literal(6), labelDay: z.literal(10) }).default({ nudgePerSessionHour: 1, nudgeDay: 6, labelDay: 10 }),
+  answers: z.enum(["off", "self"]).default("self"),
+  /**
+   * RL-53: whose aide this daemon's aide is. `person` (default): one aide across the person's
+   * machines, by the hub pin of RL-48. `machine`: one aide per daemon (the local rule); this daemon
+   * never claims, moves or follows the pin, and releases a pin it holds.
+   */
+  scope: z.enum(["person", "machine"]).default("person"),
+});
+export type AideConfig = z.infer<typeof AideConfig>;
+
+/** RL-44 REQ-AD-4: why a raw `aide` value is not valid (the first issue), or undefined when it is. */
+export function aideConfigReason(raw: unknown): string | undefined {
+  const r = AideConfig.safeParse(raw);
+  if (r.success) return undefined;
+  const i = r.error.issues[0];
+  if (!i) return "not valid";
+  const path = i.path.map(String).join(".");
+  return `${path ? `${path}: ` : ""}${i.message}`;
+}
+
+/** RL-44 REQ-AD-4: the text of a bad `aide` key, as the ticket route, `mesh doctor` and `mesh setup` print it. */
+export const aideKeyText = (reason: string) => `aide key in daemon.json is not valid: ${reason}`;
 
 /** ~/.config/mesh/daemon.json, written by `mesh setup` (mode 0600). */
 export const DaemonConfig = z.object({
@@ -85,7 +146,27 @@ export const DaemonConfig = z.object({
    * notice. Local only; the hub does not see it. `mesh setup --update-check on|off`.
    */
   updateCheck: z.boolean().default(true),
-  /** RL-49: push the live activity of this machine's headless runs to the hub (the hub sees the fact); absent means true. */
+  /**
+   * RL-44: the aide (C-1). Optional. A value that is not valid parses as no key, so every other key
+   * and every worker tool keep working; `aideConfigReason` of the raw value gives the reason.
+   */
+  aide: AideConfig.optional().catch(undefined),
+  /**
+   * RL-52: repo (id, path suffix or name) to the folder of its checkout on this machine (absolute,
+   * or starting with `~/`). A valid entry wins over the scan of the workspace roots. Local only. A
+   * value that is not an object parses as no key; the daemon checks each entry.
+   */
+  checkouts: z.record(z.string(), z.unknown()).optional().catch(undefined),
+  /**
+   * RL-52: what the daemon does when the chosen checkout is `behind` or more commits behind its
+   * comparison ref: `warn` (log it and go on), `refuse` (the work does not start) or `off` (no
+   * check). A value that is not valid parses as no key (the defaults apply). Local only.
+   */
+  staleCheckout: z
+    .object({ behind: z.number().int().min(1).max(1_000_000).default(200), action: z.enum(["warn", "refuse", "off"]).default("warn") })
+    .optional()
+    .catch(undefined),
+  /** RL-54: push the live activity of this machine's headless runs to the hub (the hub sees the fact); absent means true. */
   runActivity: z.boolean().optional(),
 });
 export type DaemonConfig = z.infer<typeof DaemonConfig>;
@@ -140,6 +221,10 @@ export interface MeshPaths {
   soloCredentials: string;
   /** This installation's own id, sent at login so the hub tells two installations of one person apart. */
   installId: string;
+  /** RL-44: the aide's default folder (Q5): `$MESH_AIDE_HOME`, else `<XDG_DATA_HOME>/mesh/aide-home`. */
+  aideHome: string;
+  /** RL-44: the aide's generated files and `aide.db`: `<stateDir>/aide`. */
+  aideDir: string;
 }
 
 /** Resolve file locations from the environment (XDG, with MESH_* overrides for tests). */
@@ -166,6 +251,8 @@ export function resolvePaths(env: Record<string, string | undefined>, home: stri
     soloHubDb: join(stateDir, "solo-hub.db"),
     soloCredentials: join(stateDir, "solo.json"),
     installId: join(configDir, "install-id"),
+    aideHome: env.MESH_AIDE_HOME ?? join(env.XDG_DATA_HOME ?? join(home, ".local", "share"), "mesh", "aide-home"),
+    aideDir: join(stateDir, "aide"),
   };
 }
 

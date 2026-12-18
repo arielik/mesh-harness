@@ -1,6 +1,6 @@
 # Install
 
-Requirements: Claude Code (2.1.314 or later) or OpenCode (2.2.4 or later, see [OpenCode](#opencode)), Node 22.13+ or 24, `curl`, and tmux for `mesh run`, jump and paste delivery.
+Requirements: Claude Code (2.1.314 or later) or OpenCode (2.2.4 or later, see [OpenCode](#opencode)), Node 22.13+ or 24, `curl`, and tmux for `mesh run`, jump, paste delivery and the aide in tmux ([the aide](aide.md#the-aide-in-tmux)).
 
 ```bash
 curl -fsSL https://github.com/arielik/mesh-harness/releases/latest/download/install.sh | sh
@@ -116,7 +116,7 @@ mesh setup --share-sessions steps   # report step holders only
 
 `--share` is an alias of `--share-sessions`. An existing `daemon.json` keeps its level (one without the field means `steps`) until you give one.
 
-A session without a step is reported as metadata only: its state and what it is waiting for, repo name, session name, its labels, its accept override (if any), agent, autopilot level, turn counts and timestamps. Its folder, tmux pane, process, transcript and message text stay local. If you switch back to `steps`, those sessions leave the Live page, the Mine page and `GET /v1/live` at the daemon's next sync. The same happens when a session finishes or releases its step. The hub keeps its last record of the session, without showing it, so it can still deliver messages to it (hub v0.1.9 and later; older hubs keep showing the last record).
+A session without a step is reported as metadata only: its state and what it is waiting for, repo name, session name, its labels, its accept override (if any), agent, autopilot level, turn counts, timestamps and its role (`aide`). Its folder, tmux pane, process, transcript and message text stay local. If you switch back to `steps`, those sessions leave the Live page, the Mine page and `GET /v1/live` at the daemon's next sync. The same happens when a session finishes or releases its step. The hub keeps its last record of the session, without showing it, so it can still deliver messages to it (hub v0.1.9 and later; older hubs keep showing the last record).
 
 The repo inventory (`me` and `all`) is the ids and names of the git checkouts under `workspaceRoots` (two folder levels deep) and of the current sessions' repos, never a path. The daemon rescans at most every 5 minutes and sends the list only when it changes. Under `steps` it sends an empty inventory, which clears one stored earlier.
 
@@ -157,6 +157,64 @@ sync.
   headless offers, `off` declines them); at the cap it is queued. Your own open sessions on the
   machine count too.
 - Setting up a machine for scheduled reviews, step by step: [scheduled reviews](scheduled-reviews.md#set-up-a-runner-machine).
+
+### Which checkout a run uses (0.1.72)
+
+A repo can have more than one checkout under the workspace roots: the main clone, its git
+worktrees, and old copies. For a headless run, a `run` proposal of the aide and a launch of
+`assignments: launch`, the daemon scans the roots again and ranks the checkouts of the repo. The
+first key that differs decides:
+
+1. A folder from the `checkouts` map of `daemon.json`.
+2. The **main checkout**: the folder name is the repo name (in lower case), and `.git` is a folder
+   (not a git worktree).
+3. The least depth below the root.
+4. The newest `HEAD` commit (git reads it only for checkouts that tie on keys 2 and 3).
+5. The scan order (roots in config order, names sorted).
+
+Do not add a root inside another root. The daemon counts each folder once, at its least depth. So
+with the roots `~/vpc-devel` and `~/vpc-devel/v6worktree`, an old copy in `v6worktree/` has the same
+depth as the main checkout, and only the `HEAD` commit time decides.
+
+When the main checkout has another name (for example the clone `sdn-vpc-api` of the repo
+`vpc-api`), or you want another folder, add a `checkouts` map:
+
+```json
+"checkouts": {
+  "vpc-api": "~/vpc-devel/sdn-vpc-api",
+  "gitlab.lab/vpc/vpc-node-agent": "/srv/checkouts/vpc-node-agent"
+}
+```
+
+A key is a repo id, a path suffix or a name. A value is an absolute folder or starts with `~/`. The
+folder must be the root of a checkout of that repo; else the daemon logs
+`daemon.json checkouts: <key> -> <folder> refused: <reason>; the scan chooses` and uses the
+ranking. The map applies only on a machine with workspace roots. Restart the daemon after a change.
+
+The daemon then checks how far the chosen checkout is behind its remote. It does not fetch: it
+compares `HEAD` with a local remote-tracking ref, the default branch of the remote
+(`<remote>/HEAD`), else the upstream of the checked-out branch, else `<remote>/main` or
+`<remote>/master`. A checkout on a feature branch with an upstream and no `<remote>/HEAD` is
+compared with that upstream, so it can look fresh. The `staleCheckout` key sets the rule:
+
+```json
+"staleCheckout": { "behind": 200, "action": "warn" }
+```
+
+- `warn` (default): at `behind` or more commits, the daemon logs
+  `checkout <dir> is <n> commits behind <ref> (staleCheckout.behind 200); it is used`, and the run
+  starts.
+- `refuse`: the run does not start. The daemon declines the offer (the hub can offer the step to
+  another machine), a `run` proposal is refused (`stale-checkout`), and a launch is not made.
+- `off`: no check.
+
+When the daemon cannot find the count (no remote, no remote-tracking ref), it logs
+`behind count unknown` and the run starts, also with `refuse`.
+
+The daemon log names the folder and `HEAD` of each run:
+`checkout of <repo>: <dir> at <HEAD> (main, 1 of 3; next: <dir>)` and
+`run <id>: started <step> (pid <n>) in <dir> at <HEAD>`. `mesh runs` shows
+`from <dir> @<HEAD>`, and `mesh runs --json` gives `checkoutPick` in each run file.
 
 On the hub, `artifacts` in `mesh-hub.yaml` sets the limits of hub-stored artifacts:
 

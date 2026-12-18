@@ -1,5 +1,5 @@
-// RL-49 World tests of the hub's run record, `POST /v1/steps/:id/activity` (AC-2, REQ-WATCH-2) and
-// `GET /v1/steps/:id/activity` (AC-3, REQ-WATCH-3). Written from docs/specs/RL-49.md only.
+// RL-54 World tests of the hub's run record, `POST /v1/steps/:id/activity` (AC-2, REQ-WATCH-2) and
+// `GET /v1/steps/:id/activity` (AC-3, REQ-WATCH-3). Written from docs/specs/RL-54.md only.
 
 import { afterEach, describe, expect, it } from "vitest";
 import { Relay } from "./helpers/relay-kit.ts";

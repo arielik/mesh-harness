@@ -7,9 +7,10 @@
 // is used (Solo).
 
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { type AgentReport, Credentials, type FleetPause, IDEMPOTENCY_HEADER, type InboxMessage, type Repo, type Session, type ShareLevel, type SyncEvent, type SyncResponse } from "../protocol/index.ts";
+import { type AgentReport, type AidePin, Credentials, type FleetPause, IDEMPOTENCY_HEADER, type InboxMessage, type Repo, type Session, type ShareLevel, type SyncEvent, type SyncResponse } from "../protocol/index.ts";
 import type { DaemonStore, PendingCall } from "../store/index.ts";
 import { selectStateTime, type SentMark } from "../core/state-time.ts";
+import { HttpError } from "./http-error.ts";
 
 export class HubRpcError extends Error {
   status: number;
@@ -22,6 +23,18 @@ export class HubRpcError extends Error {
     this.details = details;
     if (code !== undefined) this.code = code;
   }
+}
+
+/**
+ * RL-43 REQ-SR-2: a hub error as a local route answers it: 401 to 409 `hub-login`, 5xx (or no hub)
+ * to 502 `hub-unreachable`, else the hub's status with its code or `hub-refused`. Any other error
+ * is returned as it is. RL-48 uses it for the local move and release routes too.
+ */
+export function readError(e: unknown): unknown {
+  if (!(e instanceof HubRpcError)) return e;
+  if (e.status === 401) return new HttpError(409, e.message, "hub-login");
+  if (e.code === "hub-unreachable" || e.status >= 500) return new HttpError(502, e.status >= 500 && e.code !== "hub-unreachable" ? `the hub answered ${e.status}: ${e.message}` : e.message, "hub-unreachable");
+  return new HttpError(e.status, e.message, e.code ?? "hub-refused");
 }
 
 export interface HubLinkDeps {
@@ -47,7 +60,7 @@ export interface HubLinkDeps {
   accept?: () => string[];
   /** RL-1: the daemon can run headless steps (sent as `machine.headless: true` only when true). */
   headless?: () => boolean;
-  /** RL-26: the owner's consent settings and the run-stop capability (RL-32: and the push guard; RL-49: the activity push), sent on every sync. */
+  /** RL-26: the owner's consent settings and the run-stop capability (RL-32: and the push guard; RL-54: the activity push), sent on every sync. */
   consent?: () => { remoteStop: boolean; teamOffers: boolean; runStop: boolean; runPush: boolean; runActivity: boolean };
   /**
    * A message from the hub inbox. `unknown`: acked as failed; `handling`: the daemon handles it
@@ -75,6 +88,10 @@ export interface HubLinkDeps {
   onNotHeld?(sids: readonly string[], notHeld: readonly { sid: string; step: string }[]): void;
   /** RL-24: the fleet pause of a sync reply (null: not paused); not called when the hub sent none (an older hub). */
   onPaused?(paused: FleetPause | null): void;
+  /** RL-48 REQ-PIN-8: the aide pin of a sync reply (null: no holder); not called when the hub sent none (an older hub). */
+  onAidePin?(pin: AidePin | null): void;
+  /** RL-48 REQ-PIN-8: the credentials name another hub or machine; the cached pin is of the old one. */
+  onPinForget?(): void;
   /** A call queued while offline was sent (or refused) once the hub came back. */
   onReplayed?(call: PendingCall, result: unknown): void;
   onRejected?(call: PendingCall, error: HubRpcError): void;
@@ -130,6 +147,7 @@ export function sessionMetadata(s: Session): Session {
     seenByReconciler: s.seenByReconciler,
     ...(s.autopilot ? { autopilot: s.autopilot } : {}),
     ...(s.endedAt !== undefined ? { endedAt: s.endedAt } : {}),
+    ...(s.role ? { role: s.role } : {}),
   };
 }
 
@@ -242,8 +260,12 @@ export class HubLink {
     this.deps.store.outboxAdd(e.id, e.at, value);
   }
 
+  /** RL-46: how many times the link went offline (a check sees whether it went offline while it ran). */
+  offlineMarks = 0;
+
   private markOffline(c: Credentials, e: unknown): HubRpcError {
     const now = this.deps.now();
+    this.offlineMarks++;
     if (this.status !== "offline") {
       this.offlineSince = now;
       this.probeBackoff = PROBE_MIN_MS;
@@ -264,7 +286,7 @@ export class HubLink {
    * One call to the hub. While offline it fails at once unless `probe` is set and a probe is due
    * (the background flush probes; tool calls never wait on a dead hub).
    */
-  async rpc<T>(method: "GET" | "POST", path: string, body?: unknown, idemKey?: string, opts: { probe?: boolean; force?: boolean; strictJson?: boolean } = {}): Promise<T> {
+  async rpc<T>(method: "GET" | "POST", path: string, body?: unknown, idemKey?: string, opts: { probe?: boolean; force?: boolean; strictJson?: boolean; headers?: Record<string, string> } = {}): Promise<T> {
     const c = this.credentials();
     if (!c) throw new HubRpcError(401, "not logged in to a hub; run: mesh login");
     if (this.status === "offline" && !opts.force && !(opts.probe && this.deps.now() >= this.nextProbeAt)) throw this.offlineError(c);
@@ -272,7 +294,8 @@ export class HubLink {
     try {
       res = await this.fetch(c.hub + path, {
         method,
-        headers: { authorization: `Bearer ${c.token}`, "content-type": "application/json", ...(idemKey ? { [IDEMPOTENCY_HEADER]: idemKey } : {}) },
+        // RL-46 REQ-PR-10: `headers` adds request headers (the aide's mark `x-mesh-proposed-by`).
+        headers: { ...opts.headers, authorization: `Bearer ${c.token}`, "content-type": "application/json", ...(idemKey ? { [IDEMPOTENCY_HEADER]: idemKey } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         signal: AbortSignal.timeout(this.deps.timeoutMs ?? 10_000),
       });
@@ -354,6 +377,7 @@ export class HubLink {
     this.stateTimeSent.clear();
     // RL-14: marks set by another hub no longer apply; the new hub's first reply sets them again.
     // (Not at the first sync of this process: marks saved before a restart stay.)
+    if (switched) this.deps.onPinForget?.();
     if (switched) this.deps.onNotHeld?.(this.deps.sessions().filter((s) => s.step !== undefined).map((s) => s.sid), []);
   }
 
@@ -402,6 +426,7 @@ export class HubLink {
           stateTime = undefined;
         }
         if (reply && Object.hasOwn(reply, "paused")) this.deps.onPaused?.(reply.paused ?? null);
+        if (reply && Object.hasOwn(reply, "aide")) this.deps.onAidePin?.(reply.aide ?? null);
         if (sendRepos) this.sentRepos = reposJson;
         if (sendAgents) this.sentAgents = agentsJson;
         this.confirmed = reply?.share !== undefined;

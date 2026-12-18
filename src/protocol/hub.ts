@@ -9,6 +9,7 @@ import { AgentReport } from "./roster.ts";
 import { PresetSnapshot, PulseParams, SlotReason, SlotState } from "./pulse.ts";
 import {
   Disposition,
+  Escalations,
   Fold,
   Requires,
   ReviewItem,
@@ -27,6 +28,16 @@ import {
 export const IDEMPOTENCY_HEADER = "idempotency-key";
 /** A service token acts for this person (user id) on the routes that allow it. */
 export const ON_BEHALF_OF_HEADER = "x-mesh-on-behalf-of";
+/**
+ * RL-46 REQ-PR-12: an operation that the person confirmed and that their aide proposed carries
+ * `aide/<sid>`. The hub copies it into the payload of a few events as `proposedBy`: a label, not proof.
+ */
+export const PROPOSED_BY_HEADER = "x-mesh-proposed-by";
+const PROPOSED_BY = /^aide\/[A-Za-z0-9._:-]{1,128}$/;
+/** RL-46 REQ-PR-12: the header value when it is a valid mark, else undefined. */
+export function proposedByOf(value: string | undefined): string | undefined {
+  return value !== undefined && PROPOSED_BY.test(value) ? value : undefined;
+}
 export const SESSION_COOKIE = "mesh_session";
 
 /** Observation spooled by a daemon (plan §5.3). Ids make replays harmless. */
@@ -93,7 +104,7 @@ export const SyncRequest = z.object({
       runStop: z.boolean().optional(),
       /** RL-32: the daemon guards a headless run's pushes (`run-push`). A sync with `machine` stores an absent one as false. */
       runPush: z.boolean().optional(),
-      /** RL-49: the daemon pushes its runs' activity (`runActivity` in daemon.json). A sync with `machine` stores an absent one as false. */
+      /** RL-54: the daemon pushes its runs' activity (`runActivity` in daemon.json). A sync with `machine` stores an absent one as false. */
       runActivity: z.boolean().optional(),
     })
     .optional(),
@@ -132,7 +143,22 @@ export interface SyncResponse {
   notHeld?: { sid: string; step: string }[] | undefined;
   /** RL-24: the fleet pause (null: not paused); an older hub omits it. */
   paused?: FleetPause | null | undefined;
+  /** RL-48 REQ-PIN-5: the aide pin of the caller (null: no holder); an older hub omits it. */
+  aide?: AidePin | null | undefined;
 }
+
+/** RL-48 REQ-PIN-3: the pin view: the holder's id, the pin's `since` and the holder's nickname, else its hostname. */
+export interface AidePin {
+  machine: string;
+  since: number;
+  name: string;
+}
+/** Body of `POST /v1/machines/:id/aide` (RL-48 REQ-PIN-3): `take: false` claims, `take: true` moves. */
+export const AidePinRequest = z.object({ take: z.boolean() }).strict();
+export type AidePinRequest = z.infer<typeof AidePinRequest>;
+/** Body of `POST /v1/machines/:id/aide/release` (RL-48 REQ-PIN-4). */
+export const AideReleaseRequest = z.object({}).strict();
+export type AideReleaseRequest = z.infer<typeof AideReleaseRequest>;
 
 /** A machine nickname (MM-1): short, lowercase, unique among one person's machines. */
 export const NICKNAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -306,6 +332,8 @@ export const ReviewUpload = ReviewRecord.extend({
   redactions: z.number().int().min(0).default(0),
   agent: z.object({ key: z.string().max(200), hash: z.string().max(64).optional() }).optional(),
   sid: z.string().optional(),
+  /** RL-51 REQ-SPL-1: the items a stage leaves to a person on purpose (a stage only). */
+  escalations: Escalations.optional(),
 });
 export type ReviewUpload = z.infer<typeof ReviewUpload>;
 
@@ -653,6 +681,8 @@ export type ConsumedItem = ItemView & { evidence: ReviewEvidence[]; proposal?: s
 export type DebriefItem = ItemView & {
   evidence: { path: string; lines?: [number, number] }[];
   nearMatches: { fp: string; state: ItemState; title: string; symbol?: string }[];
+  /** RL-51: in a residual debrief, why a decider stage left the item (its reason and the stage's full id). */
+  escalation?: { reason: string; step: string };
 };
 
 /** RL-4: body of `POST /v1/steps/:id/read`. */
@@ -673,6 +703,10 @@ export interface DebriefView {
   items: DebriefItem[];
   decided: DecidedView[];
   read?: { user: string; at: number; round: number };
+  /** RL-51: a residual debrief: the full id of the split debrief it holds the items left of. */
+  residualOf?: string;
+  /** RL-51: a split debrief: the step field `split`. */
+  split?: NonNullable<Step["split"]>;
 }
 
 /** RL-4: one debrief in `GET /v1/debriefs`. */
@@ -686,6 +720,8 @@ export interface DebriefSummary {
   items: number;
   /** Read in the current round. */
   read: boolean;
+  /** RL-51: a residual debrief: the full id of the split debrief. */
+  residualOf?: string;
 }
 
 /** RL-4: reply of `GET /v1/debriefs`. */
@@ -704,7 +740,7 @@ export const RunReport = z.object({
   /** RL-13: the run's result commit (finished reports with a round only). */
   commit: Commit.optional(),
 });
-/** RL-49: one activity entry of a headless run (`POST /v1/steps/:id/activity`, `GET` of the same path). */
+/** RL-54: one activity entry of a headless run (`POST /v1/steps/:id/activity`, `GET` of the same path). */
 export const ActivityEntry = z
   .object({
     seq: z.number().int().min(0),
@@ -715,10 +751,10 @@ export const ActivityEntry = z
   })
   .strict();
 export type ActivityEntry = z.infer<typeof ActivityEntry>;
-/** RL-49: body of `POST /v1/steps/:id/activity` (the run's machine only). */
+/** RL-54: body of `POST /v1/steps/:id/activity` (the run's machine only). */
 export const ActivityPush = z.object({ runId: z.string().min(1).max(100), entries: z.array(ActivityEntry).min(1).max(100) }).strict();
 export type ActivityPush = z.infer<typeof ActivityPush>;
-/** RL-49: reply of `GET /v1/steps/:id/activity` (and of the daemon's `GET /local/activity`, which adds `turns`). */
+/** RL-54: reply of `GET /v1/steps/:id/activity` (and of the daemon's `GET /local/activity`, which adds `turns`). */
 export const RunActivityView = z.object({
   step: z.string(),
   goal: z.string(),
@@ -1055,6 +1091,8 @@ export interface FleetMachine {
   labels: string[];
   /** MM-3: the accept policy its daemon last reported; absent when never reported. */
   accept?: string[] | undefined;
+  /** RL-48 REQ-PIN-5: set on the holder of the caller's aide pin only (a stale pin is not shown). */
+  aide?: { since: number } | undefined;
   /** The user id of the person the machine is logged in as (0.1.29+; absent from an older hub). */
   owner?: string | undefined;
   /** This is the machine of the calling token. */
@@ -1070,7 +1108,7 @@ export interface FleetView {
 }
 
 /** RL-11: the feature names `GET /healthz` reports (sorted; a release adds names, never removes one). */
-export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "alert-notify", "changes", "commits", "debrief-auto-close", "debrief-sla", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "pulse-runs", "questions-list", "review-decisions", "run-activity", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
+export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "aide-pin", "alert-notify", "changes", "commits", "debrief-auto-close", "debrief-sla", "debrief-split", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "proposed-by", "pulse-runs", "questions-list", "review-decisions", "run-activity", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-caps-s2", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
 
 /** RL-30: how a subagent run ended, from its workflow state (REQ-AGRUN-6). */
 export const AgentOutcome = z.enum(["ok", "failed", "cancelled", "unknown"]);

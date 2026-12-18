@@ -33,6 +33,8 @@ import {
   DoneRequest,
   IDEMPOTENCY_HEADER,
   ON_BEHALF_OF_HEADER,
+  PROPOSED_BY_HEADER,
+  proposedByOf,
   ReadRequest,
   RevertRequest,
   OverruleRequest,
@@ -40,6 +42,8 @@ import {
   DeciderRequest,
   LoginDirect,
   MachineLabels,
+  AidePinRequest,
+  AideReleaseRequest,
   MachineName,
   MessageRequest,
   NewGoal,
@@ -263,6 +267,12 @@ export function buildRoutes(svc: HubService): Route[] {
     ),
     r("POST", "/v1/machines/:id/name", "member", async (c, a) => c.json(await svc.renameMachine(a, param(c, "id"), (await body(c, MachineName)).nickname))),
     r("POST", "/v1/machines/:id/labels", "member", async (c, a) => c.json(await svc.labelMachine(a, param(c, "id"), await body(c, MachineLabels)))),
+    // RL-48 REQ-PIN-3/4: the aide pin of one of the caller's machines.
+    r("POST", "/v1/machines/:id/aide", "member", async (c, a) => c.json(await svc.aidePin(a, param(c, "id"), (await body(c, AidePinRequest)).take))),
+    r("POST", "/v1/machines/:id/aide/release", "member", async (c, a) => {
+      await body(c, AideReleaseRequest);
+      return c.json(await svc.aideRelease(a, param(c, "id")));
+    }),
     // RL-22: team=1 is every open item of the team (a service with goals:read, or an admin).
     r(
       "GET",
@@ -611,7 +621,7 @@ export function buildRoutes(svc: HubService): Route[] {
     r("GET", "/v1/offers", "member", async (c, a) => c.json({ offers: await svc.offers(a) })),
     r("POST", "/v1/steps/:id/artifacts", "member", async (c, a) => c.json(await svc.uploadArtifact(a, param(c, "id"), await body(c, ArtifactUpload)), 201)),
     r("POST", "/v1/steps/:id/run", "member", async (c, a) => c.json(await svc.runReport(a, param(c, "id"), await body(c, RunReport)))),
-    // RL-49: a run's live activity: its machine pushes; a reader (admin, goal owner or member) reads.
+    // RL-54: a run's live activity: its machine pushes; a reader (admin, goal owner or member) reads.
     r("POST", "/v1/steps/:id/activity", "member", async (c, a) => c.json(await svc.pushActivity(a, param(c, "id"), await body(c, ActivityPush)))),
     forPerson(
       r(
@@ -753,7 +763,10 @@ export function createApp(svc: HubService, opts: { webRoot?: string | undefined 
       const caller = c.get("actor");
       if (!allowed(route.rule, caller, route.scope)) return c.json(caller ? { error: "forbidden", code: "forbidden" } : { error: "login required", code: "login-required" }, caller ? 403 : 401);
       // mesh-ai B-178: a service token acts for a person on the routes that allow it.
-      const actor = caller && route.rule !== "public" ? await svc.actingFor(caller, c.req.header(ON_BEHALF_OF_HEADER), { allowed: route.onBehalfOf === true, write: (route.method === "POST" && route.onBehalfOfOptional !== true) || route.onBehalfOfRequired === true, keep: route.onBehalfOfRoles }) : caller;
+      const acting = caller && route.rule !== "public" ? await svc.actingFor(caller, c.req.header(ON_BEHALF_OF_HEADER), { allowed: route.onBehalfOf === true, write: (route.method === "POST" && route.onBehalfOfOptional !== true) || route.onBehalfOfRequired === true, keep: route.onBehalfOfRoles }) : caller;
+      // RL-46 REQ-PR-12: the mark of an operation that the person's aide proposed (a label, not proof).
+      const proposedBy = acting && route.rule !== "public" ? proposedByOf(c.req.header(PROPOSED_BY_HEADER)) : undefined;
+      const actor = acting && proposedBy ? { ...acting, proposedBy } : acting;
       // Retries of a service acting for a person never replay another caller's answer.
       const idemUser = actor?.via ? `${actor.via}>${actor.userId}` : actor?.userId;
       const key = route.method === "POST" && route.read !== true && actor ? c.req.header(IDEMPOTENCY_HEADER) : undefined;

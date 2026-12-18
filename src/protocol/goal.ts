@@ -448,6 +448,24 @@ export const Step = z.object({
   overdue: z.object({ since: z.number(), assigneeAt: z.number().optional(), ownerAt: z.number().optional(), autoAt: z.number().optional() }).optional(),
   /** RL-26: the headless run a stop-run took the step from (removed by resume). */
   stoppedRun: z.object({ machine: z.string(), holder: z.string(), at: z.number(), by: z.string(), runId: z.string().optional(), via: z.string().optional() }).optional(),
+  /**
+   * RL-51 REQ-SPL-8: only on a split debrief: its residual debrief's full id, the counts and the items
+   * left to decide at the split (`fps`, most severe first).
+   */
+  split: z.object({ residual: z.string(), decided: z.number().int(), left: z.number().int(), fps: z.array(z.string()), at: z.number() }).optional(),
+  /**
+   * RL-51 REQ-SPL-8: only on a step of a residual tail: the split debrief (`of`), its lineage, the
+   * items left at the split, the step a copy copies (`copies`), and the escalated items (R only).
+   */
+  residual: z
+    .object({
+      of: z.string(),
+      lineage: z.string(),
+      fps: z.array(z.string()),
+      copies: z.string().optional(),
+      escalated: z.array(z.object({ fp: z.string(), reason: z.string(), step: z.string() })).optional(),
+    })
+    .optional(),
   updatedAt: z.number(),
 });
 export type Step = z.infer<typeof Step>;

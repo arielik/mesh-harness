@@ -106,6 +106,8 @@ Then add the folders that hold your checkouts to `workspaceRoots` in `~/.config/
 | `accept` | Whose offers are taken automatically. A pulse offers only to machines that auto-accept the pulse owner: `self` for your own pulses, `user:<id>` to run someone else's. A headless step offered manually waits and expires (`mesh accept` does not take one). |
 | `assignments` | `deliver` or `launch` both run headless offers; `off` declines every offer. `launch` also starts an interactive session when someone offers this machine an interactive step. |
 | `maxSessions` | Optional cap. A headless run counts like a session, and so do your own open sessions on that machine; at the cap a run is accepted and **queued** until a place frees, or released with the note `capacity: …` at its deadline. |
+| `checkouts` | Optional. A map from repo (id, path or name) to the folder of its checkout, for example `{"vpc-api": "~/vpc-devel/sdn-vpc-api"}`. An entry wins over the scan of `workspaceRoots`. Use it when the main checkout is not named as the repo. |
+| `staleCheckout` | Optional. `{"behind": 200, "action": "warn"}` (the defaults). A run whose checkout is `behind` or more commits behind its remote gets a warning in the daemon log (`warn`), is declined (`refuse`), or is not checked (`off`). |
 
 Restart the daemon after changing `daemon.json` (`mesh up`, or `mesh up --install` for a user
 service), then check the machine from anywhere:
@@ -367,7 +369,7 @@ The fields, in short ([concepts](concepts.md#review-records) has the rules):
 | `when` | `{open: true}`: run only when an item of this run is in a consumed state; `{min_severity: S2}` also needs one at or above that severity. Otherwise the step is `skipped`. |
 | `inputs` | what `mesh_context` serves: `previous` (the last complete record), `dispositions` (the items it may act on now), `artifacts` (reports of its dependencies) or a step id (that step's reports) |
 | `assignee` | debrief only: `@owner` (the default: the goal's owner) or a user id |
-| `may_decide` | a consuming stage that is not a debrief (0.1.48): the severities it may decide (`[S3, S4]`); a record that decides another severity is refused with 422 |
+| `may_decide` | a consuming stage that is not a debrief (0.1.48): the severities it may decide (`[S3, S4]`, or `[S2, S3, S4]`); a record that decides another severity is refused with 422. From 0.1.71 (feature `stage-caps-s2`) S1 always waits for a person: when an agent decides (a headless run), a record that decides an S1 item is refused with 422 even when the list holds S1, and a plan or preset that lists S1 on a headless step is refused. A client lists S2 only on a hub with `stage-caps-s2` |
 | `max_defer_days` | a consuming stage that is not a debrief, with `deferred` in `may_set` (0.1.48): the longest deferral, 1 to 365 days from today; a later `until` is refused with 422 |
 | `skip_on_fail` | a headless consuming stage (0.1.48): `true` makes a stage that fails or parks `skipped`, so the steps after it (the person's review) go on |
 | `start_within` | with `skip_on_fail` (0.1.48): `5m` to `7d`; a stage still waiting `ready` (or `paused`) that long is `skipped` |
@@ -385,7 +387,7 @@ A stage in front of the person's review, with every 0.1.48 key (the hub must lis
     output: review-record
     consumes: [confirmed]
     may_set: [accepted, deferred, dismissed]
-    may_decide: [S3, S4]      # never S1 or S2: those wait for the person
+    may_decide: [S3, S4]      # S1 always waits for a person; add S2 only on a hub with stage-caps-s2
     max_defer_days: 14        # defer at most 14 days
     skip_on_fail: true        # a crash or a park skips it; the review gets every item
     start_within: 4h          # not started (or paused) for 4 hours: skipped
@@ -658,6 +660,21 @@ ignored (an agreeing one, such as the filer recording its link on an item you ac
 later audit no longer raised it, a stage or another debrief decided it), the hub closes the debrief
 for you: `done`, summary `auto-closed: no items left to decide (<n> decided elsewhere)`, and a note
 with the cause. A debrief you hold, or one where you already decided an item, waits for you.
+
+**Residual debrief.** When a deciding stage (a Deputy that may accept or defer) decided some items
+of your debrief and left others, the hub splits the debrief (feature `debrief-split`). The decided
+part closes at once: `file` and `land-rows` run on it with no person. The items left go to a new
+debrief step `debrief-rest` (title `<title> (<m> left)`), which waits for you. It is the only step
+that waits for you; `mesh debriefs` lists it with `residualOf`, the debrief it came from. Its brief
+lists each item left with the reason: `escalated by <stage>: <reason>` when the stage escalated it,
+`not decided` when the stage left it with no reason. The pre-read (`GET /v1/steps/<id>/debrief`)
+gives the same reason as `escalation.reason`. When you finish it, `file-rest` and `land-rows-rest`
+file and land only the items you accepted there. The hub never splits a debrief you hold or one
+where you already decided an item.
+
+Before you roll the hub back to a release without `debrief-split`, finish every open
+`debrief-rest`, `file-rest` and `land-rows-rest`, or drop their goals. An older hub treats
+`file-rest` as an ordinary step and files the decided part again.
 
 ## Clean-audit goals
 
