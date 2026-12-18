@@ -106,6 +106,8 @@ Then add the folders that hold your checkouts to `workspaceRoots` in `~/.config/
 | `accept` | Whose offers are taken automatically. A pulse offers only to machines that auto-accept the pulse owner: `self` for your own pulses, `user:<id>` to run someone else's. A headless step offered manually waits and expires (`mesh accept` does not take one). |
 | `assignments` | `deliver` or `launch` both run headless offers; `off` declines every offer. `launch` also starts an interactive session when someone offers this machine an interactive step. |
 | `maxSessions` | Optional cap. A headless run counts like a session, and so do your own open sessions on that machine; at the cap a run is accepted and **queued** until a place frees, or released with the note `capacity: …` at its deadline. |
+| `checkouts` | Optional. A map from repo (id, path or name) to the folder of its checkout, for example `{"vpc-api": "~/vpc-devel/sdn-vpc-api"}`. An entry wins over the scan of `workspaceRoots`. Use it when the main checkout is not named as the repo. |
+| `staleCheckout` | Optional. `{"behind": 200, "action": "warn"}` (the defaults). A run whose checkout is `behind` or more commits behind its remote gets a warning in the daemon log (`warn`), is declined (`refuse`), or is not checked (`off`). |
 
 Restart the daemon after changing `daemon.json` (`mesh up`, or `mesh up --install` for a user
 service), then check the machine from anywhere:

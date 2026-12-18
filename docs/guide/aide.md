@@ -212,7 +212,7 @@ Read the full text before `y`.
 | `next` | Claims the next ready step of the session's repo for it | The session is live and idle, holds no step, and you are logged in |
 | `assign` | Offers a goal or a step to a machine or a session | The step is ready, not a gate or a debrief, and not offered; or the goal is open; the machine is yours |
 | `withdraw` | Withdraws the open offer of a goal or a step | The offer (or the stick) is open and you made it |
-| `run` | Starts `mesh run` in the checkout of the repo | `workspaceRoots` has a checkout of the repo, tmux answers, and `maxSessions` is not reached |
+| `run` | Starts `mesh run` in the checkout of the repo (the best-ranked one: see [install](install.md#headless-runs)) | `workspaceRoots` has a checkout of the repo, tmux answers, and `maxSessions` is not reached. When the checkout is `staleCheckout.behind` or more commits behind its remote, the line says so; with `"action": "refuse"` the proposal is refused (`stale-checkout`) |
 | `take` | Takes over a step from a session that ended, stalled or is suspended | You hold the step, its session ended, stalled or is suspended, and the taking session holds no step |
 | `stop-run` | Parks the step and asks its headless run to stop | A headless run of this machine holds the step |
 | `kill` | Kills a suspended session of this machine | The session is suspended; at confirm, the checks of `mesh kill` run again |
