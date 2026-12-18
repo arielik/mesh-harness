@@ -578,6 +578,76 @@ describe("RL-51 split a debrief when a decider decided only part of it", { timeo
     await expectUnsplit(G, 3, [...PLAN_IDS, "debrief-rest"]);
     expect((await k.step(G.s("debrief-rest"))).residual).toBeUndefined();
   });
+
+  it("RL-51 REQ-SPL-4 a validator is never a decider stage: its dismissals change nothing (review N1)", async () => {
+    k = await Sk.start();
+    // The debrief consumes open and confirmed, so its consumes meet the validator's (open). The
+    // validator's may_set has no accepted or deferred: it is not a decider stage.
+    const G = await k.run({ steps: [AUDIT, VALIDATE, DEB({ deps: ["validate"], consumes: ["open", "confirmed"] }), FILE, LAND] });
+    await auditValidate(G, itemsOf(SEV11), ALL.filter((x) => x !== f("s4a") && x !== f("s4b")), [f("s4a"), f("s4b")]);
+    await expectUnsplit(G, 9, ["design", "audit", "validate", "debrief", "file", "land-rows"]);
+  });
+
+  it("RL-51 REQ-SPL-4 a step with residual is never split, even with an item a decider decided (review N1)", async () => {
+    k = await Sk.start();
+    const { G, R } = await ac1();
+    // AC-5 cannot reach this guard: every item of R is left. Here R's set also has an item of the
+    // decided part (written in the store), so the other checks of the rule would split R.
+    const r = await k.step(R);
+    await k.patchStep(R, { residual: { ...(r.residual as Json), fps: [...LEFT3, ACC8[0]] } });
+    k.tick();
+    await k.hold(k.ann, R);
+    await k.release(k.ann, R);
+    const after = await k.step(R);
+    expect(after.state).toBe("ready");
+    expect(after.split).toBeUndefined();
+    expect(await k.maybeStep(`${R}-rest`)).toBeUndefined();
+    expect(await k.ev("debrief.split")).toHaveLength(1);
+    expect(await stepIds(G.G)).toStrictEqual(ids(G.G, [...PLAN_IDS, "debrief-rest", "file-rest", "land-rows-rest"]));
+  });
+
+  it("RL-51 REQ-SPL-9 R's debrief set is residual.fps: an item of the decided part confirmed again is not in R (review N1)", async () => {
+    k = await Sk.start();
+    const { R } = await ac1();
+    // An item of the decided part goes back to confirmed (written in the store: no route reverts a stage decision).
+    const row = await k.w.hubStore.getItem(LIN(), ACC8[0] as string);
+    expect(row, "control: the item row").toBeDefined();
+    await k.w.hubStore.saveItem({ ...(row as object), state: "confirmed" } as never);
+    expect((await k.item(ACC8[0] as string)).state, "control: confirmed").toBe("confirmed");
+    const v = await preRead(R);
+    expect((v.items as Json[]).map((x) => x.fp).sort()).toStrictEqual([...LEFT3].sort());
+    expect(await listed(R)).toMatchObject({ step: R, items: 3 });
+  });
+
+  it.each(["file", "file-rest"])("RL-51 REQ-SPL-9, -9a each sink places only its part; %s finishes first (review N1)", async (first) => {
+    k = await Sk.start();
+    const { G, R } = await ac1();
+    // R's item is accepted with a link: a sink places it, and no filer has it as input.
+    k.tick();
+    await k.debriefAccept(k.ann, R, f("s4b"));
+    expect((await k.step(R)).state).toBe("done");
+    // file records the 8 with links (so a sink can place them) and finishes after or before file-rest.
+    const FR = G.s("file-rest");
+    expect((await k.r.act(k.ann, G.file, "claim", {})).status).toBe(200);
+    const good = await k.call(k.ann, "POST", `/v1/steps/${G.file}/review`, recArgs({ assessment: "clean", dispositions: ACC8.map((x) => acc(x)) }));
+    expect(good.status, JSON.stringify(good.json)).toBe(201);
+    const finish = async (id: string) => {
+      const s = k as Sk;
+      if (id === FR) {
+        expect((await s.r.act(s.ann, FR, "claim", {})).status).toBe(200);
+        const rec = await s.call(s.ann, "POST", `/v1/steps/${FR}/review`, recArgs({ assessment: "clean" }));
+        expect(rec.status, JSON.stringify(rec.json)).toBe(201);
+      }
+      const d = await s.r.act(s.ann, id, "done", { outcome: "done", summary: "filed" });
+      expect(d.status, JSON.stringify(d.json)).toBe(200);
+      await s.w.flush();
+    };
+    // The sink that runs first could place the other part's items; the second finds them placed.
+    for (const id of first === "file" ? [G.file, FR] : [FR, G.file]) await finish(id);
+    const CG = await k.CG();
+    expect(await sunkBy(G.file)).toStrictEqual(ACC8.map((x) => k?.fs(CG, x) as string).sort());
+    expect(await sunkBy(FR)).toStrictEqual([k.fs(CG, f("s4b"))]);
+  });
 });
 
 // ---- AC-6: a debrief left ready before this release ---------------------------------------------
@@ -588,9 +658,9 @@ describe("RL-51 split a debrief when a decider decided only part of it", { timeo
  * split it at once, so its state is written directly in the store: the deputy `done`, the debrief
  * `ready`.
  */
-async function preRelease(preset = "relay"): Promise<{ G: Run; D: string; R: string }> {
+async function preRelease(preset = "relay", debrief?: Record<string, unknown>): Promise<{ G: Run; D: string; R: string }> {
   const s = k as Sk;
-  const G = await s.run({ steps: RELAY(), preset });
+  const G = await s.run({ steps: RELAY(debrief ? { debrief } : {}), preset });
   await auditValidate(G, itemsOf(SEV11), ALL);
   s.tick();
   await deputy(G, ACC8, { done: false });
@@ -653,6 +723,29 @@ describe("RL-51 AC-6 held, decided here, backfill", { timeout: 180_000 }, () => 
     expect((await k.step(one.D)).split).toBeUndefined();
     expect(await k.maybeStep(one.R)).toBeUndefined();
     expect(await k.ev("debrief.split", (e) => e.step === one.D)).toHaveLength(0);
+  });
+
+  it("RL-51 REQ-SPL-5 R gets D's overdue: no second debrief.overdue for a level D reached (review N1)", async () => {
+    k = await Sk.start();
+    const { D, R } = await preRelease("relay", { sla: "2h" });
+    await k.hold(k.ann, D);
+    await restartTick();
+    // D breaches its SLA while it is held.
+    k.tick(3 * 3_600_000);
+    await k.w.tick();
+    await k.w.flush();
+    const overdue = () => k?.ev("debrief.overdue", (e) => e.payload?.to === "assignee") as Promise<Json[]>;
+    expect((await overdue()).map((e) => e.step), "control: D is overdue").toStrictEqual([D]);
+    expect((await k.step(D)).overdue?.assigneeAt).toBeDefined();
+    // The release splits D; R has D's SLA clock and D's overdue, so the tick emits nothing new.
+    k.tick();
+    await k.release(k.ann, D);
+    expect((await k.step(D)).state).toBe("done");
+    expect((await k.step(R)).overdue).toStrictEqual((await k.step(D)).overdue);
+    k.tick();
+    await k.w.tick();
+    await k.w.flush();
+    expect((await overdue()).map((e) => e.step)).toStrictEqual([D]);
   });
 });
 
