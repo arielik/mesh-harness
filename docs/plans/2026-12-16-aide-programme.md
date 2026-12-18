@@ -154,3 +154,6 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
 - 2026-12-18 mesh-ai status: B-392 merged and deployed (DEPLOY-272). Hub 0.1.71 waits on purpose for
   mesh-ai B-394 (land script, escalations, residual pointer) to merge and deploy, then the hub deploy
   and a /healthz check. Nothing blocked on mesh-harness.
+- mesh-ai B-394 merged and deployed (DEPLOY-273). Hub 0.1.71 then waits for the land-script copy MRs in
+  vpc-node-agent, rust-ovs and frr-dplane-ovs (held by intermittent GitLab ssh publickey refusals);
+  mesh-ai sends the DEPLOY id and /healthz features after the hub deploy.
