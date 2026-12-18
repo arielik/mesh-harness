@@ -162,3 +162,5 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
   land-script copies merged in vpc-node-agent (NA-1776), rust-ovs (ROVS-377), frr-dplane-ovs (FRR-286).
   First tick: no open debrief, no split. The first real split comes with the next Deputy-assigned
   review; mesh-ai reports failures here. The mesh-ai session also upgraded the local mesh to 0.1.71.
+- 2026-12-18 bug from mesh-ai (G134.file ran in the stale `v6worktree/vpc-node-agent`; the first sorted
+  checkout match wins): RL-52 on `feat/checkout-rank`, run `wf_47ef978e-50a`; release 0.1.72 (daemon only).
