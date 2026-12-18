@@ -875,6 +875,8 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
     after.splice(after.indexOf("profile-fit") + 1, 0, "proposed-by");
     // RL-48 REQ-PIN-6 adds `aide-pin` (sorted: after `agent-runs`).
     after.splice(after.indexOf("agent-runs") + 1, 0, "aide-pin");
+    // RL-50 REQ-S2-5 adds `stage-caps-s2` (sorted: after `stage-caps`).
+    after.splice(after.indexOf("stage-caps") + 1, 0, "stage-caps-s2");
     expect([...HUB_FEATURES]).toEqual(after);
   });
 });
