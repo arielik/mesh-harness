@@ -15,6 +15,9 @@ import { expectedHookKinds, meshHookGroup, type HookTarget } from "./installer.t
  */
 export const AIDE_ENV_UNSET = ["MESH_STEP", "MESH_RUN", "MESH_AUTOPILOT", "MESH_AIDE", "CLAUDE_PID"] as const;
 
+/** RL-54 REQ-FU-4: the start of the status reason while the supervised aide starts in its pane. */
+export const AIDE_STARTING_PREFIX = "Claude is starting in pane";
+
 /** The aide's command line (C-9). `dir` is `<stateDir>/aide`; `--model` only when a model is set. */
 export function aideArgv(config: { claudeBin: string; model?: string | undefined }, files: { sessionId: string; dir: string }): string[] {
   const d = files.dir;

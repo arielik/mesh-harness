@@ -734,6 +734,7 @@ export class Daemon {
             typed: (text, turn) => this.typed.push({ text, at: this.deps.now(), turn }),
             held: () => this.proposals?.held() ?? false,
             claimPin: () => this.aidePin?.claim() ?? Promise.resolve({ ok: true as const }),
+            checkLaunches: () => this.checkLaunches(),
             untype: (turn) => {
               this.typed = this.typed.filter((t) => t.turn !== turn);
             },

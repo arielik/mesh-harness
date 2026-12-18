@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { isAbsolute, resolve } from "node:path";
-import { AIDE_ENV_UNSET, claudeVersion, compareVersions, MIN_AIDE_CLAUDE_VERSION, run as runProgram } from "../claude/index.ts";
+import { AIDE_ENV_UNSET, AIDE_STARTING_PREFIX, claudeVersion, compareVersions, MIN_AIDE_CLAUDE_VERSION, run as runProgram } from "../claude/index.ts";
 import { age, ASK_LIMITS, confirmLine, jsonSafe, proposalMarks } from "../core/index.ts";
 import { jumpToPane, serverFromEnv } from "../mux/index.ts";
 import { stripUnsafe, type Session } from "../protocol/index.ts";
@@ -332,9 +332,11 @@ async function stateSub(sub: "start" | "stop" | "restart", args: readonly string
     const client = daemon(c);
     const r = sub === "start" ? await client.aideStart() : sub === "stop" ? await client.aideStop() : await client.aideRestart();
     const st = await client.aideStatus().catch(() => undefined);
-    const reason = st && st.state === r.state && typeof st.reason === "string" ? `: ${clean(st.reason)}` : "";
-    // RL-49 REQ-TS-7: a start with no reason yet says where the window is and how to answer the trust question.
-    if (r.state === "starting" && reason === "" && sub !== "stop") c.io.out(`aide starting: in tmux session mesh-aide; ${TRUST_HINT}`);
+    const raw = st && st.state === r.state && typeof st.reason === "string" ? st.reason : undefined;
+    const reason = raw !== undefined ? `: ${clean(raw)}` : "";
+    // RL-49 REQ-TS-7: a start with no reason yet says where the window is and how to answer the trust
+    // question. RL-54 REQ-FU-4: also when the reason is only the daemon's "starting in pane" hint.
+    if (r.state === "starting" && (raw === undefined || raw.startsWith(AIDE_STARTING_PREFIX)) && sub !== "stop") c.io.out(`aide starting: in tmux session mesh-aide; ${TRUST_HINT}`);
     else c.io.out(`aide ${r.state}${reason}`);
     return 0;
   } catch (e) {

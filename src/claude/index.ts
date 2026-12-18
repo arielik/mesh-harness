@@ -22,7 +22,7 @@ export {
   type HookTarget,
 } from "./installer.ts";
 export { claudeVersion, compareVersions, MIN_AIDE_CLAUDE_VERSION, MIN_CLAUDE_VERSION, parseVersion } from "./version.ts";
-export { AIDE_ENV_UNSET, aideArgv, aideDenyRules, aideWindowArgv, charterText, writeAideFiles, type AideFilesInput, type AideLaunchPack } from "./aide.ts";
+export { AIDE_ENV_UNSET, AIDE_STARTING_PREFIX, aideArgv, aideDenyRules, aideWindowArgv, charterText, writeAideFiles, type AideFilesInput, type AideLaunchPack } from "./aide.ts";
 export { installSkill, skillStatus, uninstallSkill, type SkillStatus } from "./skill.ts";
 export { claudeMdInstalled, installClaudeMd, installMcp, MCP_NAME, mcpInstalled, uninstallClaudeMd, uninstallMcp } from "./extras.ts";
 export { computeHarness } from "./harness.ts";
