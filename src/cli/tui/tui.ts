@@ -2,12 +2,13 @@
 // Plain ANSI in raw mode; it never shows transcripts.
 
 import { spawn } from "node:child_process";
+import { dirname } from "node:path";
 import { attachCommand } from "../../claude/index.ts";
-import { jumpToPane, serverFromEnv, type Runner } from "../../mux/index.ts";
+import { hasSession, jumpToPane, serverFromEnv, type Runner } from "../../mux/index.ts";
 import { HOOKS_VERSION, parseLabels, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
 import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus } from "../client.ts";
 import { LoginCancelled } from "../login.ts";
-import type { startFolderSession } from "../new-session.ts";
+import { listFolders, startFolderSession } from "../new-session.ts";
 import { selfArgv } from "../reexec.ts";
 import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type Picker } from "./columns.ts";
 import {
@@ -18,6 +19,7 @@ import {
   cleanLine,
   confirmFits,
   confirmTooLongText,
+  firstFolderRow,
   followAide,
   groupOf,
   hubHost,
@@ -29,6 +31,7 @@ import {
   loginCase,
   loginNotice,
   MACHINES_FOOTER,
+  newPanelRows,
   noticeCase,
   ordered,
   orderedProposals,
@@ -43,6 +46,7 @@ import {
   renderGoals,
   renderLoading,
   renderMachines,
+  renderNewSession,
   renderOffers,
   renderPicker,
   renderPulses,
@@ -55,6 +59,7 @@ import {
   type GoalRow,
   type LoginCase,
   type LoginInput,
+  type NewPanelState,
   type NoticeCase,
   type NoticeInput,
   type WatchState,
@@ -174,6 +179,8 @@ export interface TuiOptions {
   cwd?: string | undefined;
   /** RL-56 F2: starts a new Claude session (src/cli/new-session.ts); tests inject a fake. */
   startFolder?: typeof startFolderSession | undefined;
+  /** RL-56 F2: the tmux runner of the N start, its switch and its `mesh` session check (tests). */
+  runner?: Runner | undefined;
 }
 
 /**
@@ -266,7 +273,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   let selected: string | undefined;
   /** RL-55 REQ-FU-8: the cursor is on the `AIDE` row (after a move or the first-row default), so it follows a restart. */
   let onAide = false;
-  let status: string | undefined = upgradedPending ? upgradedLine(opts.version as string, undefined) : undefined;
+  let status: string | undefined = upgradedPending ? upgradedLine(opts.version as string, undefined) : opts.initialStatus;
   /** RL-33: the daemon's last status (version, update) and the open Ctrl+R confirm line. */
   let daemonStatus: DaemonStatus | undefined;
   let confirm: { kind: "install" | "restart"; text: string } | { kind: "kill"; text: string; sid: string; who: string } | { kind: "instruction"; text: string; id: number } | undefined;
@@ -328,6 +335,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   let proposedCount = 0;
   /** RL-46 REQ-TP-3: the open confirm line of a proposal: its page (0-based) and the timer that renews the hold. */
   let proposalConfirm: { p: AideProposal; page: number; timer: NodeJS.Timeout; busy: boolean } | undefined;
+  /** RL-56 F2: the new-session panel (`N`), and a start on its way (no key but Esc, N and Ctrl+C counts). */
+  let newPanel: NewPanelState | undefined;
+  let starting = false;
 
   const noticeInput = (): NoticeInput => ({
     version: opts.version ?? "",
@@ -382,6 +392,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       const lines = renderPicker(picker, { width, height: out.rows ?? 30, header: opts.header + hubTag, color, status });
       out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
       return;
+    }
+    if (newPanel) {
+      return write(renderNewSession(newPanel, { width, height: out.rows ?? 30, header, color, home: opts.home ?? opts.env.HOME, status, ...extra }));
     }
     if (aideOpen) {
       aideCursor = Math.min(aideCursor, pendingInstructions(aideNotes).length + aideProposals.length);
@@ -1042,6 +1055,112 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       return draw();
     };
 
+    /** RL-56 REQ-NS-2, REQ-NS-8: list the panel's folder (dot-folders when the filter starts with `.`); a readdir error is the status. */
+    const loadNew = (p: NewPanelState) => {
+      if (p.error !== undefined && status === p.error) status = undefined;
+      p.hidden = p.filter.startsWith(".");
+      try {
+        p.entries = listFolders(p.dir, { showHidden: p.hidden });
+        p.error = undefined;
+      } catch (e) {
+        p.entries = [];
+        p.error = daemonErrorText(e);
+        status = p.error;
+      }
+    };
+    /** RL-56 REQ-NS-1: `N` opens the panel at the TUI's working folder, closing the other panels. */
+    const openNew = () => {
+      closeAide();
+      if (machines) closeMachines();
+      closePulses();
+      goals = undefined;
+      offersOpen = false;
+      const root = opts.cwd ?? process.cwd();
+      newPanel = { root, dir: root, entries: [], filter: "", cursor: 0 };
+      status = undefined;
+      loadNew(newPanel);
+      draw();
+    };
+    /** RL-56 REQ-NS-3: go into `dir`, filter cleared; the cursor on `from` (the folder we came up from) or on `.`. */
+    const enterDir = (p: NewPanelState, dir: string, from?: string) => {
+      p.dir = dir;
+      p.filter = "";
+      loadNew(p);
+      p.cursor = from === undefined ? 0 : Math.max(0, newPanelRows(p).findIndex((r) => r.kind === "folder" && r.path === from));
+    };
+    const goUp = (p: NewPanelState) => {
+      if (p.dir !== "/") enterDir(p, dirname(p.dir), p.dir);
+    };
+    /** RL-56: after the filter changed: re-list when its leading `.` changed; `toFirst`: the cursor on the first folder row. */
+    const refilter = (p: NewPanelState, toFirst: boolean) => {
+      if (p.filter.startsWith(".") !== (p.hidden === true)) loadNew(p);
+      const rows = newPanelRows(p);
+      p.cursor = toFirst ? firstFolderRow(rows) : Math.min(p.cursor, rows.length - 1);
+    };
+    /** RL-56 §4.4: Enter starts Claude in `dir` in a new tmux session, then switches to it inside tmux. */
+    const startNew = async (dir: string) => {
+      const p = newPanel;
+      if (!p) return;
+      starting = true;
+      status = `starting claude in ${dir}…`;
+      draw();
+      const server = serverFromEnv(opts.env.TMUX);
+      const tmux = { ...(server ?? {}), ...(opts.runner ? { runner: opts.runner } : {}) };
+      try {
+        const start = opts.startFolder ?? startFolderSession;
+        const r = await start({ dir, server: server ?? {}, env: opts.env, claudeBin: opts.env.MESH_CLAUDE_BIN || "claude", daemon: client, ...(opts.runner ? { runner: opts.runner } : {}) });
+        if (newPanel === p) newPanel = undefined;
+        let text: string;
+        if (server) {
+          const j = await jumpToPane(r.pane, tmux);
+          if (j.ok) text = `started ${r.session} in ${dir}${(await hasSession("mesh", tmux)) ? "; prefix + m comes back" : ""}`;
+          else text = `started ${r.session} in ${dir}; could not switch to it (tmux: ${cleanLine(j.error)}); attach with: tmux attach -t ${r.session}`;
+        } else text = `started ${r.session} in ${dir}; attach with: tmux attach -t ${r.session}`;
+        status = r.untrusted ? `${text} · Claude asks whether you trust this folder first` : text;
+        starting = false;
+        await refresh();
+      } catch (e) {
+        starting = false;
+        status = daemonErrorText(e);
+        draw();
+      }
+    };
+    /** RL-56 §4.4: the keys of the `N` panel; letters are filter text. */
+    const newPanelKey = async (p: NewPanelState, key: string) => {
+      if (key === "\x03") return quit();
+      if (key === "\x1b" || key === "N") {
+        newPanel = undefined;
+        status = undefined;
+        return draw();
+      }
+      if (starting) return;
+      if (key === "\x12") return await ctrlR();
+      const rows = newPanelRows(p);
+      const row = rows[Math.min(Math.max(0, p.cursor), rows.length - 1)];
+      if (key === "\x1b[A" || key === "\x1bOA" || key === "\x10") p.cursor = Math.max(0, p.cursor - 1);
+      else if (key === "\x1b[B" || key === "\x1bOB" || key === "\x0e") p.cursor = Math.min(rows.length - 1, p.cursor + 1);
+      else if (key === "\x1b[C" || key === "\x1bOC" || key === "\t") {
+        if (row?.kind === "folder") enterDir(p, row.path);
+        else if (row?.kind === "up") goUp(p);
+      } else if (key === "\x1b[D" || key === "\x1bOD") goUp(p);
+      else if (key === "\x7f" || key === "\b") {
+        if (p.filter) {
+          p.filter = [...p.filter].slice(0, -1).join("");
+          refilter(p, false);
+        } else goUp(p);
+      } else if (key === "\r") {
+        if (row?.kind === "here") return await startNew(p.dir);
+        if (row?.kind === "folder") return await startNew(row.path);
+        if (row?.kind === "up") goUp(p);
+      } else {
+        const add = askChunk(key);
+        if (!add) return;
+        p.filter += add;
+        refilter(p, true);
+      }
+      draw();
+    };
+
     const onData = (b: Buffer) => void onKey(b);
     const onKey = async (buf: Buffer) => {
       const key = buf.toString("utf8");
@@ -1176,6 +1295,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         }
         return draw();
       }
+      if (newPanel) return await newPanelKey(newPanel, key);
       if (key === "\x12") return await ctrlR();
       // `l`, on every panel while the login notice offers it.
       if (key === "l") {
@@ -1183,6 +1303,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         if (c) return await runLogin(c);
       }
       if (key === "q" || key === "\x03") return quit();
+      // RL-56 REQ-NS-1: `N` opens the new-session panel, on every panel.
+      if (key === "N") return openNew();
       // RL-45 REQ-TU-2, REQ-TU-3: `t` asks the aide and `T` opens its panel, on every panel.
       if (key === "t" || key === "T") {
         if (aide === undefined && !aideMissing) {
