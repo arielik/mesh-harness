@@ -40,6 +40,10 @@ const STOPPED_ASK = "the aide was stopped";
 /** RL-47 A8: the stop reasons of the person's own stops with no supervised launch live. */
 export const STOPPED_BY_PERSON = "stopped by mesh aide stop";
 export const TURNED_OFF = "the aide was turned off";
+/** RL-54 REQ-FU-1: the person ended the aide in its window (`prompt_input_exit`): a stop, not a crash. */
+export const ENDED_BY_PERSON = "ended by you in its window at ";
+const PERSON_EXIT = "prompt_input_exit";
+const ENDED_IN_WINDOW = "the aide was ended in its window";
 /** RL-47 REQ-DG-5: a person ask drops a queued digest ask. */
 export const DIGEST_DROPPED_BY_PERSON = "a question from your person came first";
 /** RL-47: a digest ask queued at a daemon restart ends `expired` with this reason. */
@@ -556,6 +560,19 @@ export class AideSupervisor {
     if (e.endRequested) return;
     const why = s?.endedReason ?? "ended";
     const sess = this.sess(true) as AideSessionStore;
+    if (why === PERSON_EXIT) {
+      // RL-54 REQ-FU-1: the person's own exit at the prompt is a stop: no crash, no restart.
+      sess.setEndReason(l.id, `ended by the person (${PERSON_EXIT})`);
+      this.failRunning(l.id, ENDED_IN_WINDOW);
+      this.dropQueued(ENDED_IN_WINDOW);
+      this.restartAt = undefined;
+      this.restart = undefined;
+      this.wantRestart = false;
+      this.stoppedReason = `${ENDED_BY_PERSON}${hhmm(this.deps.now())} UTC; the next question or mesh aide start starts it`;
+      this.deps.log(`aide: launch ${l.id} ended by the person (${PERSON_EXIT}); no restart`);
+      this.persist();
+      return;
+    }
     sess.setEndReason(l.id, `crash: ${why}`);
     this.failRunning(l.id, `the aide ended: ${why}`);
     if (this.restart?.launch === l.id) this.restart = undefined;
