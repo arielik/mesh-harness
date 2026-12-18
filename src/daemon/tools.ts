@@ -42,6 +42,7 @@ import {
   type GoalAssignResult,
   type OfferView,
   type Repo,
+  type Escalation,
   type ReviewRecord,
   type ReviewResult,
   type Session,
@@ -493,7 +494,7 @@ async function dispatch(host: ToolHost, s: Session, tool: ToolName, rawArgs: Rec
       // A review record is never queued, so while the link is offline the hub is checked at once
       // (one /health) instead of refusing until the probe backoff ends.
       if (host.link.offline) await host.link.flush({ probeNow: true });
-      const { body, undeclared } = await reviewUpload(host, s, s.step, args as unknown as ReviewRecord);
+      const { body, undeclared } = await reviewUpload(host, s, s.step, args as unknown as ReviewRecord & { escalations?: Escalation[] });
       let r: ReviewResult;
       try {
         r = await host.link.rpc<ReviewResult>("POST", `/v1/steps/${encodeURIComponent(s.step)}/review`, body, key);
@@ -640,7 +641,7 @@ const SAFE_REV = /^[A-Za-z0-9_][A-Za-z0-9_./^~@{}+-]{0,255}$/;
  * agent's declared ones, paths relative to the root, evidence hashes from the regions at
  * `subject.commit`, free text redacted.
  */
-async function reviewUpload(host: ToolHost, s: Session, step: string, rec: ReviewRecord): Promise<{ body: Record<string, unknown>; undeclared: number }> {
+async function reviewUpload(host: ToolHost, s: Session, step: string, rec: ReviewRecord & { escalations?: Escalation[] | undefined }): Promise<{ body: Record<string, unknown>; undeclared: number }> {
   const run = host.runOf?.(s.sid);
   const root = run?.worktree ?? findRepoRoot(s.cwd);
   const git = async (args: string[]) => {
@@ -730,6 +731,8 @@ async function reviewUpload(host: ToolHost, s: Session, step: string, rec: Revie
     subject: { ...rec.subject, ...(commit ? { commit } : {}) },
     items,
     dispositions: rec.dispositions.map((d) => ({ ...d, reason: redact(d.reason) })),
+    // RL-51 REQ-SPL-3: escalation reasons are redacted as disposition reasons are, and counted.
+    ...(rec.escalations !== undefined ? { escalations: rec.escalations.map((e) => ({ ...e, reason: redact(e.reason) })) } : {}),
     summary: redact(rec.summary),
     undeclaredRules: undeclared,
     redactions,
