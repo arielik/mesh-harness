@@ -157,3 +157,8 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
 - mesh-ai B-394 merged and deployed (DEPLOY-273). Hub 0.1.71 then waits for the land-script copy MRs in
   vpc-node-agent, rust-ovs and frr-dplane-ovs (held by intermittent GitLab ssh publickey refusals);
   mesh-ai sends the DEPLOY id and /healthz features after the hub deploy.
+- **0.1.71 deployed** (mesh-ai report 2026-12-18): hub DEPLOY-274 (vpc-infra-deploy 7977d1a5); /healthz
+  0.1.71 lists `stage-caps-s2` and `debrief-split`. Before it: mesh-ai B-394 DEPLOY-273 (dd147033b); the
+  land-script copies merged in vpc-node-agent (NA-1776), rust-ovs (ROVS-377), frr-dplane-ovs (FRR-286).
+  First tick: no open debrief, no split. The first real split comes with the next Deputy-assigned
+  review; mesh-ai reports failures here. The mesh-ai session also upgraded the local mesh to 0.1.71.
