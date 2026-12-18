@@ -105,6 +105,17 @@ describe("RL-52 AC-3 chooseCheckout picks the main checkout", { timeout: 60_000 
     expect(line).not.toContain(`next: ${s.main})`);
   });
 
+  it("RL-52 AC-3 overlapping roots, inner root first: the entry with the least depth is kept, so the HEAD time decides", async () => {
+    // Diff review r1 N1. `v6worktree/svc` is found first at depth 1 (root `v6worktree`), then at
+    // depth 2 (root `<root>`). The chooser keeps depth 1, so the old copy ties with `svc` on the main
+    // flag and the depth, and the chooser reads the HEAD time of both.
+    const s = svcRoot();
+    const { choice, logs, calls } = await choose("svc", [join(s.root, "v6worktree"), s.root]);
+    expect(choice).toMatchObject({ dir: s.main, why: "main", candidates: 3, head: s.shas[3] });
+    expect(calls.filter(isLogCt).map((c) => c.cwd).sort()).toStrictEqual([s.main, s.old].sort());
+    expect(logs).toContain(`checkout of svc: ${s.main} at ${(s.shas[3] as string).slice(0, 12)} (main, 1 of 3; next: ${s.old})`);
+  });
+
   it("RL-52 AC-3 one candidate: why only, and the log line has no next", async () => {
     const d = tmp.make();
     const { origin, shas } = makeOrigin(join(d, "origins"), "svc", 2);

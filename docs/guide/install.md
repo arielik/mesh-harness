@@ -172,6 +172,10 @@ first key that differs decides:
 4. The newest `HEAD` commit (git reads it only for checkouts that tie on keys 2 and 3).
 5. The scan order (roots in config order, names sorted).
 
+Do not add a root inside another root. The daemon counts each folder once, at its least depth. So
+with the roots `~/vpc-devel` and `~/vpc-devel/v6worktree`, an old copy in `v6worktree/` has the same
+depth as the main checkout, and only the `HEAD` commit time decides.
+
 When the main checkout has another name (for example the clone `sdn-vpc-api` of the repo
 `vpc-api`), or you want another folder, add a `checkouts` map:
 
