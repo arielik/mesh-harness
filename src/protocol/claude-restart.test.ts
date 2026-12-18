@@ -45,7 +45,7 @@ describe("RL-57 contracts", () => {
   });
 
   it("test_RL57_restart_codes: refusal and outcome codes of §4.3; only ok, started and resume-question succeed", () => {
-    expect([...RESTART_REFUSALS]).toEqual(["busy", "no-pane", "no-id", "aide", "headless", "opencode", "draft", "dialog", "current", "copy-mode", "step-flags"]);
+    expect([...RESTART_REFUSALS]).toEqual(["busy", "no-pane", "no-id", "aide", "headless", "opencode", "draft", "dialog", "current", "copy-mode", "step-flags", "vim-normal"]);
     expect([...RESTART_OUTCOMES]).toEqual(["ok", "started", "resume-question", "exit-timeout", "not-shell", "failed"]);
     const ok = [...RESTART_REFUSALS, ...RESTART_OUTCOMES].filter(restartSucceeded);
     expect(ok).toEqual(["ok", "started", "resume-question"]);

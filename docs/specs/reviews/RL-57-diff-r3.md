@@ -124,3 +124,10 @@ APPROVED: 0 major, 4 minor (N1 to N4). Round 2's M1, M2 and N1 to N3 are fixed a
 draft/dialog guard, quoting, respawn argv, exit wait, pane kind, refusals, version detection, Remote
 Control wiring, the `U` key, the hub boundary and the docs are correct; `pnpm check` is green. N1
 should be checked on a real Claude pane in the manual acceptance run (plan section 8) before release.
+
+## Disposition (round 3 fixes)
+
+- N1: fixed, `parsePrompt` returns `vim-normal` when `-- NORMAL --` is under the box; refusal `vim-normal`, nothing typed (fixture `src/cli/fixtures/rl57/vim-normal.txt`, `test_RL57_vim_normal`, `test_RL57_R10_parsePrompt`). Not checked on a real pane; recorded under Deviations in docs/specs/RL-57.md for the manual acceptance run.
+- N2: fixed, only a spinner-shaped line (glyph, text, closing `(… esc to interrupt …)`) counts as busy (fixture `idle-quotes-spinner.txt`, `test_RL57_R10_parsePrompt`).
+- N3: fixed, `shellLine` quotes a word starting with `=` (`~` was already quoted); `test_RL57_R11_shellLine`.
+- N4: not fixed (cosmetic); recorded under Deviations in docs/specs/RL-57.md.

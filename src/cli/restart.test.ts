@@ -286,6 +286,14 @@ describe("RL-57 prompt parser on pane captures (REQ-R-10, REQ-R-15)", () => {
     expect(parsePrompt(fixture("dialog.txt"))).toEqual({ kind: "dialog" });
     // A running turn (spinner with "esc to interrupt" above an empty box) is busy, whatever the record says (review r2 N2).
     expect(parsePrompt(fixture("working.txt"))).toEqual({ kind: "busy" });
+    // An idle answer that quotes the spinner's words is not a running turn (review r3 N2).
+    expect(parsePrompt(fixture("idle-quotes-spinner.txt"))).toEqual({ kind: "empty" });
+    // The todo hint form of the spinner line is still busy.
+    const rule = "─".repeat(40);
+    expect(parsePrompt(["✻ Running tests… (3m 2s · ↓ 4.1k tokens · esc to interrupt · ctrl+t to hide todos)", "  ⎿  ☐ fix the flaky one", "", rule, "❯ ", rule].join("\n"))).toEqual({ kind: "busy" });
+    // Vim editor mode in NORMAL: the box reads empty but keys would be vim commands (review r3 N1).
+    expect(parsePrompt(fixture("vim-normal.txt"))).toEqual({ kind: "vim-normal" });
+    expect(parsePrompt(fixture("idle-empty.txt").replace("⏵⏵ accept edits on", "-- INSERT -- ⏵⏵ accept edits on"))).toEqual({ kind: "empty" });
     expect(parsePrompt("")).toEqual({ kind: "unknown" });
     expect(parsePrompt("user@host:~$ \n")).toEqual({ kind: "unknown" });
   });
@@ -339,6 +347,8 @@ describe("RL-57 argv and quoting (REQ-R-11)", () => {
     );
     expect(shellLine(["a b", "$(touch x)", "", "\x60x\x60", "a;b"])).toBe("'a b' '$(touch x)' '' '\x60x\x60' 'a;b'");
     expect(shellLine(["/home/u/.local/bin/claude", "--name", "mesh-ai"])).toBe("/home/u/.local/bin/claude --name mesh-ai");
+    // zsh expands a bare =word to a command path, and ~ to a home folder (review r3 N3).
+    expect(shellLine(["--name", "=x", "~y", "a=b"])).toBe("--name '=x' '~y' a=b");
   });
 
   it("test_RL57_R11_rc_name: Remote Control only when wanted and the installed Claude has it; the name is the session's", async () => {
@@ -475,6 +485,12 @@ describe("RL-57 restart flows (REQ-R-12..R-15)", () => {
   it("test_RL57_copy_mode: a pane scrolled back is refused before anything is typed (review r2 N1)", async () => {
     const { r, w } = await restartOne(session(), { ...CLAUDE, inMode: true });
     expect(r).toMatchObject({ code: "copy-mode", text: "mesh-ai is scrolled back (copy mode); press q in its pane first" });
+    expect(w.keys()).toEqual([]);
+  });
+
+  it("test_RL57_vim_normal: a prompt in vim NORMAL mode is refused before anything is typed (review r3 N1)", async () => {
+    const { r, w } = await restartOne(session(), { ...CLAUDE, before: fixture("vim-normal.txt") });
+    expect(r).toMatchObject({ code: "vim-normal", text: "mesh-ai has its prompt in vim NORMAL mode; press i in its pane first" });
     expect(w.keys()).toEqual([]);
   });
 

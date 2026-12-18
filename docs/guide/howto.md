@@ -90,7 +90,8 @@ none. When the terminal is narrow, columns drop from the right; NAME, STATUS and
   session whose prompt box is empty: a half-written message would be sent, so it refuses and says
   `<name> has text in its prompt; send or clear it first`, and it never restarts a working session, the
   aide (`mesh aide restart`), a headless run or an OpenCode session. It also refuses a pane that is
-  scrolled back (copy mode: press `q` in it first) or that shows a turn running. Only the name, model,
+  scrolled back (copy mode: press `q` in it first), whose prompt is in vim NORMAL mode (press `i`
+  first) or that shows a turn running. Only the name, model,
   permission mode, folder and environment come back: other flags the session was started with
   (`--settings`, `--mcp-config`, `--plugin-dir`, `--add-dir`, `--append-system-prompt`, …) are not
   carried over, so restart such a session by hand. The one exception is a `mesh run` step window: it

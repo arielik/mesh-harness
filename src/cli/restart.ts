@@ -24,8 +24,9 @@ export const START_WAIT_MS = 20_000;
  * §4.3.2: what the last input box of a captured Claude pane holds. `empty`: the `❯` line between
  * the two `────` rules has no text; `draft`: it has text (`text` is for tests only, never shown or
  * logged); `dialog`: a Claude question or menu (`enter to confirm`, `❯ 1.`); `resume-question`:
- * the resume-from-summary menu; `busy`: a turn runs (its spinner line with `esc to interrupt` above
- * the box, review r2 N2); `unknown`: no input box found (the restart refuses, never types).
+ * the resume-from-summary menu; `busy`: a turn runs (its spinner line, `✶ Thinking… (… esc to
+ * interrupt)`, just above the box, review r2 N2 and r3 N2); `vim-normal`: Claude's vim editor mode is in
+ * NORMAL (`-- NORMAL --` under the box), where `/exit` would be read as vim keys (review r3 N1); `unknown`: no input box found (the restart refuses, never types).
  */
 export type PromptState =
   | { kind: "empty" }
@@ -33,6 +34,7 @@ export type PromptState =
   | { kind: "draft"; text: string }
   | { kind: "dialog" }
   | { kind: "resume-question" }
+  | { kind: "vim-normal" }
   | { kind: "unknown" };
 
 /** §4.3.2: read a pane capture (`capturePane` text). Pure; tested on fixtures in src/cli/fixtures/rl57/. */
@@ -60,14 +62,17 @@ export function parsePrompt(screen: string): PromptState {
   if (resume(below)) return { kind: "resume-question" };
   if (menu(below)) return { kind: "dialog" };
   if (!box) return { kind: "unknown" };
-  // A running turn: Claude draws its spinner line (`… esc to interrupt)`) just above the box, the box
-  // itself empty. Look at the last few lines above it (a todo list can sit between them).
+  // A running turn: Claude draws its spinner line (`✶ Thinking… (12s · esc to interrupt)`) just above
+  // the box, the box itself empty. Look at the last few lines above it (a todo list can sit between
+  // them); only a line of the spinner's shape counts, not an answer that quotes the words (review r3 N2).
   if (
     lines
       .slice(Math.max(0, box.top - SPINNER_LOOKBACK), box.top)
-      .some((l) => /esc to interrupt/i.test(l))
+      .some((l) => SPINNER_LINE.test(l))
   )
     return { kind: "busy" };
+  // Vim editor mode in NORMAL: the box reads empty but typed keys are vim commands (review r3 N1).
+  if (/^\s*-- NORMAL --/m.test(below)) return { kind: "vim-normal" };
   const inside = lines.slice(box.prompt, box.bottom);
   const text = inside
     .map((l, i) => (i === 0 ? l.replace(/^\s*❯/, "") : l).trim())
@@ -81,6 +86,11 @@ export function parsePrompt(screen: string): PromptState {
 
 /** How many lines above the input box `parsePrompt` looks for a running turn's spinner. */
 const SPINNER_LOOKBACK = 12;
+/**
+ * A spinner line: one glyph that is not a letter, digit, answer or tool mark (`⏺`, `⎿`, `>`, `❯`,
+ * `│`), a space, the status text, and a closing `(… esc to interrupt …)` at the end of the line.
+ */
+const SPINNER_LINE = /^\s*[^\sA-Za-z0-9⏺⎿>❯│]\s+\S.*\([^()]*esc to interrupt[^()]*\)$/i;
 
 /** §2: the Claude session id to resume: the basename of `transcriptPath` (no .jsonl), else the last `claudeSessionIds`. */
 export function resumeId(s: Pick<Session, "transcriptPath" | "claudeSessionIds">): string | undefined {
@@ -148,7 +158,8 @@ export function stepArgv(s: Pick<Session, "step">, o: { oldArgv: readonly string
 
 /** §4.3.3: `argv` as one POSIX shell line, every item single-quoted where needed (typed with `send-keys -l`). */
 export function shellLine(argv: readonly string[]): string {
-  return argv.map((a) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`)).join(" ");
+  // A leading `=` (zsh: command path expansion) or `~` is quoted too (review r3 N3).
+  return argv.map((a) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(a) && !a.startsWith("=") ? a : `'${a.replace(/'/g, "'\\''")}'`)).join(" ");
 }
 
 /** §4.3.1: the one-line text of a refusal (`busy`: "<name> is <state>; restart it when it is idle", …). */
@@ -173,6 +184,8 @@ export function refusalText(code: RestartRefusal, s: Session, o?: { installed?: 
       return `${name} shows a Claude question or menu (or a screen mesh cannot read); answer it first`;
     case "current":
       return `${name} already runs the installed Claude Code${o?.installed ? ` (${o.installed})` : ""}`;
+    case "vim-normal":
+      return `${name} has its prompt in vim NORMAL mode; press i in its pane first`;
     case "copy-mode":
       return `${name} is scrolled back (copy mode); press q in its pane first`;
     case "step-flags":
@@ -298,6 +311,7 @@ async function restartSteps(s: Session, deps: RestartDeps): Promise<RestartResul
   const prompt = parsePrompt(await capturePane(pane, tmux));
   if (prompt.kind === "draft") return refuse("draft");
   if (prompt.kind === "busy") return refuse("busy");
+  if (prompt.kind === "vim-normal") return refuse("vim-normal");
   if (prompt.kind !== "empty") return refuse("dialog");
 
   // 3. The resume line, with the name, model, mode and Remote Control (D7, D8). Only a session that
