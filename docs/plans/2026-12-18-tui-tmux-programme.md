@@ -13,7 +13,7 @@ The single resume point of this programme. Plan: `docs/plans/2026-12-18-tui-tmux
 
 | Release | Spec | Branch | State |
 |---|---|---|---|
-| tui-tmux | RL-56 | `feat/tui-tmux` (`../mesh-harness-wt-tui-tmux`) | done v0.1.76 `92f1584`; release green; CI green at `8e1ff29` (macOS test fix); ghost2 and ghost daemons on 0.1.76 |
+| tui-tmux | RL-56 | `feat/tui-tmux` (`../mesh-harness-wt-tui-tmux`) | done v0.1.76 `92f1584`; release green; CI green at `8e1ff29` (macOS test fix); ghost2 and ghost daemons on 0.1.76; hub 0.1.76 DEPLOY-281 |
 
 ## Workspace recipe
 
@@ -31,4 +31,5 @@ The single resume point of this programme. Plan: `docs/plans/2026-12-18-tui-tmux
   the long `/private/var/folders` path cut the status line), fixed in `8e1ff29` (test only), CI green.
 - Deployed: `mesh upgrade --force` (hub 0.1.75 holds a plain upgrade; no hub change in this release) on
   ghost2 (from 0.1.74) and ghost (from 0.1.72). Hub upgrade to 0.1.76 is optional (CLI-only release).
-- Left on disk: worktrees `../mesh-harness-wt-tui-tmux` and `-wp2..5` and their local branches; remove when no longer wanted.
+- Owner 2026-12-18: worktrees and local branches removed; hub deployed v0.1.76 (DEPLOY-281, vpc-infra-deploy `580cffbc`,
+  `/healthz` 0.1.76 schema 16); `mesh upgrade` on ghost2 and ghost says 0.1.76 is the latest.
