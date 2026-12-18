@@ -46,7 +46,7 @@ describe.skipIf(!haveTmux)("tmux adapter (real tmux)", () => {
     expect(screen.split("hello from mesh").length - 1).toBeGreaterThanOrEqual(2);
   });
 
-  it("lists the window names of a session (RL-56)", async () => {
+  it("test_RL56_listWindows_real_server: lists the window names of a session (RL-56)", async () => {
     await newSession("lw", { name: "mesh", cwd: tmpdir(), argv: ["cat"] }, o);
     await newWindow("lw", { name: "other one", cwd: tmpdir(), argv: ["cat"] }, o);
     expect(await listWindows("lw", o)).toEqual(["mesh", "other one"]);
@@ -69,24 +69,24 @@ describe("listWindows and attachArgv (fake runner, RL-56)", () => {
     return { calls, runner };
   }
 
-  it("asks tmux for the window names of the exact session", async () => {
+  it("test_RL56_listWindows_args: asks tmux for the window names of the exact session", async () => {
     const f = fake({ code: 0, stdout: "mesh\nwork\n" });
     expect(await listWindows("mesh", { runner: f.runner, socketName: "t" })).toEqual(["mesh", "work"]);
     expect(f.calls).toEqual([{ cmd: "tmux", args: ["-L", "t", "list-windows", "-t", "=mesh:", "-F", "#{window_name}"] }]);
   });
 
-  it("returns [] when tmux fails", async () => {
+  it("test_RL56_listWindows_failure: returns [] when tmux fails", async () => {
     const f = fake({ code: 1, stdout: "", stderr: "can't find session: mesh" });
     expect(await listWindows("mesh", { runner: f.runner })).toEqual([]);
     expect(f.calls[0]?.args).toEqual(["list-windows", "-t", "=mesh:", "-F", "#{window_name}"]);
   });
 
-  it("returns [] for an empty answer", async () => {
+  it("test_RL56_listWindows_empty: returns [] for an empty answer", async () => {
     const f = fake({ code: 0, stdout: "" });
     expect(await listWindows("mesh", { runner: f.runner })).toEqual([]);
   });
 
-  it("builds the attach argv for each kind of server", () => {
+  it("test_RL56_attachArgv_servers: builds the attach argv for each kind of server", () => {
     expect(attachArgv("mesh", "mesh")).toEqual(["tmux", "attach-session", "-t", "=mesh:mesh"]);
     expect(attachArgv("mesh", "mesh", { socketName: "t" })).toEqual(["tmux", "-L", "t", "attach-session", "-t", "=mesh:mesh"]);
     expect(attachArgv("s", "w", { socketPath: "/tmp/sock" })).toEqual(["tmux", "-S", "/tmp/sock", "attach-session", "-t", "=s:w"]);

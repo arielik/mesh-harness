@@ -52,23 +52,23 @@ describe("sessionNameFor (plan §4.2)", () => {
     ["/home/a/src/vpp.plugin", "0q7a", "vpp-plugin-0q7a"],
     ["/home/a/src/My Project (old)", "p2m4", "My-Project-old-p2m4"],
     ["/", "8d1z", "session-8d1z"],
-  ])("%s -> %s", (folder, r, want) => {
+  ])("test_RL56_sessionNameFor_table: %s -> %s", (folder, r, want) => {
     expect(sessionNameFor(folder, () => r)).toBe(want);
   });
 
-  it("cuts the slug to 24 chars and keeps [A-Za-z0-9_-]", () => {
+  it("test_RL56_sessionNameFor_cut: cuts the slug to 24 chars and keeps [A-Za-z0-9_-]", () => {
     expect(sessionNameFor("/x/abcdefghijklmnopqrstuvwxyz0123", () => "aaaa")).toBe("abcdefghijklmnopqrstuvwx-aaaa");
     expect(sessionNameFor("/x/a__b--c", () => "aaaa")).toBe("a__b-c-aaaa");
     expect(sessionNameFor("/x/...", () => "aaaa")).toBe("session-aaaa");
   });
 
-  it("uses 4 random chars of [a-z0-9] by default", () => {
+  it("test_RL56_sessionNameFor_default_rand: uses 4 random chars of [a-z0-9] by default", () => {
     for (let i = 0; i < 20; i++) expect(sessionNameFor("/x/proj")).toMatch(/^proj-[a-z0-9]{4}$/);
   });
 });
 
 describe("listFolders", () => {
-  it("lists subfolders only, hides dot-folders, follows symlinks to folders, marks git, sorts case-insensitively", () => {
+  it("test_RL56_listFolders_tree: lists subfolders only, hides dot-folders, follows symlinks to folders, marks git, sorts case-insensitively", () => {
     const d = tmp();
     mkdirSync(join(d, "beta"));
     mkdirSync(join(d, "Alpha"));
@@ -89,7 +89,7 @@ describe("listFolders", () => {
     expect(listFolders(d, { showHidden: true }).map((e) => e.name)).toEqual([".hidden", "Alpha", "beta", "gamma", "link", "wt"]);
   });
 
-  it("returns at most 500, the first 500 in order", () => {
+  it("test_RL56_listFolders_cap_500: returns at most 500, the first 500 in order", () => {
     const d = tmp();
     for (let i = 0; i < 510; i++) mkdirSync(join(d, `f${String(i).padStart(3, "0")}`));
     const got = listFolders(d);
@@ -98,7 +98,7 @@ describe("listFolders", () => {
     expect(got[499]?.name).toBe("f499");
   });
 
-  it("throws the readdir error message", () => {
+  it("test_RL56_listFolders_readdir_error: throws the readdir error message", () => {
     const d = tmp();
     expect(() => listFolders(join(d, "nope"))).toThrow(/ENOENT/);
   });
@@ -113,7 +113,7 @@ describe("startFolderSession", () => {
     ...extra,
   });
 
-  it("creates the session with claude -n <folder>, registers it, and reports trust", async () => {
+  it("test_RL56_startFolderSession_creates: creates the session with claude -n <folder>, registers it, and reports trust", async () => {
     const root = tmp();
     const dir = join(root, "my.proj");
     mkdirSync(dir);
@@ -126,7 +126,7 @@ describe("startFolderSession", () => {
     expect(launched).toEqual([{ pane: "%12", cwd: dir, name: "my.proj", tmuxSocket: "/tmp/tmux-test/sock" }]);
   });
 
-  it("passes PATH and the allowed MESH_* variables with -e, nothing else (REQ-NS-7)", async () => {
+  it("test_RL56_startFolderSession_env: passes PATH and the allowed MESH_* variables with -e, nothing else (REQ-NS-7)", async () => {
     const dir = tmp();
     const t = fakeTmux();
     await startFolderSession(
@@ -153,7 +153,7 @@ describe("startFolderSession", () => {
     expect(e.sort()).toEqual(["MESH_CLAUDE_BIN=/bin/claude", "MESH_CONFIG_DIR=/c", "PATH=/opt/node/bin:/usr/bin"]);
   });
 
-  it("retries a taken name and never reuses one (REQ-NS-4)", async () => {
+  it("test_RL56_startFolderSession_retry: retries a taken name and never reuses one (REQ-NS-4)", async () => {
     const dir = join(tmp(), "proj");
     mkdirSync(dir);
     const t = fakeTmux({ taken: ["proj-aaaa", "proj-bbbb"] });
@@ -162,7 +162,7 @@ describe("startFolderSession", () => {
     expect(t.sub("has-session")).toHaveLength(3);
   });
 
-  it("gives up after 5 taken names", async () => {
+  it("test_RL56_startFolderSession_gives_up: gives up after 5 taken names", async () => {
     const dir = join(tmp(), "proj");
     mkdirSync(dir);
     const t = fakeTmux({ taken: ["proj-aaaa"] });
@@ -171,7 +171,7 @@ describe("startFolderSession", () => {
     expect(t.sub("new-session")).toHaveLength(0);
   });
 
-  it("refuses a path that is not a folder", async () => {
+  it("test_RL56_startFolderSession_not_folder: refuses a path that is not a folder", async () => {
     const d = tmp();
     writeFileSync(join(d, "f"), "x");
     const t = fakeTmux();
@@ -180,7 +180,7 @@ describe("startFolderSession", () => {
     expect(t.calls).toHaveLength(0);
   });
 
-  it("a failed launch is listed: false, not an error; no daemon is listed: false", async () => {
+  it("test_RL56_startFolderSession_launch_fails: a failed launch is listed: false, not an error; no daemon is listed: false", async () => {
     const dir = tmp();
     const t = fakeTmux();
     const daemon = { launch: async () => Promise.reject(new Error("daemon down")) };
@@ -188,7 +188,7 @@ describe("startFolderSession", () => {
     expect((await startFolderSession(base(dir, { runner: t.runner }))).listed).toBe(false);
   });
 
-  it("untrusted when Claude's state has no trust for the folder", async () => {
+  it("test_RL56_startFolderSession_untrusted: untrusted when Claude's state has no trust for the folder", async () => {
     const root = tmp();
     const dir = join(root, "p");
     mkdirSync(dir);
@@ -199,7 +199,7 @@ describe("startFolderSession", () => {
     expect((await startFolderSession(base(dir, { runner: t.runner, env: { HOME: root } }))).untrusted).toBe(false);
   });
 
-  it("throws the tmux error when new-session fails", async () => {
+  it("test_RL56_startFolderSession_tmux_error: throws the tmux error when new-session fails", async () => {
     const t = fakeTmux({ newSessionFails: true });
     await expect(startFolderSession(base(tmp(), { runner: t.runner }))).rejects.toThrow("tmux new-session failed: server exited");
   });
@@ -214,7 +214,7 @@ describe("mesh new (plan §4.3)", () => {
     return { cmd: newCommand(c), out, err };
   }
 
-  it("starts in the current folder outside tmux and says how to attach", async () => {
+  it("test_RL56_mesh_new_cwd: starts in the current folder outside tmux and says how to attach", async () => {
     const root = tmp();
     const t = fakeTmux({ pane: "%3" });
     const x = cli(root, t.runner, { MESH_CLAUDE_BIN: "/opt/claude" });
@@ -229,7 +229,7 @@ describe("mesh new (plan §4.3)", () => {
     expect(x.err.join("\n")).toContain("mesh is not set up");
   });
 
-  it("resolves the folder against cwd and ~, switches inside tmux on the TUI's server", async () => {
+  it("test_RL56_mesh_new_switch: resolves the folder against cwd and ~, switches inside tmux on the TUI's server", async () => {
     const root = tmp();
     mkdirSync(join(root, "a"));
     mkdirSync(join(root, "b"));
@@ -244,7 +244,7 @@ describe("mesh new (plan §4.3)", () => {
     expect(t.sub("new-session")[1]).toContain(join(root, "b"));
   });
 
-  it("--no-switch prints the attach line instead of switching", async () => {
+  it("test_RL56_mesh_new_no_switch: --no-switch prints the attach line instead of switching", async () => {
     const root = tmp();
     const t = fakeTmux();
     const x = cli(root, t.runner, { TMUX: "/tmp/tmux-1/default,10,0" });
@@ -253,7 +253,7 @@ describe("mesh new (plan §4.3)", () => {
     expect(x.out[1]).toMatch(/^Attach with: tmux attach -t /);
   });
 
-  it("prints the trust lines for an untrusted folder", async () => {
+  it("test_RL56_mesh_new_untrusted: prints the trust lines for an untrusted folder", async () => {
     const root = tmp();
     mkdirSync(join(root, "claude"));
     writeFileSync(join(root, "claude", ".claude.json"), JSON.stringify({ projects: {} }));
@@ -264,7 +264,7 @@ describe("mesh new (plan §4.3)", () => {
     expect(x.out[3]).toContain('choose "Yes, I trust this folder"');
   });
 
-  it("exit 1 with the message on errors, exit 2 on usage errors", async () => {
+  it("test_RL56_mesh_new_exit_codes: exit 1 with the message on errors, exit 2 on usage errors", async () => {
     const root = tmp();
     const t = fakeTmux();
     const x = cli(root, t.runner);

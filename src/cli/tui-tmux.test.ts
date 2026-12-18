@@ -8,7 +8,7 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { run, type Runner } from "../mux/index.ts";
 import type { Command } from "./commands.ts";
 import { meshCommands, type CliEnv } from "./mesh-commands.ts";
-import { resolvePaths } from "../protocol/index.ts";
+import { DaemonConfig, resolvePaths } from "../protocol/index.ts";
 import { bootstrapTmux, findOnPath, NO_TMUX_NOTICE, TMUX_LOOP_NOTICE, tmuxStartDecision, tuiArgsForTmux } from "./tui-tmux.ts";
 
 const dirs: string[] = [];
@@ -34,27 +34,27 @@ function fakeTmuxDir(): string {
 
 describe("tmuxStartDecision (plan §3.1, row by row)", () => {
   const base = { env: {}, isTTY: true, noTmuxFlag: false, configOn: true, tmuxAvailable: true };
-  it("1: inside tmux runs here, whatever else", () => {
+  it("test_RL56_decision_rule_1: 1: inside tmux runs here, whatever else", () => {
     expect(tmuxStartDecision({ ...base, env: { TMUX: "/tmp/tmux-1/default,1,0", MESH_TUI_TMUX: "1" }, tmuxAvailable: false })).toEqual({ kind: "run" });
   });
-  it("1: an empty TMUX does not count as inside tmux", () => {
+  it("test_RL56_decision_rule_1_empty: 1: an empty TMUX does not count as inside tmux", () => {
     expect(tmuxStartDecision({ ...base, env: { TMUX: "" } })).toEqual({ kind: "bootstrap", session: "mesh" });
   });
-  it("2: no TTY runs here (runTui gives its own error)", () => {
+  it("test_RL56_decision_rule_2: 2: no TTY runs here (runTui gives its own error)", () => {
     expect(tmuxStartDecision({ ...base, isTTY: false, tmuxAvailable: false })).toEqual({ kind: "run" });
   });
-  it("3: --no-tmux, MESH_TMUX=off or tuiTmux false run here, without a notice", () => {
+  it("test_RL56_decision_rule_3: 3: --no-tmux, MESH_TMUX=off or tuiTmux false run here, without a notice", () => {
     expect(tmuxStartDecision({ ...base, noTmuxFlag: true, tmuxAvailable: false })).toEqual({ kind: "run" });
     expect(tmuxStartDecision({ ...base, env: { MESH_TMUX: "off", MESH_TUI_TMUX: "1" } })).toEqual({ kind: "run" });
     expect(tmuxStartDecision({ ...base, configOn: false })).toEqual({ kind: "run" });
   });
-  it("4: already bootstrapped once and still no TMUX: run with the loop notice", () => {
+  it("test_RL56_decision_rule_4: 4: already bootstrapped once and still no TMUX: run with the loop notice", () => {
     expect(tmuxStartDecision({ ...base, env: { MESH_TUI_TMUX: "1" }, tmuxAvailable: false })).toEqual({ kind: "run", notice: TMUX_LOOP_NOTICE });
   });
-  it("5: tmux missing: run with the install notice", () => {
+  it("test_RL56_decision_rule_5: 5: tmux missing: run with the install notice", () => {
     expect(tmuxStartDecision({ ...base, tmuxAvailable: false })).toEqual({ kind: "run", notice: NO_TMUX_NOTICE });
   });
-  it("6: otherwise bootstrap, session mesh unless --session", () => {
+  it("test_RL56_decision_rule_6: 6: otherwise bootstrap, session mesh unless --session", () => {
     expect(tmuxStartDecision(base)).toEqual({ kind: "bootstrap", session: "mesh" });
     expect(tmuxStartDecision({ ...base, session: "work" })).toEqual({ kind: "bootstrap", session: "work" });
     expect(tmuxStartDecision({ ...base, env: { MESH_TMUX: "on" } })).toEqual({ kind: "bootstrap", session: "mesh" });
@@ -121,7 +121,7 @@ function boot(t: ReturnType<typeof fakeTmux>, o: { path?: string; reexecThrows?:
 }
 
 describe("bootstrapTmux (plan §3.2)", () => {
-  it("REQ-AT-1, REQ-AT-8: no session: creates it with the TUI window, binds prefix + m, attaches", async () => {
+  it("test_RL56_bootstrap_creates_session: REQ-AT-1, REQ-AT-8: no session: creates it with the TUI window, binds prefix + m, attaches", async () => {
     const t = fakeTmux({ has: false });
     const b = boot(t);
     expect(await b.p).toEqual({ kind: "attached", code: 3 });
@@ -137,7 +137,7 @@ describe("bootstrapTmux (plan §3.2)", () => {
     expect(b.err).toEqual([]);
   });
 
-  it("REQ-AT-2: the session has a mesh window: no second TUI, just attach", async () => {
+  it("test_RL56_bootstrap_reuses_window: REQ-AT-2: the session has a mesh window: no second TUI, just attach", async () => {
     const t = fakeTmux({ has: true, windows: ["mesh", "repo"] });
     const b = boot(t);
     expect(await b.p).toEqual({ kind: "attached", code: 3 });
@@ -146,7 +146,7 @@ describe("bootstrapTmux (plan §3.2)", () => {
     expect(b.execs).toHaveLength(1);
   });
 
-  it("REQ-AT-3: the session lacks a mesh window: adds one, then attaches", async () => {
+  it("test_RL56_bootstrap_adds_window: REQ-AT-3: the session lacks a mesh window: adds one, then attaches", async () => {
     const t = fakeTmux({ has: true, windows: ["repo"] });
     const b = boot(t);
     expect(await b.p).toEqual({ kind: "attached", code: 3 });
@@ -156,7 +156,7 @@ describe("bootstrapTmux (plan §3.2)", () => {
     expect(b.execs).toHaveLength(1);
   });
 
-  it("REQ-AT-7: a tmux failure prints one line, attaches nothing, falls back", async () => {
+  it("test_RL56_bootstrap_fallback_tmux_error: REQ-AT-7: a tmux failure prints one line, attaches nothing, falls back", async () => {
     for (const [o, subs] of [
       [{ has: false, fail: "new-session" }, ["has-session", "new-session"]],
       [{ has: true, windows: [], fail: "new-window" }, ["has-session", "list-windows", "new-window"]],
@@ -172,7 +172,7 @@ describe("bootstrapTmux (plan §3.2)", () => {
     }
   });
 
-  it("tmux not on PATH: falls back before any tmux call", async () => {
+  it("test_RL56_bootstrap_fallback_no_tmux: tmux not on PATH: falls back before any tmux call", async () => {
     const t = fakeTmux({ has: false });
     const b = boot(t, { path: tmp() });
     expect(await b.p).toEqual({ kind: "fallback", error: "tmux not found on PATH" });
@@ -180,7 +180,7 @@ describe("bootstrapTmux (plan §3.2)", () => {
     expect(b.err).toEqual(["mesh: could not start tmux (tmux not found on PATH); running without it"]);
   });
 
-  it("reexec refusing falls back too", async () => {
+  it("test_RL56_bootstrap_fallback_reexec: reexec refusing falls back too", async () => {
     const t = fakeTmux({ has: true, windows: ["mesh"] });
     const b = boot(t, { reexecThrows: true });
     expect(await b.p).toEqual({ kind: "fallback", error: "reexec: the terminal is still in raw mode" });
@@ -196,7 +196,7 @@ afterAll(async () => {
 });
 
 describe.skipIf(!tmuxOk)("bootstrapTmux on a real tmux (-L socket)", () => {
-  it("creates the session once, then reuses its mesh window", async () => {
+  it("test_RL56_bootstrap_real_server: creates the session once, then reuses its mesh window", async () => {
     const runner: Runner = (cmd, args, opts) => run(cmd, ["-L", sock, ...args], opts);
     const real = (await run("sh", ["-c", "command -v tmux"])).stdout.trim();
     const execs: (readonly string[])[] = [];
@@ -248,7 +248,13 @@ async function fakeDaemon(): Promise<number> {
 }
 
 describe("mesh setup --tui-tmux and mesh status", () => {
-  it("defaults on, setup turns it off and on, rejects other values", async () => {
+  it("test_RL56_config_tuiTmux: daemon.json without tuiTmux parses to true; false stays false", () => {
+    const base = DaemonConfig.parse({ port: 31998, key: "k".repeat(32) });
+    expect(base.tuiTmux).toBe(true);
+    expect(DaemonConfig.parse({ port: 31998, key: "k".repeat(32), tuiTmux: false }).tuiTmux).toBe(false);
+  });
+
+  it("test_RL56_config_tuiTmux_setup: defaults on, setup turns it off and on, rejects other values", async () => {
     const t = cli();
     expect(await t.cmd("setup").run(["--port", "31998", "--no-mcp"])).toBe(0);
     const cfg = () => JSON.parse(readFileSync(t.paths.daemonConfig, "utf8")) as { tuiTmux?: boolean };
@@ -263,7 +269,7 @@ describe("mesh setup --tui-tmux and mesh status", () => {
     expect(t.err).toEqual(["--tui-tmux must be on or off"]);
   });
 
-  it("status prints the line only when off", async () => {
+  it("test_RL56_config_tuiTmux_status: status prints the line only when off", async () => {
     const t = cli();
     const port = await fakeDaemon();
     expect(await t.cmd("setup").run(["--port", String(port), "--no-mcp"])).toBe(0);

@@ -90,7 +90,7 @@ Work normally for a while and check that:
 
 Started from a plain terminal, `mesh` puts itself in tmux: it opens the list in the tmux session
 `mesh` and attaches to it, so you need no tmux command (`prefix + d` leaves it, `mesh` comes back;
-`mesh --no-tmux` or `MESH_TMUX=off` keeps the list in place, `mesh setup --tui-tmux off` always).
+`mesh --no-tmux` or `MESH_TMUX=off` keeps the list in place, `mesh setup --tui-tmux off` always, the `daemon.json` key `tuiTmux`).
 
 In the list, `⏎` jumps to a session that runs in tmux. Come back with the tmux prefix (`Ctrl+b` by
 default) and `m`, or `L` (the last session), or `s` to pick from all sessions. Don't

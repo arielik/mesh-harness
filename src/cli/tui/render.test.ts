@@ -1013,7 +1013,7 @@ describe("RL-56 the new-session panel", () => {
   const state = (over: Partial<NewPanelState> = {}): NewPanelState => ({ root: "/home/a/src", dir: "/home/a/src", entries, filter: "", cursor: 0, ...over });
   const labels = (s: NewPanelState) => newPanelRows(s).map((r) => r.label);
 
-  it("rows: . first, .. next, then the non-hidden folders", () => {
+  it("test_RL56_picker_rows: rows: . first, .. next, then the non-hidden folders", () => {
     expect(labels(state())).toEqual([".  start here (src)", "..", "alpha", "Beta", "mesh-harness"]);
     const rows = newPanelRows(state());
     expect(rows[0]).toEqual({ kind: "here", label: ".  start here (src)", path: "/home/a/src" });
@@ -1021,36 +1021,36 @@ describe("RL-56 the new-session panel", () => {
     expect(rows[2]).toEqual({ kind: "folder", label: "alpha", path: "/home/a/src/alpha", git: true });
   });
 
-  it("rows: the filter matches case-insensitively and keeps . and ..", () => {
+  it("test_RL56_picker_rows_filter: rows: the filter matches case-insensitively and keeps . and ..", () => {
     expect(labels(state({ filter: "b" }))).toEqual([".  start here (src)", "..", "Beta"]);
     expect(labels(state({ filter: "HARN" }))).toEqual([".  start here (src)", "..", "mesh-harness"]);
     expect(labels(state({ filter: "zzz" }))).toEqual([".  start here (src)", ".."]);
   });
 
-  it("rows: a filter starting with . shows hidden folders", () => {
+  it("test_RL56_picker_rows_hidden: rows: a filter starting with . shows hidden folders", () => {
     expect(labels(state({ filter: "." }))).toContain(".config");
     expect(labels(state({ filter: ".co" }))).toEqual([".  start here (src)", "..", ".config"]);
     expect(labels(state())).not.toContain(".config");
   });
 
-  it("rows: no .. at /", () => {
+  it("test_RL56_picker_rows_root: rows: no .. at /", () => {
     expect(labels(state({ dir: "/", entries: [{ name: "etc", path: "/etc", git: false }] }))).toEqual([".  start here (/)", "etc"]);
   });
 
-  it("firstFolderRow: row 3 under ..; row 2 at /; row 1 with no folder", () => {
+  it("test_RL56_picker_firstFolderRow: firstFolderRow: row 3 under ..; row 2 at /; row 1 with no folder", () => {
     expect(firstFolderRow(newPanelRows(state()))).toBe(2);
     expect(firstFolderRow(newPanelRows(state({ dir: "/", entries: [{ name: "etc", path: "/etc", git: false }] })))).toBe(1);
     expect(firstFolderRow(newPanelRows(state({ filter: "zzz" })))).toBe(0);
   });
 
-  it("tildePath", () => {
+  it("test_RL56_picker_tildePath: tildePath", () => {
     expect(tildePath("/home/a/src", "/home/a")).toBe("~/src");
     expect(tildePath("/home/a", "/home/a")).toBe("~");
     expect(tildePath("/home/ab", "/home/a")).toBe("/home/ab");
     expect(tildePath("/srv", undefined)).toBe("/srv");
   });
 
-  it("renders exactly height lines with the title, the filter, the git mark and the footer", () => {
+  it("test_RL56_render_panel_snapshot: renders exactly height lines with the title, the filter, the git mark and the footer", () => {
     const lines = renderNewSession(state({ cursor: 2, filter: "" }), { width: 80, height: 24, header: "mesh 0.0.0 · ariel", color: false, home: "/home/a" });
     expect(lines).toHaveLength(24);
     expect(lines[2]).toBe("New Claude session in: ~/src");
@@ -1062,7 +1062,7 @@ describe("RL-56 the new-session panel", () => {
     expect(lines.join("\n")).toMatchSnapshot();
   });
 
-  it("a status sits above the footer; the cursor stays in view on a short terminal", () => {
+  it("test_RL56_picker_short_terminal: a status sits above the footer; the cursor stays in view on a short terminal", () => {
     const many = Array.from({ length: 50 }, (_, i) => ({ name: `d${String(i).padStart(2, "0")}`, path: `/x/d${String(i).padStart(2, "0")}`, git: false }));
     const lines = renderNewSession(state({ dir: "/x", entries: many, cursor: 40 }), { width: 80, height: 12, header: "h", color: false, status: "boom" });
     expect(lines).toHaveLength(12);
@@ -1070,7 +1070,7 @@ describe("RL-56 the new-session panel", () => {
     expect(lines).toContain("› d38");
   });
 
-  it("the sessions hints name N new right after ⏎ jump; n keeps next step", () => {
+  it("test_RL56_hints_N_new: the sessions hints name N new right after ⏎ jump; n keeps next step", () => {
     const hints = render({ sessions, messages: [], now: NOW, width: 300, height: 30, header: "h", color: false }).at(-1) ?? "";
     expect(hints).toMatch(/^⏎ jump · N new · s say · /);
     expect(hints).toContain("n next step");

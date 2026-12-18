@@ -424,7 +424,7 @@ TURNS
 t ask · ↑↓ select · j/k scroll · ⏎ jump or decide · T back"
 `;
 
-exports[`RL-56 the new-session panel > renders exactly height lines with the title, the filter, the git mark and the footer 1`] = `
+exports[`RL-56 the new-session panel > test_RL56_render_panel_snapshot: renders exactly height lines with the title, the filter, the git mark and the footer 1`] = `
 "mesh 0.0.0 · ariel
 
 New Claude session in: ~/src

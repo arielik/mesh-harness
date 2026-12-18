@@ -43,7 +43,7 @@ describe("dispatch fallback", () => {
 });
 
 describe("dispatch --no-tmux (RL-56 REQ-AT-5)", () => {
-  it("mesh --no-tmux runs tui with the flag", async () => {
+  it("test_RL56_dispatch_no_tmux: mesh --no-tmux runs tui with the flag", async () => {
     const seen: string[][] = [];
     const tui: Command = { name: "tui", summary: "", run: async (a) => (seen.push(a), 5) };
     expect(await dispatch(["--no-tmux"], [tui], "1", () => undefined)).toBe(5);

@@ -1845,7 +1845,7 @@ describe("RL-56 N opens a new Claude session", () => {
     };
   }
 
-  it("N opens the picker at the working folder; N and Esc close it; it closes another panel", async () => {
+  it("test_RL56_picker_open_close: N opens the picker at the working folder; N and Esc close it; it closes another panel", async () => {
     const f = fakeClient();
     const s = startFake();
     const { t, stop } = await startN(f, { startFolder: s.fn });
@@ -1875,7 +1875,7 @@ describe("RL-56 N opens a new Claude session", () => {
     expect(s.mock).not.toHaveBeenCalled();
   });
 
-  it("typing filters (letters are text, q does not quit); Enter starts in the matching folder", async () => {
+  it("test_RL56_picker_start_filtered_folder: typing filters (letters are text, q does not quit); Enter starts in the matching folder", async () => {
     const f = fakeClient();
     const s = startFake();
     const { t, stop } = await startN(f, { startFolder: s.fn, env: { MESH_CLAUDE_BIN: "/opt/claude" } });
@@ -1895,7 +1895,7 @@ describe("RL-56 N opens a new Claude session", () => {
     expect(text.split("mesh test").at(-1)).not.toContain("New Claude session in");
   });
 
-  it("→ opens a folder, ← comes back onto it, Enter on . starts here", async () => {
+  it("test_RL56_picker_start_here: → opens a folder, ← comes back onto it, Enter on . starts here", async () => {
     const f = fakeClient();
     const s = startFake();
     const { t, stop } = await startN(f, { startFolder: s.fn });
@@ -1910,7 +1910,7 @@ describe("RL-56 N opens a new Claude session", () => {
     expect(s.seen.map((a) => a.dir)).toEqual([join(root, "gamma"), root]);
   });
 
-  it("Tab opens; Backspace on an empty filter and Enter on .. go up", async () => {
+  it("test_RL56_picker_navigation: Tab opens; Backspace on an empty filter and Enter on .. go up", async () => {
     const f = fakeClient();
     const s = startFake();
     const { t, stop } = await startN(f, { startFolder: s.fn });
@@ -1932,7 +1932,7 @@ describe("RL-56 N opens a new Claude session", () => {
     expect(s.mock).not.toHaveBeenCalled();
   });
 
-  it("a filter starting with . shows hidden folders", async () => {
+  it("test_RL56_picker_hidden: a filter starting with . shows hidden folders", async () => {
     const f = fakeClient();
     const { t, stop } = await startN(f, { startFolder: startFake().fn });
     t.mark();
@@ -1942,7 +1942,7 @@ describe("RL-56 N opens a new Claude session", () => {
     expect(text).toContain(".hidden");
   });
 
-  it("a failed start keeps the panel open with the error as status", async () => {
+  it("test_RL56_picker_start_failure: a failed start keeps the panel open with the error as status", async () => {
     const f = fakeClient();
     const s = startFake({ fail: "could not find a free tmux session name for /x" });
     const { t, stop } = await startN(f, { startFolder: s.fn });
@@ -1961,7 +1961,7 @@ describe("RL-56 N opens a new Claude session", () => {
     expect(still).toContain("filter: b");
   });
 
-  it("an untrusted folder says Claude asks first", async () => {
+  it("test_RL56_picker_start_untrusted: an untrusted folder says Claude asks first", async () => {
     const f = fakeClient();
     const { t, stop } = await startN(f, { startFolder: startFake({ untrusted: true }).fn });
     t.mark();
@@ -1972,7 +1972,7 @@ describe("RL-56 N opens a new Claude session", () => {
     expect(text).toContain("attach with: tmux attach -t picked-k3x9 · Claude asks whether you trust this folder first");
   });
 
-  it("inside tmux it starts on the TUI's server and switches; the hint names prefix + m when session mesh exists", async () => {
+  it("test_RL56_picker_start_in_tmux: inside tmux it starts on the TUI's server and switches; the hint names prefix + m when session mesh exists", async () => {
     for (const mesh of [true, false]) {
       const f = fakeClient();
       const s = startFake();
@@ -2000,7 +2000,7 @@ describe("RL-56 N opens a new Claude session", () => {
     }
   });
 
-  it("a folder that cannot be read shows the error as status; ← still works", async () => {
+  it("test_RL56_picker_readdir_error: a folder that cannot be read shows the error as status; ← still works", async () => {
     const f = fakeClient();
     const gone = join(root, "missing");
     const { t, stop } = await startN(f, { startFolder: startFake().fn, cwd: gone });
@@ -2018,7 +2018,7 @@ describe("RL-56 N opens a new Claude session", () => {
     expect(up).not.toMatch(/ENOENT|no such file/i);
   });
 
-  it("n still asks for the next step; the hints name N new", async () => {
+  it("test_RL56_n_still_next: n still asks for the next step; the hints name N new", async () => {
     const stale = { sid: "s1", claudeSessionIds: ["c1"], cwd: "/w", kind: "interactive", pane: "%7", state: "idle", quiet: false, startedAt: 0, lastEventAt: NOW, turns: 0, humanPrompts: 0, seenByReconciler: true, name: "one" } as Session;
     const f = fakeClient({ sessions: [stale] });
     const next = vi.fn(async () => ({ message: "no ready step" }));
@@ -2034,7 +2034,7 @@ describe("RL-56 N opens a new Claude session", () => {
     expect(text).toContain("⏎ jump · N new · s say");
   });
 
-  it("initialStatus is the first status line", async () => {
+  it("test_RL56_initialStatus: initialStatus is the first status line", async () => {
     const f = fakeClient();
     const { t, stop } = await startN(f, { initialStatus: "tmux not found: jump and N (new session) need it" });
     const text = t.since();
