@@ -5,11 +5,12 @@ import { randomInt } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { claudeStatePath, folderTrusted } from "../claude/index.ts";
-import { hasSession, jumpToPane, newSession, paneSocket, serverFromEnv, type Runner, type TmuxServer } from "../mux/index.ts";
+import { claudeStatePath, folderTrusted, remoteControlArgv, remoteControlSupport, remoteControlWanted } from "../claude/index.ts";
+import { hasSession, jumpToPane, newSession, paneSocket, run, serverFromEnv, type Runner, type TmuxServer } from "../mux/index.ts";
+import type { DaemonConfig, InstalledClaude } from "../protocol/index.ts";
 import { DaemonClient } from "./client.ts";
 import type { Command } from "./commands.ts";
-import { loadConfig, parseArgs, type CliEnv } from "./context.ts";
+import { loadConfig, parseArgs, paths, type CliEnv } from "./context.ts";
 
 export interface FolderEntry {
   name: string;
@@ -123,6 +124,35 @@ export interface StartFolderResult {
   untrusted: boolean;
 }
 
+/**
+ * RL-57 D7 (REQ-RC-2, REQ-RC-3): the `--remote-control <name>` words for the claude argv of an interactive
+ * window mesh starts, or []. Asks `<claudeBin> --help` only when the config and the environment want
+ * Remote Control and `installed` is not given. Never for the aide, a headless run or `--bg`.
+ */
+export async function sessionRemoteControl(
+  name: string,
+  o: {
+    config: { claudeRemoteControl?: boolean | undefined } | undefined;
+    env: Record<string, string | undefined>;
+    claudeBin: string;
+    installed?: Pick<InstalledClaude, "remoteControl"> | undefined;
+    runner?: Runner | undefined;
+  },
+): Promise<string[]> {
+  if (!remoteControlWanted(o)) return [];
+  const installed = o.installed ?? (await remoteControlSupport(o.runner ?? run, o.claudeBin));
+  return remoteControlArgv(name, { config: o.config, env: o.env, installed });
+}
+
+/** daemon.json of env's paths, or undefined when mesh is not set up (the defaults apply). */
+function configFromEnv(env: Record<string, string | undefined>): { claudeRemoteControl?: boolean } | undefined {
+  try {
+    return loadConfig(paths(env));
+  } catch {
+    return undefined;
+  }
+}
+
 /** Tries at a free session name before giving up. */
 const NAME_TRIES = 5;
 
@@ -142,6 +172,10 @@ export async function startFolderSession(o: {
   daemon?: Pick<DaemonClient, "launch">;
   runner?: Runner;
   rand?: () => string;
+  /** RL-57 D7: daemon.json's `claudeRemoteControl`; absent: read from env's paths (not set up: on). */
+  config?: { claudeRemoteControl?: boolean | undefined } | undefined;
+  /** RL-57 D7: whether the installed Claude has `--remote-control`; absent: ask `claudeBin --help` through runner. */
+  installed?: Pick<InstalledClaude, "remoteControl"> | undefined;
 }): Promise<StartFolderResult> {
   const { dir } = o;
   let isDir: boolean;
@@ -162,7 +196,9 @@ export async function startFolderSession(o: {
   }
   if (session === undefined) throw new Error(`could not find a free tmux session name for ${dir}`);
   const name = basename(dir) || dir;
-  const pane = await newSession(session, { name: folderSlug(dir), cwd: dir, argv: [o.claudeBin, "-n", name], env: passEnv(o.env) }, tmux);
+  // RL-57 D7: Remote Control on, named like the session (§2: without a name Claude picks an auto name).
+  const rc = await sessionRemoteControl(name, { config: "config" in o ? o.config : configFromEnv(o.env), env: o.env, claudeBin: o.claudeBin, installed: o.installed, runner: o.runner });
+  const pane = await newSession(session, { name: folderSlug(dir), cwd: dir, argv: [o.claudeBin, "-n", name, ...rc], env: passEnv(o.env) }, tmux);
   let listed = false;
   if (o.daemon) {
     try {
@@ -213,8 +249,10 @@ export function newCommand(c: CliEnv): Command {
       }
       const dir = folderArg(a.positional[0], c.cwd, c.env.HOME ?? homedir());
       let daemon: DaemonClient | undefined;
+      let config: DaemonConfig | undefined;
       try {
-        daemon = new DaemonClient(loadConfig(c.paths));
+        config = loadConfig(c.paths);
+        daemon = new DaemonClient(config);
       } catch {
         c.io.err("warning: mesh is not set up (run `mesh setup`); this session won't report to mesh.");
       }
@@ -227,6 +265,7 @@ export function newCommand(c: CliEnv): Command {
           server,
           env: c.env,
           claudeBin: c.env.MESH_CLAUDE_BIN || "claude",
+          config,
           ...(daemon ? { daemon } : {}),
           ...(c.runner ? { runner: c.runner } : {}),
         });

@@ -21,7 +21,7 @@ describe("dispatch", () => {
   });
 
   it("prints the version", async () => {
-    expect(await run(["--version"])).toEqual({ code: 0, output: "features: claude-restart items-reopen items-resolve new-session run-watch tui-tmux\n1.2.3" });
+    expect(await run(["--version"])).toEqual({ code: 0, output: "features: claude-restart items-reopen items-resolve new-session remote-control run-watch tui-tmux\n1.2.3" });
   });
 
   it("runs a known command and returns its exit code", async () => {

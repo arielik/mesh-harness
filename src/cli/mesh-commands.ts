@@ -19,6 +19,9 @@ import {
   MIN_AIDE_CLAUDE_VERSION,
   MIN_CLAUDE_VERSION,
   PROMPT_EXPANSION_SINCE,
+  remoteControlArgv,
+  remoteControlSupport,
+  remoteControlWanted,
   run as runProgram,
   type Runner,
   uninstallClaudeMd,
@@ -183,7 +186,7 @@ export function setupCommand(c: CliEnv): Command {
     name: "setup",
     summary: "install mesh into Claude Code, or OpenCode with --agent opencode|all (--uninstall to remove)",
     async run(args) {
-      const a = parseArgs(args, ["port", "notify", "agent", "share-sessions", "share", "accept", "assignments", "max-sessions", "remote-stop", "team-offers", "update-check", "tui-tmux", "aide", "aide-dir", "aide-model", "aide-digest", "aide-scope"]);
+      const a = parseArgs(args, ["port", "notify", "agent", "share-sessions", "share", "accept", "assignments", "max-sessions", "remote-stop", "team-offers", "update-check", "tui-tmux", "remote-control", "aide", "aide-dir", "aide-model", "aide-digest", "aide-scope"]);
       const notifyArg = a.str("notify");
       if (notifyArg !== undefined && !["desktop", "terminal", "both", "off"].includes(notifyArg)) {
         c.io.err("--notify must be desktop, terminal, both or off");
@@ -236,8 +239,11 @@ export function setupCommand(c: CliEnv): Command {
       const updateCheckArg = onOff("update-check");
       // RL-56: whether the TUI started outside tmux puts itself in tmux (default on).
       const tuiTmuxArg = onOff("tui-tmux");
-      if (remoteStopArg === "bad" || teamOffersArg === "bad" || updateCheckArg === "bad" || tuiTmuxArg === "bad") {
-        c.io.err(`--${remoteStopArg === "bad" ? "remote-stop" : teamOffersArg === "bad" ? "team-offers" : updateCheckArg === "bad" ? "update-check" : "tui-tmux"} must be on or off`);
+      // RL-57 D7: whether new Claude sessions mesh starts get --remote-control (default on).
+      const remoteControlArg = onOff("remote-control");
+      if (remoteStopArg === "bad" || teamOffersArg === "bad" || updateCheckArg === "bad" || tuiTmuxArg === "bad" || remoteControlArg === "bad") {
+        const flag = remoteStopArg === "bad" ? "remote-stop" : teamOffersArg === "bad" ? "team-offers" : updateCheckArg === "bad" ? "update-check" : tuiTmuxArg === "bad" ? "tui-tmux" : "remote-control";
+        c.io.err(`--${flag} must be on or off`);
         return 2;
       }
       // RL-45 REQ-AS-1: `--aide on|off`, `--aide-dir`, `--aide-model` change only `enabled`, `cwd`, `model`.
@@ -307,6 +313,7 @@ export function setupCommand(c: CliEnv): Command {
       if (teamOffersArg !== undefined) config = { ...config, teamOffers: teamOffersArg };
       if (updateCheckArg !== undefined) config = { ...config, updateCheck: updateCheckArg };
       if (tuiTmuxArg !== undefined) config = { ...config, tuiTmux: tuiTmuxArg };
+      if (remoteControlArg !== undefined) config = { ...config, claudeRemoteControl: remoteControlArg };
       if (maxArg === "off") {
         const { maxSessions: _, ...rest } = config;
         config = rest;
@@ -339,6 +346,11 @@ export function setupCommand(c: CliEnv): Command {
           : tuiTmuxArg
             ? 'mesh opened outside tmux starts (or reuses) tmux session "mesh" and runs the list there.'
             : "mesh opened outside tmux runs the list where it is (no tmux; jump and N need tmux).",
+        remoteControlArg === undefined
+          ? ""
+          : remoteControlArg
+            ? "Remote Control is on: Claude sessions mesh starts (mesh new, N, mesh run, a restart) get --remote-control <name> when your Claude Code has it, so you can follow them on claude.ai and in the Claude app. Not the aide, not headless runs, not --bg. MESH_REMOTE_CONTROL=off turns it off for one environment."
+            : "Remote Control is off: Claude sessions mesh starts do not get --remote-control. Sessions already running keep theirs.",
       ].filter(Boolean);
       const maxLine =
         maxArg === undefined
@@ -948,7 +960,10 @@ export function runCommand(c: CliEnv): Command {
       const tmux = { ...server, runner };
       const created = !(await hasSession(sessionName, tmux));
       // The prompt goes first: --add-dir takes a variable number of values.
-      const claudeArgv = (name: string) => ["claude", ...(prompt ? [prompt] : []), "-n", name, ...(model ? ["--model", model] : []), ...extraArgv, ...addDirs.flatMap((d) => ["--add-dir", d])];
+      // RL-57 D7 (REQ-RC-3): interactive windows get --remote-control <name> (not --bg above, not OpenCode).
+      const rcInstalled = oc || !remoteControlWanted({ config, env: c.env }) ? undefined : await remoteControlSupport(runner, "claude");
+      const rc = (name: string) => (oc ? [] : remoteControlArgv(name, { config, env: c.env, installed: rcInstalled }));
+      const claudeArgv = (name: string) => ["claude", ...(prompt ? [prompt] : []), "-n", name, ...(model ? ["--model", model] : []), ...extraArgv, ...rc(name), ...addDirs.flatMap((d) => ["--add-dir", d])];
       // OpenCode: a private server per window (--standalone), so the mesh plugin runs in it and
       // knows the window's pane, step and autopilot. The TUI has no name or model flag.
       if (oc && model) c.io.err("warning: opencode's terminal UI has no --model flag; pick the model in OpenCode (or set it in opencode.json).");
@@ -1055,6 +1070,9 @@ export function statusCommand(c: CliEnv): Command {
         // RL-56: say so only when the TUI does not start tmux.
         if (cfg.tuiTmux === false) c.io.out("tui tmux: off (mesh setup --tui-tmux on)");
         else if (c.env.MESH_TMUX === "off") c.io.out("tui tmux: off (MESH_TMUX=off in this environment)");
+        // RL-57 D7: say so only when new sessions do not get Remote Control.
+        if (cfg.claudeRemoteControl === false) c.io.out("remote control: off (mesh setup --remote-control on)");
+        else if (!remoteControlWanted({ config: cfg, env: c.env })) c.io.out("remote control: off (MESH_REMOTE_CONTROL=off in this environment)");
       } catch {
         // No readable daemon.json: nothing to say.
       }
@@ -1071,7 +1089,7 @@ export function statusCommand(c: CliEnv): Command {
  * dispatch prints this text for --help or -h.
  */
 const HELP_TEXT: Record<string, string> = {
-  setup: "usage: mesh setup [--port N] [--notify desktop|terminal|both|off] [--share-sessions steps|me|all] [--accept rules|off] [--assignments deliver|launch|off] [--max-sessions N|off] [--remote-stop on|off] [--team-offers on|off] [--update-check on|off] [--tui-tmux on|off] [--aide on|off] [--aide-dir DIR] [--aide-model M] [--aide-digest off|on|N] [--aide-scope person|machine] [--agent claude|opencode|all] [--no-mcp] [--uninstall]",
+  setup: "usage: mesh setup [--port N] [--notify desktop|terminal|both|off] [--share-sessions steps|me|all] [--accept rules|off] [--assignments deliver|launch|off] [--max-sessions N|off] [--remote-stop on|off] [--team-offers on|off] [--update-check on|off] [--tui-tmux on|off] [--remote-control on|off] [--aide on|off] [--aide-dir DIR] [--aide-model M] [--aide-digest off|on|N] [--aide-scope person|machine] [--agent claude|opencode|all] [--no-mcp] [--uninstall]",
   doctor: "usage: mesh doctor     check the installation (config, Claude Code, hooks, MCP, skill, daemon)",
   skill: "usage: mesh skill      print the mesh skill for Claude Code (mesh setup installs it)",
   status: "usage: mesh status     the daemon and hub: team, Solo, or offline and working locally",
