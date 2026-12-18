@@ -182,3 +182,6 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
   v0.1.75 landed a2971c4 (RL-55 + the guide `docs/guide/standalone-or-team.md`), CI and release green,
   handed off (hub first). Join guide for colleagues: the Claude doc "Join the team mesh"
   (https://claude.ai/artifact/2TGUaVZaGkzf11GNL9rwMr, private to the owner).
+- Owner 2026-12-18 "deploy it now": hub v0.1.75 deployed by this session as DEPLOY-278 (vpc-infra-deploy
+  c1a6c6a4; digest sha256:ae516e6e...; Argo CD auto-sync from develop took about 10 min). /healthz: 0.1.75,
+  schema 16, 43 features. Rollback: v0.1.74 sha256:16369aa3... The local daemon is not upgraded here.
