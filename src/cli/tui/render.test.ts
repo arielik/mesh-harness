@@ -973,3 +973,29 @@ describe("RL-47 AC-18 the state line and a digest turn", () => {
     });
   }
 });
+
+// RL-54 AC-14 (docs/specs/RL-54.md, REQ-FU-8): followAide. Written from the spec only. The export
+// is read at run time, so a missing export fails the test.
+describe("RL-54 AC-14 followAide", () => {
+  const aide = (sid: string, state: Session["state"]): Session => ({ ...base(sid, { state }), role: "aide" }) as Session;
+  type Follow = (list: readonly Session[], selected: string | undefined, onAide: boolean) => string | undefined;
+  const followAide = (): Follow => {
+    const f = (renderModule as Record<string, unknown>).followAide;
+    expect(f, "src/cli/tui/render.ts exports followAide").toBeTypeOf("function");
+    return f as Follow;
+  };
+
+  it("RL-54 AC-14 the old aide ended and a new live aide: onAide true gives the new id, false the old id, no live aide the old id", () => {
+    const old = aide("aide-old", "ended");
+    const neu = aide("aide-new", "idle");
+    expect(groupOf(old)).not.toBe("AIDE");
+    expect(groupOf(neu)).toBe("AIDE");
+    const f = followAide();
+    const list = [sessions[0]!, old, neu];
+    expect(f(list, "aide-old", true)).toBe("aide-new");
+    expect(f(list, "aide-old", false)).toBe("aide-old");
+    expect(f([sessions[0]!, old], "aide-old", true)).toBe("aide-old");
+    // The cursor already on the live aide stays there.
+    expect(f(list, "aide-new", true)).toBe("aide-new");
+  });
+});
