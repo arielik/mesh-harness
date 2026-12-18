@@ -89,7 +89,7 @@ export interface HubLinkDeps {
   /** RL-24: the fleet pause of a sync reply (null: not paused); not called when the hub sent none (an older hub). */
   onPaused?(paused: FleetPause | null): void;
   /** RL-48 REQ-PIN-8: the aide pin of a sync reply (null: no holder); not called when the hub sent none (an older hub). */
-  onAidePin?(pin: AidePin | null): void;
+  onAidePin?(pin: AidePin | null, seq: number): void;
   /** RL-48 REQ-PIN-8: the credentials name another hub or machine; the cached pin is of the old one. */
   onPinForget?(): void;
   /** A call queued while offline was sent (or refused) once the hub came back. */
@@ -167,8 +167,13 @@ export class HubLink {
   private streaming = false;
   private stopped = false;
   private current: Promise<void> | undefined;
+  private sent = 0;
   private again: Promise<void> | undefined;
   mode: LinkMode = "none";
+  /** RL-55 REQ-FU-3: the count of `POST /v1/sync` requests that this process sent (memory only). */
+  get syncSent(): number {
+    return this.sent;
+  }
   /** The hub credentials.json names while it holds no usable login (no token, a broken file). */
   namedHub: string | undefined;
   offlineSince: number | undefined;
@@ -419,6 +424,8 @@ export class HubLink {
             ...(sendAgents ? { agents } : {}),
           },
         };
+        this.sent += 1;
+        const seq = this.sent;
         const reply = await this.rpc<SyncResponse | undefined>("POST", "/v1/sync", body, undefined, { probe: true });
         if (stateTime) {
           for (const [k, m] of stateTime.marks) this.stateTimeSent.set(k, m);
@@ -426,7 +433,7 @@ export class HubLink {
           stateTime = undefined;
         }
         if (reply && Object.hasOwn(reply, "paused")) this.deps.onPaused?.(reply.paused ?? null);
-        if (reply && Object.hasOwn(reply, "aide")) this.deps.onAidePin?.(reply.aide ?? null);
+        if (reply && Object.hasOwn(reply, "aide")) this.deps.onAidePin?.(reply.aide ?? null, seq);
         if (sendRepos) this.sentRepos = reposJson;
         if (sendAgents) this.sentAgents = agentsJson;
         this.confirmed = reply?.share !== undefined;

@@ -105,6 +105,7 @@ import {
   checkoutBehind,
   checkoutMap,
   checkStale,
+  ChoiceLog,
   chooseCheckout,
   findCheckouts,
   mappedCheckouts,
@@ -483,6 +484,11 @@ export class Daemon {
   readonly updates: UpdateChecker;
   /** RL-33: `status.bootId`, new for every Daemon (a re-executed `mesh up` makes a new one). */
   private readonly bootId = randomUUID();
+  /** RL-55 REQ-FU-6: the checkout lines of the chooser and the staleness check, once per change. */
+  private readonly choiceLog = new ChoiceLog(
+    (l) => this.deps.log(l),
+    () => this.deps.now(),
+  );
   private claudeCode: string | undefined;
   private provenanceSent = new Set<string>();
   /** session:step pairs already bound at the hub after a SessionStart. */
@@ -621,7 +627,7 @@ export class Daemon {
         onRejected: (call, e) => this.rejected(call, e),
         onNotHeld: (sids, notHeld) => this.applyNotHeld(sids, notHeld),
         onPaused: (p) => this.applyFleetPause(p),
-        onAidePin: (p) => this.aidePin?.onSync(p),
+        onAidePin: (p, seq) => this.aidePin?.onSync(p, seq),
         onPinForget: () => this.aidePin?.forget(),
       });
     }
@@ -637,6 +643,7 @@ export class Daemon {
             workspaceRoots: () => this.config.workspaceRoots,
             findCheckout: (repo) => this.chooseCheckout(repo),
             staleCheckout: () => this.staleCheckout(),
+            logChoice: (k, l) => this.choiceLog.say(k, l),
             link: () => this.link,
             machineId: () => this.link?.credentials()?.machine,
             secrets: () => [this.config.key, this.link?.credentials()?.token].filter((x): x is string => typeof x === "string" && x.length > 0),
@@ -668,6 +675,7 @@ export class Daemon {
           workspaceRoots: () => this.config.workspaceRoots ?? [],
           findCheckout: (repo) => this.chooseCheckout(repo),
           staleCheckout: () => this.staleCheckout(),
+          logChoice: (k, l) => this.choiceLog.say(k, l),
           checkoutBehind: (dir) => checkoutBehind(dir, this.checkoutGit(), remoteNameForCwd),
           liveCount: () => this.liveCount(),
           maxSessions: () => this.config.maxSessions,
@@ -736,6 +744,7 @@ export class Daemon {
             typed: (text, turn) => this.typed.push({ text, at: this.deps.now(), turn }),
             held: () => this.proposals?.held() ?? false,
             claimPin: () => this.aidePin?.claim() ?? Promise.resolve({ ok: true as const }),
+            checkLaunches: () => this.checkLaunches(),
             untype: (turn) => {
               this.typed = this.typed.filter((t) => t.turn !== turn);
             },
@@ -817,7 +826,7 @@ export class Daemon {
       const dir = this.deps.findCheckout(repo);
       return dir ? { dir, repo: this.deps.repoForCwd(dir) ?? { id: repo, name: basename(repo) }, why: "dep", candidates: 1 } : undefined;
     }
-    return await chooseCheckout(repo, { roots: this.config.workspaceRoots, map: this.checkoutMap, git: this.checkoutGit(), log: (l) => this.deps.log(l) });
+    return await chooseCheckout(repo, { roots: this.config.workspaceRoots, map: this.checkoutMap, git: this.checkoutGit(), log: (l, k) => (k === undefined ? this.deps.log(l) : this.choiceLog.say(k, l)) });
   }
 
   /** RL-52 REQ-CK-4: the `staleCheckout` key, with its defaults. */
@@ -1719,7 +1728,7 @@ export class Daemon {
               this.deps.log(`not starting a session for offered step ${step}: ${v.line}`);
               return await listed();
             }
-            if (v.line) this.deps.log(v.line);
+            if (v.line) this.choiceLog.say(`stale:${choice.dir}`, v.line);
           }
           let r: { ok: boolean; error?: string };
           try {

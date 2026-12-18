@@ -1721,3 +1721,80 @@ describe("RL-47 AC-18 the notice and a digest turn", () => {
     expect(text).toMatch(/#7 \d\d:\d\d digest digest answered/);
   });
 });
+
+// RL-55 AC-15 (docs/specs/RL-55.md, REQ-FU-8): the cursor follows the aide after a restart. Written
+// from the spec only. The TUI runs with env {} (not inside tmux), so Enter on a session with a pane
+// gives the status `not inside tmux; run: tmux attach \; switch-client -t <pane>`: that is the
+// recorded jump, and no tmux server is reached.
+describe("RL-55 AC-15 the TUI cursor after an aide restart", () => {
+  beforeEach(() => {
+    restore = [];
+  });
+
+  const role = (sid: string, pane: string, state: Session["state"] = "idle") => ({ ...aideRow, sid, claudeSessionIds: [`c-${sid}`], pane, state, role: "aide" }) as Session;
+  const work = { ...aideRow, sid: "w1", claudeSessionIds: ["c-w1"], pid: 6000, cwd: "/w/svc", pane: "%3", name: "svc", state: "working", lastTurnStartAt: NOW - 30_000 } as Session;
+  const jumpedTo = (text: string, pane: string) => text.includes(`switch-client -t ${pane}`);
+  const reload = async (t: Term) => {
+    await t.press("r");
+    await sleep(80);
+  };
+
+  it("RL-55 AC-15 Enter goes to the new aide after a restart; after the person moves the cursor, a second restart leaves it there", async () => {
+    const sessions: Session[] = [role("aide-1", "%9"), work];
+    const f = aideFake({ sessions });
+    const { t, stop } = await start(f);
+    try {
+      // The first data: the cursor is on the AIDE row by default.
+      t.mark();
+      await t.press(ENTER);
+      await sleep(60);
+      expect(jumpedTo(t.since(), "%9"), t.since()).toBe(true);
+
+      // The restart: the old aide ended, a new aide is live.
+      sessions.splice(0, sessions.length, role("aide-1", "%9", "ended"), role("aide-2", "%12"), work);
+      f.view = { ...f.view, sid: "aide-2", pane: "%12" };
+      await reload(t);
+      t.mark();
+      await t.press(ENTER);
+      await sleep(60);
+      const after = t.since();
+      expect(jumpedTo(after, "%12"), after).toBe(true);
+      expect(jumpedTo(after, "%9"), after).toBe(false);
+
+      // The person moves the cursor to the work row, then a second restart.
+      await t.press(DOWN);
+      t.mark();
+      await t.press(ENTER);
+      await sleep(60);
+      expect(jumpedTo(t.since(), "%3"), t.since()).toBe(true);
+      sessions.splice(0, sessions.length, role("aide-1", "%9", "ended"), role("aide-2", "%12", "ended"), role("aide-3", "%15"), work);
+      f.view = { ...f.view, sid: "aide-3", pane: "%15" };
+      await reload(t);
+      t.mark();
+      await t.press(ENTER);
+      await sleep(60);
+      expect(jumpedTo(t.since(), "%3"), t.since()).toBe(true);
+    } finally {
+      await stop();
+    }
+  });
+
+  it("RL-55 AC-15 Enter on an ended aide row with no live aide says the aide is stopped and makes no jump", async () => {
+    const sessions: Session[] = [role("aide-1", "%9"), work];
+    const f = aideFake({ sessions, view: { enabled: true, state: "stopped", turnsToday: 1, packs: [], openProposals: 0 } });
+    const { t, stop } = await start(f);
+    try {
+      sessions.splice(0, sessions.length, role("aide-1", "%9", "ended"), work);
+      await reload(t);
+      // The cursor stays on the ended aide row (no live aide to follow).
+      t.mark();
+      await t.press(ENTER);
+      await sleep(60);
+      const text = t.since();
+      expect(text).toContain("the aide is stopped");
+      expect(jumpedTo(text, "%9"), text).toBe(false);
+    } finally {
+      await stop();
+    }
+  });
+});

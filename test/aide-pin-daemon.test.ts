@@ -673,3 +673,98 @@ describe("RL-48 AC-10 the claim runs for every start", { timeout: 60_000 }, () =
     expect(a.json.code).toBe("aide-down");
   });
 });
+
+// =============================================================================================
+// RL-55 AC-6 (docs/specs/RL-55.md, REQ-FU-3): a stale sync reply with the real HubLink and the World
+// hub. Written from the spec only. The test holds the *reply* of one sync request: the hub has
+// written it (the pin names B) and the daemon reads it only after A's claim is answered.
+// =============================================================================================
+
+describe("RL-55 AC-6 a stale sync reply does not stop the aide", { timeout: 30_000 }, () => {
+  /** Hold the reply of the next `POST /v1/sync` of the box after the hub wrote it, until `free()`. */
+  const holdNextSyncReply = (b: Box) => {
+    const link = b.p.daemon.link as unknown as { deps: { fetch?: typeof fetch } };
+    const inner = link.deps.fetch ?? fetch;
+    let free!: () => void;
+    const gate = new Promise<void>((ok) => {
+      free = ok;
+    });
+    const st = { armed: true, written: false };
+    link.deps.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      const res = await inner(url, init);
+      if (path === "/v1/sync" && st.armed) {
+        st.armed = false;
+        st.written = true;
+        await gate;
+      }
+      return res;
+    }) as typeof fetch;
+    return { st, free, restore: () => void (link.deps.fetch = inner) };
+  };
+  const IGNORED = (to: Box) => `aide pin: a sync reply names ${to.nick} (${to.machine}), but it was sent before this machine's claim; ignored`;
+
+  it("RL-55 AC-6 the held reply that names B is ignored; the next reply keeps the aide; a later move to B with a smaller since ends it", async () => {
+    k = await Pk.start();
+    const A = await k.box("desk", { hubTimeoutMs: 60_000 });
+    const B = await k.box("lap");
+    // B holds the pin when the hub writes A's sync reply.
+    expect((await k.hubClaim(B)).status).toBe(200);
+    const h = holdNextSyncReply(A);
+    const flushing = A.p.daemon.link?.flush();
+    await k.until(() => h.st.written, "the hub wrote the sync reply that names B");
+    // B lets the pin go; A's ask claims it (200) and starts the aide.
+    expect((await k.w.call(B.p.login.token, "POST", `/v1/machines/${B.machine}/aide/release`, {})).status).toBe(200);
+    const a = await k.ask(A, "what runs?");
+    expect(a.status, JSON.stringify(a.json)).toBe(202);
+    expect(A.windows).toHaveLength(1);
+    expect((await k.state(A)).pin).toMatchObject({ state: "here", machine: A.machine });
+    // The stale reply comes now.
+    h.free();
+    await flushing;
+    await k.settle();
+    expect(A.killed, "the starting aide's window is not killed").toStrictEqual([]);
+    expect((await k.state(A)).state).toBe("starting");
+    expect((await k.state(A)).pin).toMatchObject({ state: "here", machine: A.machine });
+    expect(A.p.logs, A.p.logs.slice(-10).join("\n")).toContain(IGNORED(B));
+    h.restore();
+    // The next sync reply names A: the aide stays.
+    await k.sync(A);
+    expect(A.killed).toStrictEqual([]);
+    expect((await k.state(A)).state).toBe("starting");
+
+    // The pin moves to B with a `since` smaller than A's (the clock of another replica).
+    const aSince = ((await k.extra(A)).aide as Json).since as number;
+    const now = k.w.clock;
+    k.w.clock = now - 10 * MIN;
+    expect((await k.hubClaim(B, true)).status).toBe(200);
+    k.w.clock = now;
+    expect(((await k.extra(B)).aide as Json).since as number).toBeLessThan(aSince);
+    await k.sync(A);
+    await k.until(() => A.killed.length === 1, "A's supervised aide ended as at a move");
+    expect((await k.state(A)).reason).toBe(movedAway(B));
+  });
+
+  it("RL-55 AC-6 HubLink.syncSent goes up by one for each POST /v1/sync, and onAidePin gets the seq of its request", async () => {
+    k = await Pk.start();
+    const A = await k.box("desk");
+    const link = A.p.daemon.link as unknown as { syncSent?: unknown; flush(): Promise<void> };
+    expect(typeof link.syncSent, "HubLink.syncSent").toBe("number");
+    const pin = A.p.daemon.aidePin as unknown as { onSync(p: unknown, seq?: unknown): void };
+    const seen: unknown[] = [];
+    const real = pin.onSync.bind(pin);
+    pin.onSync = (p: unknown, seq?: unknown) => {
+      seen.push(seq);
+      real(p, seq);
+    };
+    for (let i = 0; i < 3; i++) {
+      const s0 = link.syncSent as number;
+      const n0 = A.p.syncs.length;
+      await link.flush();
+      const sent = A.p.syncs.length - n0;
+      expect(sent).toBeGreaterThan(0);
+      expect(link.syncSent).toBe(s0 + sent);
+      expect(seen.at(-1)).toBe(link.syncSent);
+    }
+  });
+});

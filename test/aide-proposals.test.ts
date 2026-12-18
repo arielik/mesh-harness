@@ -723,4 +723,18 @@ describe("RL-52 AC-13 a run proposal names the best checkout", { timeout: 60_000
     refused(r, "proposal-precondition:stale-checkout");
     expect(r.text).toContain(`the checkout ${real.main} is 250 commits behind origin/main (limit 200)`);
   });
+
+  // RL-55 diff review r1 N1: the run proposal logs its behind line through ChoiceLog (RL-55 Part F
+  // item 3). Two checks of the same stale checkout: one log line.
+  it("RL-55 AC-11 run proposal: two checks of one stale checkout log one behind line", async () => {
+    x = await Pr.start({ realChooser: true });
+    const real = x.real as NonNullable<Pr["real"]>;
+    behindBy(real.main, 250);
+    const behind = () => (x as Pr).p.logs.filter((l) => l.startsWith(`checkout ${real.main} is 250 commits behind origin/main`));
+    await line(x, "run", { repo: "svc" }, `Start a new session in ${real.main} (the checkout is 250 commits behind origin/main)`);
+    await x.newTurn();
+    const r = await x.propose("run", { repo: "svc" });
+    refused(r, "proposal-duplicate");
+    expect(behind(), JSON.stringify(x.p.logs)).toHaveLength(1);
+  });
 });

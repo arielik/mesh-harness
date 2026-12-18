@@ -103,3 +103,45 @@ describe("RL-44 AC-7 AC-17 writeAideFiles", () => {
     }
   });
 });
+
+// =============================================================================================
+// RL-55 AC-8 (docs/specs/RL-55.md, REQ-FU-5): the CA names of the daemon go to the aide window.
+// Written from the spec only. The module is loaded by path, so a missing export fails each test.
+// =============================================================================================
+
+describe("RL-55 AC-8 aidePassEnv and the window argv", () => {
+  it("RL-55 AC-8 aidePassEnv keeps only the CA names with a good value", async () => {
+    const m = await mod("aide.ts");
+    expect(m.aidePassEnv, "src/claude/aide.ts exports aidePassEnv").toBeTypeOf("function");
+    expect(m.AIDE_ENV_PASS).toStrictEqual(["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"]);
+    expect(m.aidePassEnv({ NODE_EXTRA_CA_CERTS: "/etc/ca.pem", SSL_CERT_DIR: "", HTTPS_PROXY: "http://u:p@x", PATH: "/bin" })).toStrictEqual([
+      ["NODE_EXTRA_CA_CERTS", "/etc/ca.pem"],
+    ]);
+    expect(m.aidePassEnv({ NODE_EXTRA_CA_CERTS: "/etc/ca.pem\n/x" })).toStrictEqual([]);
+    expect(m.aidePassEnv({ NODE_EXTRA_CA_CERTS: "/a\r" })).toStrictEqual([]);
+    expect(m.aidePassEnv({ NODE_EXTRA_CA_CERTS: "/a\0b" })).toStrictEqual([]);
+    expect(m.aidePassEnv({ SSL_CERT_FILE: "x".repeat(4097) })).toStrictEqual([]);
+    expect(m.aidePassEnv({ SSL_CERT_FILE: "x".repeat(4096) })).toStrictEqual([["SSL_CERT_FILE", "x".repeat(4096)]]);
+    // The order of AIDE_ENV_PASS, not the order of the input.
+    expect(m.aidePassEnv({ SSL_CERT_DIR: "/d", SSL_CERT_FILE: "/f", NODE_EXTRA_CA_CERTS: "/n" })).toStrictEqual([
+      ["NODE_EXTRA_CA_CERTS", "/n"],
+      ["SSL_CERT_FILE", "/f"],
+      ["SSL_CERT_DIR", "/d"],
+    ]);
+  });
+
+  it("RL-55 AC-8 aideWindowArgv puts the pass words after -u CLAUDE_CONFIG_DIR and before claude", async () => {
+    const m = await mod("aide.ts");
+    const unset = (m.AIDE_ENV_UNSET as string[]).flatMap((n) => ["-u", n]);
+    const old = ["/usr/bin/env", ...unset, "-u", "CLAUDE_CONFIG_DIR", "/bin/claude", ...ARGV.slice(1)];
+    // With no pass, the argv of 0.1.73.
+    expect(m.aideWindowArgv(ARGV, "/bin/claude", "/usr/bin/env", undefined)).toStrictEqual(old);
+    expect(m.aideWindowArgv(ARGV, "/bin/claude", "/usr/bin/env", undefined, [])).toStrictEqual(old);
+    const got = m.aideWindowArgv(ARGV, "/bin/claude", "/usr/bin/env", undefined, [["NODE_EXTRA_CA_CERTS", "/c"]]) as string[];
+    expect(got).toStrictEqual(["/usr/bin/env", ...unset, "-u", "CLAUDE_CONFIG_DIR", "NODE_EXTRA_CA_CERTS=/c", "/bin/claude", ...ARGV.slice(1)]);
+    const withCfg = m.aideWindowArgv(ARGV, "/bin/claude", "/usr/bin/env", "/cfg", [["SSL_CERT_FILE", "/f"]]) as string[];
+    expect(withCfg).toStrictEqual(["/usr/bin/env", ...unset, "CLAUDE_CONFIG_DIR=/cfg", "SSL_CERT_FILE=/f", "/bin/claude", ...ARGV.slice(1)]);
+    // A CA name the daemon does not have is not removed.
+    expect(got).not.toContain("SSL_CERT_FILE");
+  });
+});

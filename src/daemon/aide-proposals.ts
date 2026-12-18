@@ -76,6 +76,8 @@ export interface ProposalHost {
   findCheckout(repo: string): Promise<CheckoutChoice | undefined>;
   /** RL-52: the `staleCheckout` key of daemon.json, with its defaults. */
   staleCheckout(): StaleCheckout;
+  /** RL-55 REQ-FU-6: a checkout line that repeats is logged once (absent: `log`). */
+  logChoice?(key: string, line: string): void;
   /** RL-52: the behind count of a folder (REQ-CK-4), with the daemon's checkout runner. */
   checkoutBehind(dir: string): Promise<BehindResult>;
   liveCount(): number;
@@ -432,7 +434,8 @@ export class AideProposals {
       const cfg = h.staleCheckout();
       if (choice && cfg.action !== "off") {
         const v = staleVerdict(choice.dir, await h.checkoutBehind(choice.dir), cfg);
-        if (v.line) h.log(v.line);
+        if (v.line && !v.refuse && h.logChoice) h.logChoice(`stale:${choice.dir}`, v.line);
+        else if (v.line) h.log(v.line);
         if (v.stale) world.checkoutStale = { ...v.stale, action: cfg.action };
       }
       world.tmux = (await h.tmuxVersion().catch(() => undefined)) !== undefined;

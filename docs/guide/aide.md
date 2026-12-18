@@ -142,6 +142,13 @@ shows what the daemon finds: `✓ aide: the daemon finds tmux and claude <versio
 daemon opens the window on the default tmux server. When no tmux server runs, the daemon starts one,
 and that server has the daemon's environment. So start tmux, or `mesh run`, once yourself first.
 
+The aide window takes the environment of the tmux server, not the environment of the daemon. Only
+`CLAUDE_CONFIG_DIR` and three CA names follow the daemon: `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and
+`SSL_CERT_DIR` (from 0.1.75; the daemon log names them, never their values). For any other variable
+(a proxy, a token for the `inherit` of a pack), set it on the tmux server, then restart the aide:
+`tmux set-environment -g NAME VALUE`, then `mesh aide restart`. A name set only in the daemon's
+service unit does not reach the aide.
+
 **When it starts.** The aide starts on first use: the first question starts it. With
 `"start": "up"` in the `aide` key (`start: "up"`), it starts with the daemon. `mesh aide start`
 starts it now.
@@ -149,7 +156,10 @@ starts it now.
 **The trust question.** The first time Claude Code opens the aide's folder, it shows its folder
 trust question in the window. In `mesh`, the window shows under `NEEDS YOU` as a session named
 `aide`. Press Enter on it, or run `mesh aide`, to go to the window, and answer the trust question
-there. Until Claude
+there. While the aide starts, `mesh aide status` shows `! aide: Claude is starting in pane <pane>;
+if Claude asks to trust the folder, answer it: mesh aide`. When the question is on the screen, it
+shows `! aide: waiting at Claude's folder trust question in pane <pane>; answer it: mesh aide`
+(it reads the pane at most once each 2 s). Until Claude
 starts, that row is a launching session, not the aide. If nobody answers within 10 minutes, the
 daemon closes the window; the next question starts it again.
 
@@ -183,10 +193,13 @@ Questions that wait go to the new session.
 **Unused.** With `idleStop` (for example `"idleStop": "1h"`), the daemon stops an aide that nobody
 asked for that long. The next question starts it again.
 
-**Crashes.** When the aide ends and the daemon did not end it, this is a crash. Exiting the aide in
-its window (Ctrl+C, Ctrl+D) or closing its window counts as a crash: it starts again in 1 minute, then
-after 5 and 15 minutes. After 4 crashes within an hour the aide is `down` and stays down until you
-run `mesh aide start`. To stop the aide, use `mesh aide stop`.
+**Crashes.** When the aide ends and the daemon did not end it, this is a crash: it starts again in
+1 minute, then after 5 and 15 minutes. After 4 crashes within an hour the aide is `down` and stays
+down until you run `mesh aide start`. From 0.1.75, when the person ends it in its window at the
+prompt (Ctrl+C two times, or Ctrl+D; Claude's end reason `prompt_input_exit`), this is a stop, not a
+crash: the aide is `stopped` (`ended by you in its window at <hh:mm> UTC`), and it does not start
+again until the next question or `mesh aide start`. A digest does not start it. Closing its window,
+or an end with no hook, is still a crash. To stop the aide, use `mesh aide stop`.
 
 **`mesh kill`.** `mesh kill aide` works only on a suspended (Ctrl+Z) aide. It stops the aide until the
 next question. To stop a running aide, use `mesh aide stop`.
@@ -503,7 +516,12 @@ server gets only:
 
 - `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER`;
 - the names and values of `env`;
-- each `inherit` name that your environment has.
+- each `inherit` name that the aide's environment has.
+
+`inherit` reads the aide's environment, which comes from the tmux server, not from the daemon (see
+"What it needs"). A name set only in the daemon's service unit does not reach the server, except
+`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `SSL_CERT_DIR`. Set any other name with
+`tmux set-environment -g NAME VALUE`, then run `mesh aide restart`.
 
 It runs in the aide's folder. Its standard error goes to `<stateDir>/aide/<name>.log` (the last
 1 MB is kept). The proxy declares no sampling, elicitation or roots to the server, and it gives the

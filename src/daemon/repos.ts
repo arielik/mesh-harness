@@ -246,21 +246,58 @@ export interface CheckoutChoice {
   head?: string;
 }
 
+/** RL-55 REQ-FU-6: a line that repeats is logged again after this long. */
+export const CHOICE_LOG_MS = 3_600_000;
+const CHOICE_LOG_KEYS = 256;
+
+/**
+ * RL-55 REQ-FU-6: logs a line of a key only when it is new, when it differs from the last line of
+ * the key, or when the last line of the key is an hour old. Keeps at most 256 keys, in the order of
+ * their last `say` call; the key with the oldest `say` call goes first. Memory only.
+ */
+export class ChoiceLog {
+  private readonly log: (line: string) => void;
+  private readonly now: () => number;
+  private readonly last = new Map<string, { line: string; at: number }>();
+
+  constructor(log: (line: string) => void, now: () => number) {
+    this.log = log;
+    this.now = now;
+  }
+
+  say(key: string, line: string): void {
+    const now = this.now();
+    const had = this.last.get(key);
+    this.last.delete(key);
+    if (had && had.line === line && now - had.at < CHOICE_LOG_MS) {
+      this.last.set(key, had);
+      return;
+    }
+    if (!had && this.last.size >= CHOICE_LOG_KEYS) {
+      const oldest = this.last.keys().next().value;
+      if (oldest !== undefined) this.last.delete(oldest);
+    }
+    this.last.set(key, { line, at: now });
+    this.log(line);
+  }
+}
+
 /**
  * RL-52 REQ-CK-2: the checkout of `query` on this machine. A valid map entry wins; else a new scan
  * of the roots, ranked. Reads HEAD times (`git log -1 --format=%ct HEAD`) only for candidates that
- * tie on the main flag and the depth. Logs one line for each choice.
+ * tie on the main flag and the depth. Logs one line for each choice. RL-55 REQ-FU-6: each line has a
+ * key (`choice:<query>`, `map:<entry key>`), so the caller can log a repeated line once.
  */
 export async function chooseCheckout(
   query: string,
-  o: { roots: readonly string[]; map: CheckoutMap; git: GitRun; log(line: string): void },
+  o: { roots: readonly string[]; map: CheckoutMap; git: GitRun; log(line: string, key?: string): void },
 ): Promise<CheckoutChoice | undefined> {
   const say = (c: CheckoutChoice, next?: string) =>
-    o.log(`checkout of ${query}: ${c.dir} at ${c.head ? c.head.slice(0, 12) : "?"} (${c.why}, 1 of ${c.candidates}${next !== undefined ? `; next: ${next}` : ""})`);
+    o.log(`checkout of ${query}: ${c.dir} at ${c.head ? c.head.slice(0, 12) : "?"} (${c.why}, 1 of ${c.candidates}${next !== undefined ? `; next: ${next}` : ""})`, `choice:${query}`);
   const entry = mapEntry(o.map, query);
   if (entry) {
     const m = mappedCheckout(entry, query);
-    if ("refused" in m) o.log(`daemon.json checkouts: ${entry.key} -> ${entry.folder} refused: ${m.refused}; the scan chooses`);
+    if ("refused" in m) o.log(`daemon.json checkouts: ${entry.key} -> ${entry.folder} refused: ${m.refused}; the scan chooses`, `map:${entry.key}`);
     else {
       const head = headCommit(m.dir);
       const c: CheckoutChoice = { dir: m.dir, repo: m.repo as Repo, why: "map", candidates: 1, ...(head ? { head } : {}) };

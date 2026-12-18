@@ -285,3 +285,72 @@ describe("RL-52 AC-8 orderCheckouts", () => {
     expect(spawned).toEqual([]);
   });
 });
+
+// =============================================================================================
+// RL-55 AC-10 (docs/specs/RL-55.md, REQ-FU-6): ChoiceLog. Written from the spec only. The class is
+// read at run time, so a missing export fails each test here. The spec says that it "takes
+// `log(line)` and `now()`"; the deps value below is both a log function and a {log, now} object,
+// so the test does not fix the form of the constructor.
+// =============================================================================================
+
+const choiceLog = async () => {
+  const m = (await import("./repos.ts")) as Record<string, unknown>;
+  expect(m.ChoiceLog, "src/daemon/repos.ts exports ChoiceLog").toBeTypeOf("function");
+  const lines: string[] = [];
+  const clock = { t: 1_000_000 };
+  const now = () => clock.t;
+  const log = Object.assign((line: string) => void lines.push(line), { now });
+  Object.assign(log, { log });
+  const C = m.ChoiceLog as new (a: unknown, b: unknown) => { say(key: string, line: string): void };
+  return { cl: new C(log, now), lines, clock };
+};
+
+describe("RL-55 AC-10 ChoiceLog", () => {
+  it("RL-55 AC-10 one line for three equal says, again on a change, again after an hour, A B A gives three lines", async () => {
+    const { cl, lines, clock } = await choiceLog();
+    cl.say("choice:svc", "A");
+    cl.say("choice:svc", "A");
+    cl.say("choice:svc", "A");
+    expect(lines).toStrictEqual(["A"]);
+    cl.say("choice:svc", "B");
+    expect(lines).toStrictEqual(["A", "B"]);
+    cl.say("choice:svc", "A");
+    expect(lines).toStrictEqual(["A", "B", "A"]);
+    clock.t += 3_600_000 - 1;
+    cl.say("choice:svc", "A");
+    expect(lines).toHaveLength(3);
+    clock.t += 1;
+    cl.say("choice:svc", "A");
+    expect(lines).toStrictEqual(["A", "B", "A", "A"]);
+    // Another key is independent.
+    cl.say("stale:/w/svc", "A");
+    expect(lines).toHaveLength(5);
+  });
+
+  it("RL-55 AC-10 at 257 keys the first key is dropped, so its next line logs", async () => {
+    const { cl, lines } = await choiceLog();
+    for (let k = 1; k <= 256; k++) cl.say(`k${k}`, `line ${k}`);
+    expect(lines).toHaveLength(256);
+    cl.say("k256", "line 256");
+    expect(lines).toHaveLength(256);
+    cl.say("k257", "line 257");
+    expect(lines).toHaveLength(257);
+    cl.say("k1", "line 1");
+    expect(lines).toHaveLength(258);
+    expect(lines.at(-1)).toBe("line 1");
+  });
+
+  it("RL-55 AC-10 the order is by the last say: say k1 again before k257 drops k2, not k1", async () => {
+    const { cl, lines } = await choiceLog();
+    for (let k = 1; k <= 256; k++) cl.say(`k${k}`, `line ${k}`);
+    cl.say("k1", "line 1");
+    expect(lines).toHaveLength(256);
+    cl.say("k257", "line 257");
+    expect(lines).toHaveLength(257);
+    cl.say("k1", "line 1");
+    expect(lines, "k1 is kept: no line").toHaveLength(257);
+    cl.say("k2", "line 2");
+    expect(lines, "k2 was dropped: its line logs").toHaveLength(258);
+    expect(lines.at(-1)).toBe("line 2");
+  });
+});

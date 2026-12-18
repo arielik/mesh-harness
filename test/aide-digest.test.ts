@@ -1430,3 +1430,26 @@ describe("RL-47 AC-19 mesh skill --aide", () => {
     for (const k of ["needs_you", "stalled", "escalated", "suspended", "ended-with-step", "context", "duplicate", "attention-new", "attention-gone", "proposal-expired", "proposal-failed", "budget", "notes"]) expect(r.out, k).toContain(k);
   });
 });
+
+// RL-55 AC-1 (docs/specs/RL-55.md, REQ-FU-1), the digest part: after the person's own exit
+// (`prompt_input_exit`) the digest send gate answers `wait` with the stopped reason and opens no
+// window; the next ask starts the aide. Written from the spec only. (The spec puts AC-1 in
+// test/aide-session.test.ts; this part needs the digest kit, so it is here.)
+describe("RL-55 AC-1 a digest after the person's own exit", { timeout: 120_000 }, () => {
+  it("RL-55 AC-1 the digest waits with the stopped reason, no window opens, then an ask opens one", async () => {
+    await firstLook();
+    const x = d as Dg;
+    await x.s.end(x.a as NonNullable<Dg["a"]>, "prompt_input_exit");
+    x.a = undefined;
+    await x.observe();
+    const n = x.s.windows.length;
+    const pastes = x.digestPastes().length;
+    await x.set("w1", "needs_you");
+    await x.after(15 * MIN);
+    expect(x.s.windows, "no digest and no back-off start opens a window").toHaveLength(n);
+    expect(await x.reason()).toBe(STOPPED);
+    expect(x.digestPastes()).toHaveLength(pastes);
+    await x.s.asked("hi again");
+    expect(x.s.windows).toHaveLength(n + 1);
+  });
+});

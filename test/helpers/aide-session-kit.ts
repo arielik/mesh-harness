@@ -131,11 +131,17 @@ export class As {
   gone = new Set<string>();
   claudeV: string | undefined = CLAUDE_V;
   claudeVersionCalls = 0;
+  /** RL-55 AC-7: each `paneText` call (the pane it read), in order. */
+  paneReads: string[] = [];
   binDir!: string;
   private panes = 900;
 
   get w() {
     return this.k.w;
+  }
+  /** RL-55 AC-7: the pane that the next `openAideWindow` call gives. */
+  nextPane(): string {
+    return `%${this.panes + 1}`;
   }
   get p(): Person {
     return this.k.p;
@@ -203,7 +209,10 @@ export class As {
           s.claudeVersionCalls++;
           return s.claudeV;
         },
-        paneText: async (pane: string) => (s.gone.has(pane) ? undefined : (s.screens.get(pane) ?? "❯ ")),
+        paneText: async (pane: string) => {
+          s.paneReads.push(pane);
+          return s.gone.has(pane) ? undefined : (s.screens.get(pane) ?? "❯ ");
+        },
         ...(o.deps ?? {}),
       },
     });
@@ -336,8 +345,11 @@ export class As {
     return this.w.hook(this.p, "UserPromptSubmit", a.pid, { session_id: a.uuid, cwd: a.win.cwd, prompt: text }, As.from(a.win));
   }
 
-  /** The role session ends (a `SessionEnd`: a crash when the daemon did not ask for it). */
-  async end(a: Sup, reason = "prompt_input_exit"): Promise<void> {
+  /**
+   * The role session ends (a `SessionEnd`: a crash when the daemon did not ask for it). RL-55 AC-3:
+   * the default reason is `other`; `prompt_input_exit` (the person's own exit) is a stop.
+   */
+  async end(a: Sup, reason = "other"): Promise<void> {
     await this.w.hook(this.p, "SessionEnd", a.pid, { session_id: a.uuid, cwd: a.win.cwd, reason }, As.from(a.win));
     this.lastObs = this.lastObs.filter((e) => e.pid !== a.pid);
     await this.k.observe(this.lastObs);
