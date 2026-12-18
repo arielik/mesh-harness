@@ -236,9 +236,10 @@ items; the person decides. You never decide for the person.
    - the reasons of earlier dispositions from the item's history (for example the validator's
      reason);
    - each near-match as \`possible repeat of <fp>\`;
-   - in a residual debrief (a step the hub added for the items a deciding stage left, its brief
-     starts "Residual of"), why the item was left: its \`escalation.reason\` and the stage that
-     escalated it, or "not decided" when it has no \`escalation\`. The brief lists the same.
+   - in a residual debrief (a step the hub added for the items a deciding stage left: its pre-read
+     has \`residualOf\`, and its brief has a line that starts "Residual of"), why the item was
+     left: its \`escalation.reason\` and the stage that escalated it, or "not decided" when it has no
+     \`escalation\`. The brief lists the same.
 3. Ask the person what to do with the item, then end your turn and wait for the answer.
 4. Record the decision with \`mesh_dispose\`: the \`fingerprint\`, a \`disposition\` the step's
    \`may_set\` allows, the decision's \`reason\`, and \`answer\` = the person's words, verbatim.

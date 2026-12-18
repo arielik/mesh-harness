@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { MESH_DEBRIEF_SKILL } from "../src/protocol/index.ts";
 import { HubStore } from "../src/store/index.ts";
 import { type Ck } from "./helpers/calib-kit.ts";
 import { auditAndValidate, debriefView, record, relayPulse, start } from "./helpers/overlap-kit.ts";
@@ -301,6 +302,9 @@ describe("RL-51 split a debrief when a decider decided only part of it", { timeo
       LEFT3.map((x) => ({ fp: x, reason: REASON[x] as string })),
     );
     expect((await k.step(R)).brief).toBe(residualBrief(D, [escLine("s1a", "s1"), escLine("s3d", "low-confidence"), escLine("s4b", "no-precedent")]));
+    // The skill tells a session how to find R: what it says is true of R (review N3).
+    expect(MESH_DEBRIEF_SKILL).toContain('has `residualOf`, and its brief has a line that starts "Residual of"');
+    expect((await k.step(R)).brief.split("\n").some((l: string) => l.startsWith(`Residual of ${D}:`))).toBe(true);
     // The reads.
     const v = await preRead(R);
     expect(v.residualOf).toBe(D);
