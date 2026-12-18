@@ -164,3 +164,7 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
   review; mesh-ai reports failures here. The mesh-ai session also upgraded the local mesh to 0.1.71.
 - 2026-12-18 bug from mesh-ai (G134.file ran in the stale `v6worktree/vpc-node-agent`; the first sorted
   checkout match wins): RL-52 on `feat/checkout-rank`, run `wf_47ef978e-50a`; release 0.1.72 (daemon only).
+- RL-52 diff APPROVED r1 (minors N1 N2 fixed, N3 a Deviation). Flake fix 11d30c4 (RL-47 AC-2, the fake
+  clock waits for the reconcile). v0.1.72 landed e5bb23d: release green; CI red on ubuntu only, test
+  aide-pin-daemon.test.ts:344 timed out (flake fix in progress on `fix/pin-flake`); hand-off waits for
+  a green CI.
