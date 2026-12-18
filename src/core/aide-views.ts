@@ -448,9 +448,18 @@ function renderStuck(body: unknown, ctx: RenderCtx): Rendered {
 
 // ---- runs ----
 
+/** RL-52 REQ-CK-6: ` from <checkout> @<7 chars>`, and how far behind a stale checkout was. */
+function runCheckout(r: Record<string, unknown>): string {
+  if (typeof r.checkout !== "string" || !r.checkout) return "";
+  const base = typeof r.baseCommit === "string" && r.baseCommit ? ` @${r.baseCommit.slice(0, 7)}` : "";
+  const pick = obj(r.checkoutPick);
+  const stale = pick.stale === true && num(pick.behind) !== undefined ? ` (${num(pick.behind)} behind ${t(pick.ref)})` : "";
+  return ` from ${t(r.checkout)}${base}${stale}`;
+}
+
 function renderRuns(body: unknown, ctx: RenderCtx, offline: boolean): Rendered {
   const b = obj(body);
-  const local = list(b.local).map((r) => ({ line: `${t(r.step)} ${t(r.state)} ${ago(ctx.now, num(r.startedAt) ?? num(r.acceptedAt))} ${t(r.repo)}`, labels: [] }));
+  const local = list(b.local).map((r) => ({ line: `${t(r.step)} ${t(r.state)} ${ago(ctx.now, num(r.startedAt) ?? num(r.acceptedAt))} ${t(r.repo)}${runCheckout(r)}`, labels: [] }));
   const hub = obj(b.hub);
   const remote = list(hub.runs).map((r) => ({
     line: `${t(r.step)} r${t(r.round)} ${t(r.outcome)} ${ago(ctx.now, r.finishedAt)} ${t(r.repo)} ${t(obj(r.telemetry).turns)}t`,

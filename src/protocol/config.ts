@@ -145,6 +145,21 @@ export const DaemonConfig = z.object({
    * and every worker tool keep working; `aideConfigReason` of the raw value gives the reason.
    */
   aide: AideConfig.optional().catch(undefined),
+  /**
+   * RL-52: repo (id, path suffix or name) to the folder of its checkout on this machine (absolute,
+   * or starting with `~/`). A valid entry wins over the scan of the workspace roots. Local only. A
+   * value that is not an object parses as no key; the daemon checks each entry.
+   */
+  checkouts: z.record(z.string(), z.unknown()).optional().catch(undefined),
+  /**
+   * RL-52: what the daemon does when the chosen checkout is `behind` or more commits behind its
+   * comparison ref: `warn` (log it and go on), `refuse` (the work does not start) or `off` (no
+   * check). A value that is not valid parses as no key (the defaults apply). Local only.
+   */
+  staleCheckout: z
+    .object({ behind: z.number().int().min(1).max(1_000_000).default(200), action: z.enum(["warn", "refuse", "off"]).default("warn") })
+    .optional()
+    .catch(undefined),
 });
 export type DaemonConfig = z.infer<typeof DaemonConfig>;
 export type NotifyMode = "desktop" | "terminal" | "both" | "off";

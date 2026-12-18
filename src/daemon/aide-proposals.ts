@@ -31,6 +31,7 @@ import {
 import { AideProposalStore, type SqliteCtor, type StoredProposal } from "../store/index.ts";
 import { HttpError } from "./http-error.ts";
 import { HubRpcError, type HubLink } from "./hub-link.ts";
+import { staleVerdict, type BehindResult, type CheckoutChoice, type StaleCheckout } from "./repos.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -71,7 +72,12 @@ export interface ProposalHost {
   sessions(): readonly Session[];
   isAideSession(sid: string): boolean;
   workspaceRoots(): readonly string[];
-  findCheckout(repo: string): string | undefined;
+  /** RL-52: the daemon's chooser (REQ-CK-2). */
+  findCheckout(repo: string): Promise<CheckoutChoice | undefined>;
+  /** RL-52: the `staleCheckout` key of daemon.json, with its defaults. */
+  staleCheckout(): StaleCheckout;
+  /** RL-52: the behind count of a folder (REQ-CK-4), with the daemon's checkout runner. */
+  checkoutBehind(dir: string): Promise<BehindResult>;
   liveCount(): number;
   maxSessions(): number | undefined;
   tmuxVersion(): Promise<string | undefined>;
@@ -421,7 +427,14 @@ export class AideProposals {
     };
     if (reads.run) {
       const repo = args.repo as string;
-      world.checkout = world.workspaceRoots.length ? h.findCheckout(repo) : undefined;
+      const choice = world.workspaceRoots.length ? await h.findCheckout(repo) : undefined;
+      world.checkout = choice?.dir;
+      const cfg = h.staleCheckout();
+      if (choice && cfg.action !== "off") {
+        const v = staleVerdict(choice.dir, await h.checkoutBehind(choice.dir), cfg);
+        if (v.line) h.log(v.line);
+        if (v.stale) world.checkoutStale = { ...v.stale, action: cfg.action };
+      }
       world.tmux = (await h.tmuxVersion().catch(() => undefined)) !== undefined;
     }
     if (reads.runs) world.runs = h.runs();

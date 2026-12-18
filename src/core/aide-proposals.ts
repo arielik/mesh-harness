@@ -105,6 +105,8 @@ export interface ProposalWorld {
   workspaceRoots: readonly string[];
   /** The checkout of the `run` repo, or undefined when there is none. */
   checkout?: string | undefined;
+  /** RL-52 REQ-CK-8: set only when the checkout is at or over the `staleCheckout` limit. */
+  checkoutStale?: { count: number; ref: string; behind: number; action: "warn" | "refuse" } | undefined;
   liveCount: number;
   maxSessions?: number | undefined;
   /** tmux answers. */
@@ -371,6 +373,8 @@ export function checkProposal(action: ProposalAction, args: Record<string, unkno
     case "run": {
       if (w.workspaceRoots.length === 0) return fail("no-workspace-roots", "this machine has no workspace roots (mesh setup --workspace)");
       if (!w.checkout) return fail("repo-unknown", `no checkout of ${nameOf(str("repo"))} under the workspace roots`);
+      const st = w.checkoutStale;
+      if (st?.action === "refuse") return fail("stale-checkout", `the checkout ${w.checkout} is ${st.count} commits behind ${st.ref} (limit ${st.behind})`);
       if (w.maxSessions !== undefined && w.liveCount >= w.maxSessions) return fail("max-sessions", `${w.liveCount} sessions are live; at most ${w.maxSessions}`);
       const prompt = args.prompt as string | undefined;
       if (prompt !== undefined && !isRunPrompt(prompt)) return fail("prompt", "the prompt is absent, or one line of at most 300 characters that starts with /");
@@ -389,7 +393,8 @@ export function checkProposal(action: ProposalAction, args: Record<string, unkno
         if (bad) return bad;
         onStep = ` on step ${titled((w.step as Step).id, (w.step as Step).title)} (this claims it)`;
       }
-      const line = `Start a new session in ${w.checkout}${onStep}${labels?.length ? ` with the labels ${labels.join(", ")}` : ""}${prompt !== undefined ? `, whose first prompt is: ${prompt}` : ""}`;
+      const behind = st ? ` (the checkout is ${st.count} commits behind ${st.ref})` : "";
+      const line = `Start a new session in ${w.checkout}${behind}${onStep}${labels?.length ? ` with the labels ${labels.join(", ")}` : ""}${prompt !== undefined ? `, whose first prompt is: ${prompt}` : ""}`;
       // The folder is part of the arguments: a confirm that finds another checkout is `stale` with `changed`.
       const stored = { repo: str("repo"), folder: w.checkout, ...(prompt !== undefined ? { prompt } : {}), ...(step !== undefined ? { step } : {}), ...(typeof args.label === "string" ? { label: args.label } : {}) };
       return ok(action, stored, line, `${w.checkout}:${step ?? ""}`);

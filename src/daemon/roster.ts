@@ -32,8 +32,8 @@ function lockPins(dir: string): Map<string, AgentPin> {
 export type GitRun = (cwd: string, args: readonly string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
 
 /**
- * The pushes this machine owes the catalog sources it has checked out (first checkout of the repo
- * id in scan order): the committed content of `<folder>/` at the remote's default branch (else
+ * The pushes this machine owes the catalog sources it has checked out (the best-ranked checkout of
+ * the repo id, RL-52 `orderCheckouts`): the committed content of `<folder>/` at the remote's default branch (else
  * HEAD), only when that commit descends from the stored one and the digest differs.
  */
 export async function catalogPushes(o: {
@@ -100,7 +100,8 @@ export async function catalogPushes(o: {
 }
 
 /**
- * The agent files of remote-backed checkouts (first checkout of a repo id wins):
+ * The agent files of remote-backed checkouts (the best-ranked checkout of a repo id wins: the
+ * list is in RL-52 `orderCheckouts` order):
  * `.claude/agents/*.md` then `.opencode/agent/*.md`, names sorted, at most AGENT_REPORT_MAX.
  */
 export function scanAgents(checkouts: readonly { dir: string; repo: Repo | undefined }[]): AgentReport[] {

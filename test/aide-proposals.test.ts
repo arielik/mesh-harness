@@ -8,9 +8,11 @@
 // proposal routes do not exist. The tests marked "needs RL-45" also use RL-45 code (aide-session).
 
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { AIDE, hhmm, MIN, Pr, refused, WHY } from "./helpers/proposal-kit.ts";
 import type { Json } from "./helpers/world.ts";
+import { behindBy, cloneTo, makeOrigin, tempDirs } from "./helpers/git-real.ts";
 
 let x: Pr | undefined;
 afterEach(async () => {
@@ -669,5 +671,56 @@ describe("RL-46 AC-20 the ticket check", { timeout: 60_000 }, () => {
     x.w.clock += 1000;
     await x.proposeOk("label", { session: "web", labels: ["a"] });
     expect((await x.k.aideStatus()).turnsToday).toBe(before + 1);
+  });
+});
+
+// =============================================================================================
+// RL-52 AC-13 and AC-18 (docs/specs/RL-52.md): a `run` proposal names the checkout that the
+// daemon's own chooser picks (the kit option `realChooser`: no `findCheckout` dep, real clones
+// `v6worktree/<repo>` and `<repo>` under a temporary root). Written from the spec only.
+// =============================================================================================
+
+describe("RL-52 AC-13 a run proposal names the best checkout", { timeout: 60_000 }, () => {
+  it("RL-52 AC-13 vpc-node-agent: the line names <root>/vpc-node-agent, not v6worktree; AC-18 a new clone is named at once", async () => {
+    // `vpc-node-agent` as in the bug report: `v6worktree` sorts before it.
+    x = await Pr.start({ realChooser: true, realRepo: "vpc-node-agent" });
+    const real = x.real as NonNullable<Pr["real"]>;
+    const p = await line(x, "run", { repo: "vpc-node-agent" }, `Start a new session in ${real.main}`);
+    expect(p.args.folder).toBe(real.main);
+    expect(p.line).not.toContain(real.old);
+    // AC-18: a clone made now is chosen at once (no rescan wait).
+    const o2 = makeOrigin(real.temp(), "svc2", 2);
+    const svc2 = cloneTo(o2.origin, join(real.root, "svc2"), "svc2");
+    const q = await line(x, "run", { repo: "svc2" }, `Start a new session in ${svc2}`);
+    expect(q.args.folder).toBe(svc2);
+  });
+
+  it("RL-52 AC-13 a stale checkout and the default action: the line says how far behind; the stored folder is the same", async () => {
+    x = await Pr.start({ realChooser: true });
+    const real = x.real as NonNullable<Pr["real"]>;
+    behindBy(real.main, 250);
+    const p = await line(x, "run", { repo: "svc" }, `Start a new session in ${real.main} (the checkout is 250 commits behind origin/main)`);
+    expect(p.args.folder).toBe(real.main);
+    await x.stop();
+    x = undefined;
+    // No workspace roots: no-workspace-roots first, also with a valid checkouts map.
+    const t = tempDirs();
+    try {
+      const o = makeOrigin(t.make(), "svc", 1);
+      const kept = cloneTo(o.origin, join(t.make(), "svc"), "svc");
+      x = await Pr.start({ realChooser: true, roots: [], config: { checkouts: { svc: kept } } });
+      refused(await x.propose("run", { repo: "svc" }), "proposal-precondition:no-workspace-roots");
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it("RL-52 AC-13 a stale checkout and action refuse: the check fails stale-checkout", async () => {
+    x = await Pr.start({ realChooser: true, config: { staleCheckout: { behind: 200, action: "refuse" } } });
+    const real = x.real as NonNullable<Pr["real"]>;
+    behindBy(real.main, 250);
+    const r = await x.propose("run", { repo: "svc" });
+    refused(r, "proposal-precondition:stale-checkout");
+    expect(r.text).toContain(`the checkout ${real.main} is 250 commits behind origin/main (limit 200)`);
   });
 });

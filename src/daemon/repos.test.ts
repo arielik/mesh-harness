@@ -177,3 +177,111 @@ describe("AC-14 scanRepos", () => {
     expect(spawned).toEqual([]);
   });
 });
+
+// =============================================================================================
+// RL-52 (docs/specs/RL-52.md): the scan facts (AC-1), the ranking (AC-2) and the scan order
+// (AC-8). Written from the spec only. The new exports are read at run time, so a missing export
+// fails each test here (never skipped). No process is spawned (the mock above).
+// =============================================================================================
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- exports of RL-52, read at run time
+type Any = any;
+const rl52 = async (name: string): Promise<Any> => {
+  const m = (await import("./repos.ts")) as Record<string, unknown>;
+  expect(m[name], `src/daemon/repos.ts exports ${name}`).toBeTypeOf("function");
+  return m[name];
+};
+
+describe("RL-52 AC-1 findCheckouts gives depth and worktree", () => {
+  it("RL-52 AC-1 depth 0 for a root that is a checkout, 1 and 2 below a root, worktree only for the .git file", async () => {
+    const { findCheckouts } = await import("./repos.ts");
+    const at0 = findCheckouts([join(T, "one")]) as Any[];
+    expect(at0).toHaveLength(1);
+    expect(at0[0]).toMatchObject({ dir: join(T, "one"), depth: 0, worktree: false });
+    const all = findCheckouts([T]) as Any[];
+    const by = (d: string) => all.find((c) => c.dir === d);
+    expect(by(join(T, "one"))).toMatchObject({ depth: 1, worktree: false });
+    expect(by(join(T, "g", "two"))).toMatchObject({ depth: 2, worktree: false });
+    expect(by(join(T, "wt"))).toMatchObject({ depth: 1, worktree: true });
+    expect(all.filter((c) => c.worktree === true).map((c) => c.dir)).toStrictEqual([join(T, "wt")]);
+    for (const c of all) {
+      expect(typeof c.depth, c.dir).toBe("number");
+      expect(typeof c.worktree, c.dir).toBe("boolean");
+    }
+    expect(spawned).toEqual([]);
+  });
+});
+
+describe("RL-52 AC-2 rankCheckouts", () => {
+  const VNA = { id: "github.com/team/vpc-node-agent", name: "vpc-node-agent" };
+  const f = (dir: string, depth: number, order: number, o: Record<string, unknown> = {}) => ({ dir, repo: VNA, depth, worktree: false, order, ...o });
+  const best = async (cs: Any[]) => ((await rl52("rankCheckouts"))(cs) as Any[])[0]?.dir;
+
+  it("RL-52 AC-2 the observed case: /w/vpc-node-agent beats /w/v6worktree/vpc-node-agent", async () => {
+    const cs = [f("/w/v6worktree/vpc-node-agent", 2, 0), f("/w/vpc-node-agent", 1, 1)];
+    const rank = await rl52("rankCheckouts");
+    const out = rank(cs) as Any[];
+    expect(out.map((c) => c.dir)).toStrictEqual(["/w/vpc-node-agent", "/w/v6worktree/vpc-node-agent"]);
+    // A new array: the input keeps its order.
+    expect(out).not.toBe(cs);
+    expect(cs.map((c) => c.dir)).toStrictEqual(["/w/v6worktree/vpc-node-agent", "/w/vpc-node-agent"]);
+  });
+
+  it("RL-52 AC-2 a main checkout at depth 2 beats a worktree at depth 1 and a non-main folder at depth 1", async () => {
+    expect(await best([f("/w/wt/vpc-node-agent", 1, 0, { worktree: true }), f("/w/x/vpc-node-agent", 2, 1)])).toBe("/w/x/vpc-node-agent");
+    expect(await best([f("/w/vpc-node-agent-wt-x", 1, 0), f("/w/x/vpc-node-agent", 2, 1)])).toBe("/w/x/vpc-node-agent");
+  });
+
+  it("RL-52 AC-2 isMainCheckout: the name in lower case, and not a worktree", async () => {
+    const isMain = await rl52("isMainCheckout");
+    expect(isMain(f("/w/VPC-Node-Agent", 1, 0))).toBe(true);
+    expect(isMain(f("/w/vpc-node-agent", 1, 0, { worktree: true }))).toBe(false);
+    expect(isMain(f("/w/vpc-node-agent-wt-x", 1, 0))).toBe(false);
+    expect(await best([f("/w/a/vpc-node-agent-wt", 1, 0), f("/w/b/VPC-Node-Agent", 2, 1)])).toBe("/w/b/VPC-Node-Agent");
+  });
+
+  it("RL-52 AC-2 equal main flag and depth: the newer headTime wins, and one with headTime beats one without", async () => {
+    expect(await best([f("/w/a/vpc-node-agent", 2, 0, { headTime: 100 }), f("/w/b/vpc-node-agent", 2, 1, { headTime: 200 })])).toBe("/w/b/vpc-node-agent");
+    expect(await best([f("/w/a/vpc-node-agent", 2, 0), f("/w/b/vpc-node-agent", 2, 1, { headTime: 1 })])).toBe("/w/b/vpc-node-agent");
+    // The time does not beat the depth.
+    expect(await best([f("/w/a/b/vpc-node-agent", 2, 0, { headTime: 999 }), f("/w/vpc-node-agent", 1, 1, { headTime: 1 })])).toBe("/w/vpc-node-agent");
+  });
+
+  it("RL-52 AC-2 all keys equal: scan order; mapped beats all", async () => {
+    expect(await best([f("/w/b/vpc-node-agent", 2, 1, { headTime: 5 }), f("/w/a/vpc-node-agent", 2, 0, { headTime: 5 })])).toBe("/w/a/vpc-node-agent");
+    expect(await best([f("/w/vpc-node-agent", 1, 0, { headTime: 9 }), f("/w/a/b/old-wt", 2, 1, { worktree: true, mapped: true, headTime: 1 })])).toBe("/w/a/b/old-wt");
+  });
+});
+
+describe("RL-52 AC-8 orderCheckouts", () => {
+  const SVC = { id: "example.org/team/svc", name: "svc" };
+  const OTH = { id: "example.org/team/oth", name: "oth" };
+  const c = (dir: string, repo: Any, depth: number, worktree = false) => ({ dir, repo, depth, worktree });
+
+  it("RL-52 AC-8 the best checkout first for its repo, stable, the checkouts with no repo last in scan order, no process", async () => {
+    const order = await rl52("orderCheckouts");
+    const found = [
+      c("/w/a-norepo", undefined, 1),
+      c("/w/oth", OTH, 1),
+      c("/w/svc-wt-1", SVC, 1, true),
+      c("/w/v6worktree/svc", SVC, 2),
+      c("/w/svc", SVC, 1),
+      c("/w/x/svc-wt", SVC, 2, true),
+      c("/w/z-norepo", undefined, 1),
+      c("/w/y/svc-copy", SVC, 2),
+    ];
+    const out = order(found, new Set<string>()) as Any[];
+    expect(out).toHaveLength(found.length);
+    expect(new Set(out.map((x) => x.dir))).toStrictEqual(new Set(found.map((x) => x.dir)));
+    const svc = out.filter((x) => x.repo?.id === SVC.id).map((x) => x.dir);
+    // main d1, main d2, then non-main d1, then non-main d2 in scan order (stable).
+    expect(svc).toStrictEqual(["/w/svc", "/w/v6worktree/svc", "/w/svc-wt-1", "/w/x/svc-wt", "/w/y/svc-copy"]);
+    expect(out.slice(-2).map((x) => x.dir)).toStrictEqual(["/w/a-norepo", "/w/z-norepo"]);
+    // The first checkout of each repo id is the best one (what scanAgents and catalogPushes take).
+    expect(out.find((x) => x.repo?.id === SVC.id)?.dir).toBe("/w/svc");
+    // A mapped folder comes first for its repo.
+    const mapped = order(found, new Set(["/w/x/svc-wt"])) as Any[];
+    expect(mapped.find((x) => x.repo?.id === SVC.id)?.dir).toBe("/w/x/svc-wt");
+    expect(spawned).toEqual([]);
+  });
+});

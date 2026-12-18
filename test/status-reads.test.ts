@@ -7,6 +7,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderView } from "../src/core/aide-views.ts";
 import { age } from "../src/core/fleet.ts";
 import { hubOpenApi } from "../src/protocol/index.ts";
 import { HOUR, MIN, NOW } from "./helpers/attention-kit.ts";
@@ -561,5 +562,31 @@ describe("RL-43 AC-16 since, ready and labels", { timeout: 120_000 }, () => {
     expect(a.authored).toContain(`step:${G2}.gate`);
     expect(a.authored).not.toContain(`step:${G2}.pause`);
     expect(new Set(a.authored).size).toBe(a.authored.length);
+  });
+});
+
+// =============================================================================================
+// RL-52 AC-11 (docs/specs/RL-52.md REQ-CK-6): the local line of the `runs` view names the checkout
+// and its HEAD, and how far behind a stale checkout is. Written from the spec only.
+// =============================================================================================
+
+describe("RL-52 AC-11 the runs view names the checkout", () => {
+  it("RL-52 AC-11 from <checkout> @<7 chars>, the behind text only when stale, and a run file of 0.1.71", () => {
+    const now = 1_800_000_000_000;
+    const at = now - 5 * MIN;
+    const sha = "abcdef0123456789abcdef0123456789abcdef01";
+    const local = [
+      { step: "G1.a", state: "running", startedAt: at, repo: "svc", checkout: "/w/svc", baseCommit: sha, checkoutPick: { why: "main", candidates: 2, behind: 250, ref: "origin/main", stale: true } },
+      { step: "G1.b", state: "queued", acceptedAt: at, repo: "svc", checkout: "/w/svc", checkoutPick: { why: "only", candidates: 1 } },
+      { step: "G1.c", state: "running", startedAt: at, repo: "svc", checkout: "/w/svc", baseCommit: sha },
+      { step: "G1.d", state: "running", startedAt: at, repo: "svc", checkout: "/w/svc", baseCommit: sha, checkoutPick: { why: "main", candidates: 2, behind: 3, ref: "origin/main", stale: false } },
+    ];
+    const text = renderView("runs", { local, hub: { runs: [] } }, { now, limit: 50 }).text;
+    const rows = text.split("\n");
+    expect(rows).toContain("G1.a running 5m svc from /w/svc @abcdef0 (250 behind origin/main)");
+    expect(rows).toContain("G1.b queued 5m svc from /w/svc");
+    expect(rows).toContain("G1.c running 5m svc from /w/svc @abcdef0");
+    expect(rows).toContain("G1.d running 5m svc from /w/svc @abcdef0");
+    expect(text.match(/behind/g) ?? []).toHaveLength(1);
   });
 });
