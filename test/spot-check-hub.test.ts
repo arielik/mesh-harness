@@ -480,9 +480,10 @@ describe("RL-18 AC-08 health", { timeout: 120_000 }, () => {
     const G = (await pk.fireOk("ann", p1)).goal as string;
     await k.raise(ann, `${G}.audit`, [item("X"), item("Y"), item("Z")]);
     await k.agentDispose(ann, `${G}.validate`, [disp(fpOf("X"), "accepted"), disp(fpOf("Y"), "dismissed"), disp(fpOf("Z"), "confirmed")]);
-    await k.k.claim(ann, `${G}.debrief`);
-    await k.personDispose(ann, `${G}.debrief`, fpOf("Y"), "confirmed");
-    await k.revert(ann, `${G}.debrief`, fpOf("Y"));
+    // RL-51: the validator decided X, so the hub split the debrief; Y and Z wait in its residual debrief.
+    await k.k.claim(ann, `${G}.debrief-rest`);
+    await k.personDispose(ann, `${G}.debrief-rest`, fpOf("Y"), "confirmed");
+    await k.revert(ann, `${G}.debrief-rest`, fpOf("Y"));
     // A trial goal of p1 with one agent decision.
     const GT = (await pk.act("ann", p1, "fire", { trial: true })).json.slot.goal as string;
     await k.raise(ann, `${GT}.audit`, [item("T")]);

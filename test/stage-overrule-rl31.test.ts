@@ -122,7 +122,9 @@ describe("RL-31 AC-03 after filing, and the filer files an overruled accept", { 
     const { v, R } = await world();
     await v.deputy(R, [acc(I1)]);
     await v.decide(R, [def(I2, dayOf(v.w.clock, 1)), acc(I3)]);
-    await v.file(R, [I1, I3]);
+    // RL-51: the deputy decided only I1, so the hub split the review: file files I1, file-rest files I3.
+    await v.file(R, [I1]);
+    await v.file(R, [I3], `${R.F}-rest`);
     expect((await v.item(I1)).link).toBe(`https://tracker.example/${I1}`);
     const cag = await v.cag();
     const F = ((await v.k.goalView(cag?.id as string)).steps as Json[]).find((s) => s.finding?.fp === I1) as Json;

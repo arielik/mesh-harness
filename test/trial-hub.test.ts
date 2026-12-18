@@ -171,8 +171,9 @@ describe("RL-11 AC-10 statistics", { timeout: 90_000 }, () => {
     k.tick();
     await k.agentDispose(ann, `${N}.validate`, [disp(N1, "accepted"), disp(N2, "dismissed")], checker);
     k.tick();
-    await k.k.claim(ann, `${N}.debrief`);
-    await k.personDispose(ann, `${N}.debrief`, N2, "confirmed");
+    // RL-51: C decided N1, so the hub split the debrief; N2 waits in its residual debrief.
+    await k.k.claim(ann, `${N}.debrief-rest`);
+    await k.personDispose(ann, `${N}.debrief-rest`, N2, "confirmed");
     // M (normal): K raises X; C dismisses X.
     const M = await k.goal(ann, [P.audit(), P.validate({ may_set: ["accepted", "dismissed"] })]);
     k.at(NOW - 4 * DAY);
@@ -193,10 +194,11 @@ describe("RL-11 AC-10 statistics", { timeout: 90_000 }, () => {
     k.tick();
     await k.agentDispose(ann, `${T}.validate`, [disp(T1, "dismissed"), disp(T2, "accepted")], checker);
     k.tick();
-    await k.k.claim(ann, `${T}.debrief`);
-    await k.personDispose(ann, `${T}.debrief`, T1, "confirmed");
+    // RL-51: C decided T2, so the hub split the debrief; T1 and X wait in its residual debrief.
+    await k.k.claim(ann, `${T}.debrief-rest`);
+    await k.personDispose(ann, `${T}.debrief-rest`, T1, "confirmed");
     at.T = k.tick();
-    await k.personDispose(ann, `${T}.debrief`, X, "dismissed");
+    await k.personDispose(ann, `${T}.debrief-rest`, X, "dismissed");
     // T2 (trial): only a run of K@H2.
     const T2g = (await pk.act("ann", runT.id as string, "fire", { trial: true })).json.slot;
     expect(T2g.state, JSON.stringify(T2g)).toBe("fired");
