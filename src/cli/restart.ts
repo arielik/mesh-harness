@@ -39,7 +39,10 @@ export type PromptState =
 
 /** §4.3.2: read a pane capture (`capturePane` text). Pure; tested on fixtures in src/cli/fixtures/rl57/. */
 export function parsePrompt(screen: string): PromptState {
-  const lines = screen.split("\n").map((l) => l.replace(/\s+$/, ""));
+  // A capture may carry colour codes (`capture-pane -e`): the layout is read without them; they are
+  // kept only to tell Claude's dim suggested prompt from text the person typed.
+  const raw = screen.split("\n");
+  const lines = raw.map((l) => stripSgr(l).replace(/\s+$/, ""));
   const isRule = (l: string) => /^\s*─{4,}/.test(l);
   const isPrompt = (l: string) => /^\s*❯/.test(l);
   // The last input box: two rule lines with a `❯` line between them.
@@ -74,6 +77,8 @@ export function parsePrompt(screen: string): PromptState {
   // Vim editor mode in NORMAL: the box reads empty but typed keys are vim commands (review r3 N1).
   if (/^\s*-- NORMAL --/m.test(below)) return { kind: "vim-normal" };
   const inside = lines.slice(box.prompt, box.bottom);
+  // Claude draws a suggested next prompt dim (SGR 2) in an empty box; only undimmed text is a draft.
+  if (raw.slice(box.prompt, box.bottom).every((l, i) => !undimmedText(i === 0 ? l.replace(/^.*?❯/, "") : l))) return { kind: "empty" };
   const text = inside
     .map((l, i) => (i === 0 ? l.replace(/^\s*❯/, "") : l).trim())
     .filter((l) => l !== "")
@@ -82,6 +87,29 @@ export function parsePrompt(screen: string): PromptState {
   if (resume(inside.join("\n"))) return { kind: "resume-question" };
   if (/^\d+\.\s/.test(text) || menu(inside.join("\n"))) return { kind: "dialog" };
   return text === "" ? { kind: "empty" } : { kind: "draft", text };
+}
+
+/** SGR escape sequences (`ESC [ … m`). */
+const SGR = /\x1b\[([0-9;]*)m/g;
+
+/** A line without its SGR codes. */
+function stripSgr(l: string): string {
+  return l.replace(SGR, "");
+}
+
+/** Whether a line (with SGR codes) has visible text that is not dim. */
+function undimmedText(l: string): boolean {
+  let dim = false;
+  let at = 0;
+  for (const m of l.matchAll(SGR)) {
+    if (!dim && l.slice(at, m.index).trim() !== "") return true;
+    for (const p of (m[1] === "" ? "0" : m[1] ?? "0").split(";")) {
+      if (p === "2") dim = true;
+      else if (p === "0" || p === "22" || p === "") dim = false;
+    }
+    at = (m.index ?? 0) + m[0].length;
+  }
+  return !dim && l.slice(at).trim() !== "";
 }
 
 /** How many lines above the input box `parsePrompt` looks for a running turn's spinner. */
@@ -308,7 +336,7 @@ async function restartSteps(s: Session, deps: RestartDeps): Promise<RestartResul
   // 2. The prompt must be empty: a draft would be sent with `/exit` appended. A pane in copy mode
   // would take the keys itself (review r2 N1).
   if (await paneInMode(pane, tmux)) return refuse("copy-mode");
-  const prompt = parsePrompt(await capturePane(pane, tmux));
+  const prompt = parsePrompt(await capturePane(pane, tmux, true));
   if (prompt.kind === "draft") return refuse("draft");
   if (prompt.kind === "busy") return refuse("busy");
   if (prompt.kind === "vim-normal") return refuse("vim-normal");

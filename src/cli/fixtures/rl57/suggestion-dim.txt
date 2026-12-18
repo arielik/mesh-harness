@@ -1,0 +1,6 @@
+  some answer text
+
+────────────────────────────────────────
+[39m❯ [2mcheck the ingest run picked up the missing commits[0m
+────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

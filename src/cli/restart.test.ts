@@ -298,6 +298,15 @@ describe("RL-57 prompt parser on pane captures (REQ-R-10, REQ-R-15)", () => {
     expect(parsePrompt("user@host:~$ \n")).toEqual({ kind: "unknown" });
   });
 
+  it("test_RL57_R10_parsePrompt_suggestion: Claude's dim suggested prompt is empty, undimmed text is a draft (real captures, capture-pane -e)", () => {
+    expect(parsePrompt(fixture("suggestion-dim.txt"))).toEqual({ kind: "empty" });
+    expect(parsePrompt(fixture("draft-escaped.txt"))).toEqual({ kind: "draft", text: 'in the past i wasnt facing this "[Pasted text #1 +9 lines]" how can i properly fix this ?' });
+    // Dim then normal text on one line: the normal part is typed text.
+    const e = String.fromCharCode(27);
+    const rule = "─".repeat(40);
+    expect(parsePrompt([rule, `❯ ${e}[2mhint${e}[22m typed`, rule].join("\n"))).toEqual({ kind: "draft", text: "hint typed" });
+  });
+
   it("test_RL57_R10_parsePrompt_last_box: only the last box counts; a menu under it wins", () => {
     const rule = "─".repeat(40);
     const box = (t: string) => [rule, "❯ " + t, rule].join("\n");

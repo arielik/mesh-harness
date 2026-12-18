@@ -234,8 +234,9 @@ export async function tmuxVersion(o: TmuxOpts = {}): Promise<string | undefined>
   return r.code === 0 && v ? v : undefined;
 }
 
-export async function capturePane(pane: string, o: TmuxOpts = {}): Promise<string> {
-  return (await tmux(o, ["capture-pane", "-p", "-t", pane])).stdout;
+/** The visible text of a pane; `escapes` keeps the colour and attribute codes (`capture-pane -e`). */
+export async function capturePane(pane: string, o: TmuxOpts = {}, escapes = false): Promise<string> {
+  return (await tmux(o, ["capture-pane", "-p", ...(escapes ? ["-e"] : []), "-t", pane])).stdout;
 }
 
 export async function killServer(o: TmuxOpts = {}): Promise<void> {
