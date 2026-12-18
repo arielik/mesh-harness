@@ -148,3 +148,6 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
   B-p2b and Phase 3 B-p3a). RL-50 `stage-caps-s2` (`feat/stage-caps-s2`) and RL-51 `debrief-split`
   (`feat/debrief-split`), run `wf_703637ee-ed4`; release together as 0.1.71, hub first; send mesh-ai the
   tag, the feature names and the residual-step contract.
+- RL-50 diff APPROVED r1, RL-51 diff APPROVED r2 (minors fixed). v0.1.71 landed a2315a8 (2026-12-18), CI
+  and release green; handed off to mesh-ai with the feature names and the RL-51 gateway contract,
+  plus two musts: always send `may_decide` on a Deputy stage; change `deputy-rows-land.mjs` (point 8).
