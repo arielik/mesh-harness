@@ -177,3 +177,8 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
 - Owner 2026-12-18: fix follow-ups 1-8 as one release (RL-53, `feat/aide-followups`, 0.1.73); in parallel
   the guide "standalone or joined to a team hub" (`feat/docs-solo-team`) and a Claude doc for an
   internal colleague who joins the team mesh through Kanidm. Run `wf_184bb652-1fb`.
+- Main moved meanwhile (another session): v0.1.73 RL-53 aide scope, v0.1.74 RL-54 watch a run (hub
+  schema 16). My follow-ups spec became RL-55; diff r4 M1 (merge with main) closed by the merge 745478a.
+  v0.1.75 landed a2971c4 (RL-55 + the guide `docs/guide/standalone-or-team.md`), CI and release green,
+  handed off (hub first). Join guide for colleagues: the Claude doc "Join the team mesh"
+  (https://claude.ai/artifact/2TGUaVZaGkzf11GNL9rwMr, private to the owner).
