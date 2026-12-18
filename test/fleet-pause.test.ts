@@ -101,10 +101,11 @@ describe("AC-01 rights", { timeout: 30_000 }, () => {
 describe("AC-02 act-for keeps admin on the fleet routes only", { timeout: 30_000 }, () => {
   it("test_AC02_unit_hub_api", () => {
     const admin = HUB_API.filter((r) => r.onBehalfOfRoles?.includes("admin")).map((r) => `${r.method} ${r.path}`);
-    // RL-31 adds the overrule and the decider lift (REQ-OVR-1, REQ-SUSP-3).
-    expect(admin.sort()).toStrictEqual(["POST /v1/deciders/lift", "POST /v1/fleet/pause", "POST /v1/fleet/resume", "POST /v1/steps/:id/dispositions/overrule"]);
+    // RL-31 adds the overrule and the decider lift (REQ-OVR-1, REQ-SUSP-3); RL-54 the run activity read.
+    expect(admin.sort()).toStrictEqual(["GET /v1/steps/:id/activity", "POST /v1/deciders/lift", "POST /v1/fleet/pause", "POST /v1/fleet/resume", "POST /v1/steps/:id/dispositions/overrule"]);
     for (const r of HUB_API.filter((x) => x.onBehalfOfRoles?.includes("admin"))) {
-      expect(r).toMatchObject({ rule: "member", scope: r.path.startsWith("/v1/fleet/") ? "fleet:pause" : "goals:decide", onBehalfOf: true, onBehalfOfRequired: true });
+      const scope = r.path.startsWith("/v1/fleet/") ? "fleet:pause" : r.method === "GET" ? "goals:read" : "goals:decide";
+      expect(r).toMatchObject({ rule: "member", scope, onBehalfOf: true, onBehalfOfRequired: true });
     }
     const svc = { config: { url: "http://127.0.0.1:1" } } as unknown as HubService;
     const served = createApp(svc).routes.filter((r) => r.onBehalfOfRoles?.includes("admin")).map((r) => `${r.method} ${r.path}`);
@@ -237,13 +238,13 @@ describe("AC-17 migration", { timeout: 60_000 }, () => {
   }
 
   it("test_AC17_schema12_sqlite", async () => {
-    expect(HubStore.SCHEMA_VERSION).toBe(15);
+    expect(HubStore.SCHEMA_VERSION).toBe(16);
     const path = file();
     const old = await openSyncDb(path, HUB_MIGRATIONS.slice(0, 12));
     old.close();
     const s = await HubStore.open(path);
     try {
-      expect(await s.schemaVersion()).toBe(15);
+      expect(await s.schemaVersion()).toBe(16);
       expect(await s.getFleetPause()).toBeUndefined();
       await s.setFleetPause({ since: 1, by: "root", reason: "r", held: ["G1.a"], skipped: 2, missed: 1 }, 5);
       expect(await s.getFleetPause()).toStrictEqual({ since: 1, by: "root", reason: "r", held: ["G1.a"], skipped: 2, missed: 1 });
@@ -264,7 +265,7 @@ describe("AC-17 migration", { timeout: 60_000 }, () => {
     await copyHubToPostgres(path, url);
     const pg = await HubStore.open(url);
     try {
-      expect(await pg.schemaVersion()).toBe(15);
+      expect(await pg.schemaVersion()).toBe(16);
       expect(await pg.getFleetPause()).toStrictEqual(row);
     } finally {
       await pg.close();

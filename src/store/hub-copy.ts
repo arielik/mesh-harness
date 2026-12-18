@@ -49,6 +49,9 @@ export const TABLES: readonly { name: string; identity?: string }[] = [
   { name: "alert_episode" },
   // RL-28: goal members.
   { name: "goal_member" },
+  // RL-54: run records and their activity.
+  { name: "run_record" },
+  { name: "run_activity" },
 ];
 
 /** BLOB columns (RL-1 artifact content) go to Postgres bytea as Buffers. */

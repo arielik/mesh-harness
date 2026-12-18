@@ -130,6 +130,13 @@ export const HUB_MIGRATIONS: readonly string[] = [
      AND json_extract(g.value, '$.spotCheck') IS NULL
      AND json_extract(g.value, '$.sink') IS NULL
      AND EXISTS (SELECT 1 FROM json_each(u.roles) WHERE value = 'member');`,
+  // RL-54: one record per headless run of a step, and its activity entries (newest 500 kept).
+  `CREATE TABLE IF NOT EXISTS run_record (step TEXT NOT NULL, run_id TEXT NOT NULL, goal TEXT NOT NULL, machine TEXT,
+     started_at INTEGER NOT NULL, finished_at INTEGER, max_seq INTEGER NOT NULL DEFAULT -1, dropped INTEGER NOT NULL DEFAULT 0,
+     PRIMARY KEY (step, run_id));
+   CREATE INDEX IF NOT EXISTS run_record_started ON run_record (started_at);
+   CREATE TABLE IF NOT EXISTS run_activity (step TEXT NOT NULL, run_id TEXT NOT NULL, seq INTEGER NOT NULL, value TEXT NOT NULL,
+     PRIMARY KEY (step, run_id, seq));`,
 ];
 
 /**
@@ -227,6 +234,12 @@ export const HUB_MIGRATIONS_PG: readonly string[] = [
      AND NOT (g.value::jsonb ? 'calibration') AND NOT (g.value::jsonb ? 'spotCheck') AND NOT (g.value::jsonb ? 'sink')
      AND u.roles::jsonb ? 'member'
    ON CONFLICT DO NOTHING;`,
+  `CREATE TABLE IF NOT EXISTS run_record (step TEXT NOT NULL, run_id TEXT NOT NULL, goal TEXT NOT NULL, machine TEXT,
+     started_at BIGINT NOT NULL, finished_at BIGINT, max_seq BIGINT NOT NULL DEFAULT -1, dropped BIGINT NOT NULL DEFAULT 0,
+     PRIMARY KEY (step, run_id));
+   CREATE INDEX IF NOT EXISTS run_record_started ON run_record (started_at);
+   CREATE TABLE IF NOT EXISTS run_activity (step TEXT NOT NULL, run_id TEXT NOT NULL, seq BIGINT NOT NULL, value TEXT NOT NULL,
+     PRIMARY KEY (step, run_id, seq));`,
 ];
 
 /**
@@ -252,6 +265,21 @@ export interface AlertEpisodeRow {
   resolvedAt?: number | undefined;
   /** Every firing and reminder notice of the episode. */
   notices: { machine: string; message: number }[];
+}
+
+/** RL-54: the hub's record of one headless run of a step. */
+export interface RunRecordRow {
+  step: string;
+  runId: string;
+  goal: string;
+  /** The machine of the `started` report's caller; null for a token with no machine. */
+  machine: string | null;
+  startedAt: number;
+  finishedAt?: number | undefined;
+  /** The highest stored `seq` (-1: none yet). */
+  maxSeq: number;
+  /** Entries deleted to keep the newest MAX_RUN_ACTIVITY. */
+  dropped: number;
 }
 
 /** RL-14: one session's state time on one step, as stored. */
@@ -343,6 +371,8 @@ export interface MachineRow {
   runStop?: boolean;
   /** RL-32: its daemon guards a run's pushes (`run-push`). */
   runPush?: boolean;
+  /** RL-54: its daemon pushes its runs' activity. */
+  runActivity?: boolean;
   /** RL-48 REQ-PIN-1: the aide pin of its person is on this row (the hub's clock at the claim or the move). */
   aide?: { since: number };
 }
@@ -357,6 +387,7 @@ export interface MachineFacts {
   teamOffers?: boolean | undefined;
   runStop?: boolean | undefined;
   runPush?: boolean | undefined;
+  runActivity?: boolean | undefined;
 }
 
 export interface HubSession {
@@ -458,7 +489,7 @@ type MachineDbRow = {
   extra?: string | null;
 };
 /** The JSON column `machine.extra`: per-machine facts beyond the indexed columns. */
-type MachineExtra = { repos?: Repo[]; reposAt?: number; labels?: string[]; accept?: string[]; headless?: boolean; remoteStop?: boolean; teamOffers?: boolean; runStop?: boolean; runPush?: boolean; aide?: { since: number } };
+type MachineExtra = { repos?: Repo[]; reposAt?: number; labels?: string[]; accept?: string[]; headless?: boolean; remoteStop?: boolean; teamOffers?: boolean; runStop?: boolean; runPush?: boolean; runActivity?: boolean; aide?: { since: number } };
 const machineExtra = (raw: string | null | undefined): MachineExtra => (raw ? (JSON.parse(raw) as MachineExtra) : {});
 const machineFrom = (r: MachineDbRow): MachineRow => {
   const x = machineExtra(r.extra);
@@ -480,6 +511,7 @@ const machineFrom = (r: MachineDbRow): MachineRow => {
     ...(typeof x.teamOffers === "boolean" ? { teamOffers: x.teamOffers } : {}),
     ...(typeof x.runStop === "boolean" ? { runStop: x.runStop } : {}),
     ...(typeof x.runPush === "boolean" ? { runPush: x.runPush } : {}),
+    ...(typeof x.runActivity === "boolean" ? { runActivity: x.runActivity } : {}),
     ...(typeof x.aide?.since === "number" ? { aide: { since: x.aide.since } } : {}),
   };
 };
@@ -707,7 +739,7 @@ export class HubStore {
    * so two syncs of one machine never lose each other's keys. A sync never changes the labels (MM-2).
    */
   async touchMachine(id: string, now: number, counts: Record<string, number>, facts?: MachineFacts): Promise<void> {
-    const consent = facts?.remoteStop !== undefined || facts?.teamOffers !== undefined || facts?.runStop !== undefined || facts?.runPush !== undefined;
+    const consent = facts?.remoteStop !== undefined || facts?.teamOffers !== undefined || facts?.runStop !== undefined || facts?.runPush !== undefined || facts?.runActivity !== undefined;
     if (facts?.share === undefined && facts?.repos === undefined && facts?.accept === undefined && facts?.headless === undefined && !consent) {
       await this.db.run("UPDATE machine SET last_seen = ?, counts = ? WHERE id = ?", now, json(counts), id);
       return;
@@ -723,6 +755,7 @@ export class HubStore {
       if (facts.teamOffers !== undefined) x = { ...x, teamOffers: facts.teamOffers };
       if (facts.runStop !== undefined) x = { ...x, runStop: facts.runStop };
       if (facts.runPush !== undefined) x = { ...x, runPush: facts.runPush };
+      if (facts.runActivity !== undefined) x = { ...x, runActivity: facts.runActivity };
       const extra = facts.repos !== undefined || facts.accept !== undefined || facts.headless !== undefined || consent ? json(x) : r.extra;
       await this.db.run("UPDATE machine SET last_seen = ?, counts = ?, share = COALESCE(?, share), extra = ? WHERE id = ?", now, json(counts), facts.share ?? null, extra, id);
     });
@@ -1680,6 +1713,87 @@ export class HubStore {
   async cancelMessage(id: number, now: number): Promise<boolean> {
     const r = await this.db.run("UPDATE message SET state = 'failed', method = 'cancelled', acked_at = ? WHERE id = ? AND state = 'pending'", now, id);
     return r.changes > 0;
+  }
+
+  // ---------- run records and activity (RL-54) ----------
+
+  /** The first `started` of (step, runId) makes the record; a repeat changes nothing. */
+  async addRunRecord(r: { step: string; runId: string; goal: string; machine: string | null; startedAt: number }): Promise<void> {
+    await this.db.run(
+      "INSERT INTO run_record (step, run_id, goal, machine, started_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (step, run_id) DO NOTHING",
+      r.step,
+      r.runId,
+      r.goal,
+      r.machine,
+      r.startedAt,
+    );
+  }
+
+  /** The `finished` report of a run: its first one sets `finishedAt`. */
+  async finishRunRecord(step: string, runId: string, at: number): Promise<void> {
+    await this.db.run("UPDATE run_record SET finished_at = ? WHERE step = ? AND run_id = ? AND finished_at IS NULL", at, step, runId);
+  }
+
+  /** A step's current run: its newest record. */
+  async currentRunRecord(step: string): Promise<RunRecordRow | undefined> {
+    const r = await this.db.get<{ step: string; run_id: string; goal: string; machine: string | null; started_at: number | string; finished_at: number | string | null; max_seq: number | string; dropped: number | string }>(
+      "SELECT * FROM run_record WHERE step = ? ORDER BY started_at DESC, run_id DESC LIMIT 1",
+      step,
+    );
+    if (!r) return undefined;
+    return {
+      step: r.step,
+      runId: r.run_id,
+      goal: r.goal,
+      machine: r.machine,
+      startedAt: Number(r.started_at),
+      ...(r.finished_at !== null ? { finishedAt: Number(r.finished_at) } : {}),
+      maxSeq: Number(r.max_seq),
+      dropped: Number(r.dropped),
+    };
+  }
+
+  /**
+   * Store the entries whose `seq` is above the run's stored maximum, then keep the newest `keep`;
+   * deleted entries count in `dropped`. Returns how many were stored. In one transaction.
+   */
+  async appendRunActivity(step: string, runId: string, entries: readonly { seq: number; value: unknown }[], keep: number): Promise<number> {
+    return this.tx(async () => {
+      const r = await this.db.get<{ max_seq: number | string }>(`SELECT max_seq FROM run_record WHERE step = ? AND run_id = ?${this.db.dialect.forUpdate}`, step, runId);
+      if (!r) return 0;
+      let max = Number(r.max_seq);
+      let stored = 0;
+      for (const e of [...entries].sort((a, b) => a.seq - b.seq)) {
+        if (e.seq <= max) continue;
+        await this.db.run("INSERT INTO run_activity (step, run_id, seq, value) VALUES (?, ?, ?, ?) ON CONFLICT (step, run_id, seq) DO NOTHING", step, runId, e.seq, json(e.value));
+        max = e.seq;
+        stored++;
+      }
+      if (stored === 0) return 0;
+      const total = Number((await this.db.get<{ n: number | string }>("SELECT COUNT(*) AS n FROM run_activity WHERE step = ? AND run_id = ?", step, runId))?.n ?? 0);
+      let dropped = 0;
+      if (total > keep) {
+        const cut = await this.db.get<{ seq: number | string }>("SELECT seq FROM run_activity WHERE step = ? AND run_id = ? ORDER BY seq DESC LIMIT 1 OFFSET ?", step, runId, keep - 1);
+        dropped = (await this.db.run("DELETE FROM run_activity WHERE step = ? AND run_id = ? AND seq < ?", step, runId, Number(cut?.seq ?? 0))).changes;
+      }
+      await this.db.run("UPDATE run_record SET max_seq = ?, dropped = dropped + ? WHERE step = ? AND run_id = ?", max, dropped, step, runId);
+      return stored;
+    });
+  }
+
+  /** The stored entries of a run with `seq > after`, in order, at most `limit`. */
+  async runActivity(step: string, runId: string, after: number, limit: number): Promise<unknown[]> {
+    const rows = await this.db.all<{ value: string }>("SELECT value FROM run_activity WHERE step = ? AND run_id = ? AND seq > ? ORDER BY seq LIMIT ?", step, runId, after, limit);
+    return rows.map((r) => JSON.parse(r.value) as unknown);
+  }
+
+  /** Delete the records and entries of runs finished before `finishedBefore`, or never finished and started before `startedBefore`. */
+  async pruneRunActivity(finishedBefore: number, startedBefore: number): Promise<number> {
+    return this.tx(async () => {
+      const where = "(finished_at IS NOT NULL AND finished_at < ?) OR (finished_at IS NULL AND started_at < ?)";
+      await this.db.run(`DELETE FROM run_activity WHERE EXISTS (SELECT 1 FROM run_record r WHERE r.step = run_activity.step AND r.run_id = run_activity.run_id AND (${where.replace(/finished_at/g, "r.finished_at").replace(/started_at/g, "r.started_at")}))`, finishedBefore, startedBefore);
+      return (await this.db.run(`DELETE FROM run_record WHERE ${where}`, finishedBefore, startedBefore)).changes;
+    });
   }
 
   // ---------- alert episodes (RL-25) ----------

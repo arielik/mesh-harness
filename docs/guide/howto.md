@@ -68,6 +68,8 @@ one). STEP (not shown by default) is the mesh step the session holds, `—` for 
 none. When the terminal is narrow, columns drop from the right; NAME, STATUS and AGE stay.
 
 - **⏎** jumps to the session's tmux pane. Inside tmux, `prefix + m` brings you back to the list.
+  A headless run of this machine has no pane: ⏎ opens its read-only watch view (`q` goes back;
+  `mesh watch <step>` from a shell, see [watch a headless run](concepts.md#watch-a-headless-run)).
   A Claude stopped with Ctrl+Z shows as `suspended (Ctrl+Z) in %N`: its pane shows whatever runs in
   that shell now, so ⏎ tells you to run `fg` there instead of jumping, and mesh types nothing into it.
 - **x** kills a suspended session's Claude after you press `y` (any other key cancels). Its
@@ -89,6 +91,7 @@ mesh -o name,repo,dir,status,ctx,age           # the live list with these column
 mesh say payments-web "yes, keep v1 until March"
 mesh jump payments-api
 mesh kill                                      # the suspended (Ctrl+Z) sessions
+mesh watch G17.api                             # follow a headless run's activity (read-only)
 mesh kill twin-9b                              # kill one, after a y (--yes: no question)
 mesh autopilot payments-api chain
 ```

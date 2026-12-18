@@ -1,6 +1,6 @@
 // Pure rendering of the session list (plan §9). No I/O, so it can be snapshot-tested.
 
-import { age, confirmLine, messageStage, needsLabel, offerLine, renderFleet, SESSION_STAGES, sessionStage, type SessionStage } from "../../core/index.ts";
+import { activityLine, age, confirmLine, messageStage, needsLabel, offerLine, renderFleet, SESSION_STAGES, sessionStage, type SessionStage } from "../../core/index.ts";
 import { cell, COLUMNS, cpWidth, DEFAULT_COLUMNS, fitColumns, headerCells, PICKER_FOOTER, statusWidth, textWidth, type ColumnKey, type Picker } from "./columns.ts";
 import type { AideInstruction, AideNotes, AideProposal, AideTurn, AideView } from "../client.ts";
 import { compareSemver, stripUnsafe, type DebriefSummary, type DecidedView, type FleetView, type Message, type OfferView, type PulseView, type Session, type UpdateInfo } from "../../protocol/index.ts";
@@ -530,6 +530,41 @@ export function renderGoals(goals: readonly GoalRow[], v: { width: number; heigh
   const body = lines.slice(0, room);
   while (body.length < room) body.push("");
   return [...body, ...slot, ...footer];
+}
+
+/** RL-54: the watch view of a headless run (read-only). */
+export interface WatchState {
+  step: string;
+  runId: string;
+  state: "running" | "ended" | "unknown" | "none";
+  startedAt?: number | undefined;
+  /** The run's exit, once it ended (from the daemon's run file). */
+  exit?: string | undefined;
+  turns?: number | undefined;
+  entries: { seq: number; at: number; kind: string; tool?: string | undefined; text: string }[];
+  next: number;
+  /** Follow the newest line; else show from `top`. */
+  follow: boolean;
+  top: number;
+}
+
+export const WATCH_FOOTER = "↑↓ PgUp PgDn scroll · End follow · q back · read-only: nothing you type reaches the run";
+
+/** RL-54: the lines of activity the watch view has room for (its height less header and footer). */
+export const watchRoom = (height: number, status: boolean): number => Math.max(1, height - 4 - (status ? 1 : 0));
+
+/** RL-54: the watch view: a header, the entries in order (newest at the bottom when following), the footer. Exactly `height` lines. */
+export function renderWatch(w: WatchState, v: { width: number; height: number; header: string; now: number; status?: string | undefined }): string[] {
+  const state = w.state === "ended" ? `ended${w.exit ? ` (${w.exit})` : ""}` : w.state === "unknown" ? "machine offline" : w.state;
+  const elapsed = w.startedAt !== undefined ? ` · ${age(Math.max(0, v.now - w.startedAt))}` : "";
+  const turns = w.turns !== undefined ? ` · ${w.turns} turns` : "";
+  const head = [v.header, fit(`WATCH ${w.step} · ${state}${elapsed}${turns}`, v.width), ""];
+  const room = watchRoom(v.height, v.status !== undefined);
+  const start = w.follow ? Math.max(0, w.entries.length - room) : Math.min(w.top, Math.max(0, w.entries.length - room));
+  const body = w.entries.slice(start, start + room).map((e) => fit(`  ${activityLine(e)}`, v.width));
+  if (w.entries.length === 0) body.push(w.state === "running" ? "  No activity yet." : "  No activity.");
+  while (body.length < room) body.push("");
+  return [...head, ...body.slice(0, room), ...(v.status ? [fit(v.status, v.width)] : []), fit(`${w.follow ? "" : "paused · "}${WATCH_FOOTER}`, v.width)];
 }
 
 export const PULSES_FOOTER = "p back to sessions · details: mesh pulse show <id> · fire now: mesh pulse fire <id>";

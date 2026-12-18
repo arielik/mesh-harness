@@ -1004,7 +1004,8 @@ describe("AC-37 run idempotency", { timeout: 40_000 }, () => {
     // RL-7 rule 1: the bind claim of the run's own session goes before the run-started call.
     const own = await r.sessionsOf(k.ann, run.sessionId);
     expect(own, JSON.stringify(own)).toHaveLength(1);
-    const keys = k.ann.requests.filter((q) => q.path.startsWith(`/v1/steps/${id}/`) && q.method === "POST").map((q) => `${q.path.split("/").pop()} ${q.key}`);
+    // RL-54: activity pushes carry no key (the hub stores each seq once) and are left out here.
+    const keys = k.ann.requests.filter((q) => q.path.startsWith(`/v1/steps/${id}/`) && q.method === "POST" && !q.path.endsWith("/activity")).map((q) => `${q.path.split("/").pop()} ${q.key}`);
     expect(keys).toStrictEqual([`accept offer-${msg.id}`, `claim bind:${own[0].sid}:${id}`, `run run-${run.runId}-started`, `artifacts run-${run.runId}-transcript`, `done run-${run.runId}-done`, `run run-${run.runId}-finished`]);
   });
 

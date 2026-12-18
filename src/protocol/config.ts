@@ -166,6 +166,8 @@ export const DaemonConfig = z.object({
     .object({ behind: z.number().int().min(1).max(1_000_000).default(200), action: z.enum(["warn", "refuse", "off"]).default("warn") })
     .optional()
     .catch(undefined),
+  /** RL-54: push the live activity of this machine's headless runs to the hub (the hub sees the fact); absent means true. */
+  runActivity: z.boolean().optional(),
 });
 export type DaemonConfig = z.infer<typeof DaemonConfig>;
 export type NotifyMode = "desktop" | "terminal" | "both" | "off";

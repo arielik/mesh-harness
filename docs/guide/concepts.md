@@ -368,6 +368,44 @@ raising step, how many items its record listed (`raised`) and how many of them a
 - A run whose `mesh_done` was refused (the step was released or taken) closes no round and has no
   row; it is still a `run.finished` event.
 
+## Watch a headless run
+
+RL-54 (hub feature `run-activity`, CLI feature `run-watch`). While a headless run works, its daemon
+maps the run's `stream-json` output to short entries and sends them to the hub, at most every 5 s:
+`tool` (the tool's name and one summary: the command, the file, the pattern), `text` (the agent's
+words, at most 600 characters), `error` (a tool call that failed), `status` (a retry) and `result`
+(the run's end with its turns and cost). Before an entry leaves the machine the daemon redacts
+secrets: the values of the run's own secrets, `NAME=value` where the name holds TOKEN, SECRET,
+PASSWORD, PASSWD, API_KEY, ACCESS_KEY, PRIVATE_KEY or CREDENTIAL(S) (also with a suffix, such as
+`DB_PASSWORD_PROD=`), the password of a `scheme://user:password@` URL, `Bearer` tokens, the value
+of `Authorization`, `PRIVATE-TOKEN`, `X-Api-Key` and `*-Token` headers (a scheme and its token, or
+one token that ends the value; also the JSON form `"Authorization": "Basic …"`), and in commands
+`-u user:password`, `--token`, `--password`, `--secret`, `--api-key` values and `mysql -p<password>`.
+Each becomes `[REDACTED]`; the hub redacts each entry again. Nothing is queued while the hub is
+offline: a live view has no value later, and nothing is sent before the hub has the run's
+`started` report. Only the run's machine, the step's holder or a hub admin may report a run
+`finished` (else `403`). `"runActivity": false` in `daemon.json` turns the push off
+for the machine.
+
+- **Read.** `GET /v1/steps/:id/activity?after=<seq>&limit=<1-500, default 200>` (scope
+  `goals:read`; a service MUST act for a person, whose admin role counts) answers a hub admin, the
+  goal's owner or one of its members: `{step, goal, runId, machine, state, sending, entries, next,
+  dropped}`. `state` is `none` (the step never ran headless), `running`, `ended`, or `unknown` (the
+  run's machine is offline). `sending` is false when the machine does not push. The hub keeps the
+  newest 500 entries of a run; `dropped` counts the older ones.
+- **Push.** `POST /v1/steps/:id/activity` `{runId, entries}` (1 to 100 entries) from the run's
+  machine only, for the step's current run, until 60 s after it ended: `404`, `409` (another run),
+  `403` (another machine, or the run ended). The daemon stops pushing a run on any of these.
+- **This machine.** `GET /local/activity?step=<id>` or `?run=<runId>` maps a run of this machine
+  from its own stream (it works with the hub down; `at` is the read time, `turns` is added) and
+  otherwise reads the hub's route with the daemon's login.
+- **`mesh watch <step-id | run-id> [--once] [--json]`** prints the entries
+  (`09:30:05  tool    Bash  git status`) and follows until the run ends (exit 0); `--once` prints
+  what exists. A step that never ran headless exits 1 (`<id> has no headless run`), as does a run
+  whose machine is offline.
+- **In the terminal UI**, ⏎ on a headless run's session opens the same view, read-only: ↑ ↓ PgUp
+  PgDn scroll, End follows the newest line again, q or Esc goes back. No key reaches the run.
+
 ## Profile fitting
 
 `GET /v1/profiles/:name/fit` (0.1.33; scope `goals:read`, read only) and `mesh profile fit <name>

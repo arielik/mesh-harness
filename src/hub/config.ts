@@ -99,6 +99,10 @@ export const HubConfigFile = z.object({
       retention_days: z.number().int().min(0).default(365),
     })
     .default({ max_bytes: 1_048_576, per_round: 10, retention_days: 365 }),
+  /** RL-54: days the activity of a headless run is kept after it ended. */
+  run_activity: z
+    .object({ retention_days: z.number().int().min(1).default(7) })
+    .default({ retention_days: 7 }),
   /** RL-6: dismissals of an agent hash that open a calibration goal. */
   calibration: z
     .object({ threshold: z.number().int().min(1).default(5) })
@@ -140,6 +144,8 @@ export interface HubConfig {
   blindGuard: "person" | "session";
   /** RL-1: artifact limits and retention. */
   artifacts: { maxBytes: number; perRound: number; retentionDays: number };
+  /** RL-54: run activity retention. */
+  runActivity: { retentionDays: number };
   /** RL-6: uncalibrated dismissals of an agent hash that open a calibration goal. */
   calibration: { threshold: number };
   /** RL-18: the share of eligible agent decisions sampled and the samples per agent hash per 7 days, at least; absent = off. */
@@ -214,6 +220,7 @@ export function buildHubConfig(raw: unknown, opts: { baseDir: string; env: Recor
     eventsRetentionDays: file.events_retention_days,
     blindGuard: file.blind_guard,
     artifacts: { maxBytes: file.artifacts.max_bytes, perRound: file.artifacts.per_round, retentionDays: file.artifacts.retention_days },
+    runActivity: { retentionDays: file.run_activity.retention_days },
     calibration: { threshold: file.calibration.threshold },
     ...(file.spot_checks ? { spotChecks: { rate: file.spot_checks.rate, minPerWeek: file.spot_checks.min_per_week } } : {}),
     ...(file.decider_suspend === false ? {} : { deciderSuspend: deciderSuspendOf(file.decider_suspend ?? undefined) }),

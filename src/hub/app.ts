@@ -74,6 +74,7 @@ import {
   StopRun,
   StopSession,
   HUB_FEATURES,
+  ActivityPush,
   PulseFire,
   type LoginResult,
   type ServiceScope,
@@ -620,6 +621,27 @@ export function buildRoutes(svc: HubService): Route[] {
     r("GET", "/v1/offers", "member", async (c, a) => c.json({ offers: await svc.offers(a) })),
     r("POST", "/v1/steps/:id/artifacts", "member", async (c, a) => c.json(await svc.uploadArtifact(a, param(c, "id"), await body(c, ArtifactUpload)), 201)),
     r("POST", "/v1/steps/:id/run", "member", async (c, a) => c.json(await svc.runReport(a, param(c, "id"), await body(c, RunReport)))),
+    // RL-54: a run's live activity: its machine pushes; a reader (admin, goal owner or member) reads.
+    r("POST", "/v1/steps/:id/activity", "member", async (c, a) => c.json(await svc.pushActivity(a, param(c, "id"), await body(c, ActivityPush)))),
+    forPerson(
+      r(
+        "GET",
+        "/v1/steps/:id/activity",
+        "member",
+        async (c, a) => {
+          const int = (name: string, dflt: number, min: number, max: number): number => {
+            const raw = c.req.query(name);
+            if (raw === undefined) return dflt;
+            const n = /^\d{1,15}$/.test(raw) ? Number(raw) : NaN;
+            if (!(n >= min && n <= max)) throw new HubError(400, `${name} must be a whole number from ${min} to ${max}`);
+            return n;
+          };
+          return c.json(await svc.readActivity(a, param(c, "id"), int("after", 0, 0, Number.MAX_SAFE_INTEGER), int("limit", 200, 1, 500)));
+        },
+        "goals:read",
+      ),
+      { required: true, roles: ["admin"] },
+    ),
     // RL-2: review records and items.
     r("POST", "/v1/steps/:id/review", "member", async (c, a) => c.json(await svc.submitReview(a, param(c, "id"), await body(c, ReviewUpload)), 201)),
     r("GET", "/v1/steps/:id/reviews", "member", async (c) => c.json(await svc.stepReviews(param(c, "id"))), "goals:read"),

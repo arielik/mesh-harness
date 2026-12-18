@@ -4,7 +4,7 @@
 import { spawn } from "node:child_process";
 import { attachCommand } from "../../claude/index.ts";
 import { jumpToPane, serverFromEnv, type Runner } from "../../mux/index.ts";
-import { HOOKS_VERSION, parseLabels, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
+import { HOOKS_VERSION, parseLabels, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
 import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus } from "../client.ts";
 import { LoginCancelled } from "../login.ts";
 import { selfArgv } from "../reexec.ts";
@@ -45,15 +45,18 @@ import {
   renderOffers,
   renderPicker,
   renderPulses,
+  renderWatch,
   PULSES_FOOTER,
   updateNotice,
   useColor,
+  watchRoom,
   whoOf,
   type GoalRow,
   type LoginCase,
   type LoginInput,
   type NoticeCase,
   type NoticeInput,
+  type WatchState,
 } from "./render.ts";
 
 const ALT_ON = "\x1b[?1049h\x1b[?25l";
@@ -287,6 +290,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   /** An offer's step id, a debrief's step id, or `decided:<step>:<fp>`. */
   let selectedOffer: string | undefined;
   const panelIds = (): string[] => [...offers.map((o) => o.step), ...debriefs.map((d) => d.step), ...decided.map((e) => `decided:${e.step}:${e.fp}`)];
+  /** RL-54: the watch view of a headless run (read-only), and its poll timer. */
+  let watch: WatchState | undefined;
+  let watchTimer: NodeJS.Timeout | undefined;
   let stopped = false;
   let hubTag = "";
   let ticks = 0;
@@ -360,6 +366,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       if (prompt && lines.length) lines[lines.length - 1] = promptLine(prompt.label, prompt.value, width);
       out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
     };
+    if (watch) {
+      const lines = renderWatch(watch, { width, height: out.rows ?? 30, header: opts.header + hubTag, now: Date.now(), status });
+      out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
+      return;
+    }
     if (picker) {
       const lines = renderPicker(picker, { width, height: out.rows ?? 30, header: opts.header + hubTag, color, status });
       out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
@@ -543,6 +554,59 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     fleetTimer = undefined;
   };
 
+  // RL-54: the watch view polls the daemon every second until the run ended or its machine is offline.
+  const stopWatchTimer = () => {
+    if (watchTimer) clearInterval(watchTimer);
+    watchTimer = undefined;
+  };
+  const pollWatch = async () => {
+    const w = watch;
+    if (!w) return;
+    try {
+      const page = await client.activity({ run: w.runId, after: w.next });
+      if (watch !== w) return;
+      w.entries.push(...page.entries.filter((e) => e.seq > w.next));
+      w.next = Math.max(w.next, page.next);
+      w.state = page.state;
+      if (page.turns !== undefined) w.turns = page.turns;
+      if (page.state === "ended" || page.state === "unknown") stopWatchTimer();
+      // r1 N3: the header shows the exit of a run that ended while watched.
+      if (page.state === "ended" && w.exit === undefined) {
+        const run = (await client.runs().catch(() => [] as RunFile[])).find((r) => r.runId === w.runId);
+        if (watch === w && run?.exit !== undefined) w.exit = run.exit;
+      }
+      if (status?.startsWith("watch:")) status = undefined;
+    } catch (e) {
+      status = `watch: ${e instanceof Error ? e.message : String(e)}`;
+    }
+    draw();
+  };
+  const openWatch = (run: RunFile) => {
+    watch = { step: run.step, runId: run.runId, state: "running", startedAt: run.startedAt, exit: run.exit, entries: [], next: 0, follow: true, top: 0 };
+    status = undefined;
+    draw();
+    void pollWatch();
+    watchTimer = setInterval(() => void pollWatch(), 1_000);
+  };
+  const closeWatch = () => {
+    stopWatchTimer();
+    watch = undefined;
+    status = undefined;
+    draw();
+  };
+  /** ↑ ↓ PgUp PgDn scroll and pause the follow; End follows again. */
+  const scrollWatch = (w: WatchState, delta: number | "end") => {
+    const room = watchRoom(out.rows ?? 30, status !== undefined);
+    const last = Math.max(0, w.entries.length - room);
+    if (delta === "end") {
+      w.follow = true;
+      return draw();
+    }
+    const from = w.follow ? last : Math.min(w.top, last);
+    w.top = Math.min(last, Math.max(0, from + delta));
+    w.follow = false;
+    draw();
+  };
   /** RL-45: read `GET /local/aide`; a changed `lastTurn` that is `answered` shows the notice while the panel is closed. */
   const loadAide = async (): Promise<unknown> => {
     try {
@@ -628,6 +692,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       if (pulsesOpen && !pulsesTimer) pulsesTimer = setInterval(() => void (pulsesOpen ? loadPulses() : undefined), 10_000);
     };
     const stopTimers = () => {
+      stopWatchTimer();
       if (timer) clearInterval(timer);
       if (offersTimer) clearInterval(offersTimer);
       if (fleetTimer) clearInterval(fleetTimer);
@@ -974,6 +1039,19 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const onKey = async (buf: Buffer) => {
       const key = buf.toString("utf8");
       if (upgrading || loggingIn) return;
+      // RL-54: the watch view takes only its own keys; nothing typed reaches the run.
+      if (watch) {
+        const w = watch;
+        const page = Math.max(1, watchRoom(out.rows ?? 30, status !== undefined) - 1);
+        if (key === "q" || key === "\x1b") return closeWatch();
+        if (key === "\x03") return quit();
+        if (key === "\x1b[A") return scrollWatch(w, -1);
+        if (key === "\x1b[B") return scrollWatch(w, 1);
+        if (key === "\x1b[5~") return scrollWatch(w, -page);
+        if (key === "\x1b[6~") return scrollWatch(w, page);
+        if (key === "\x1b[F" || key === "\x1bOF" || key === "\x1b[4~" || key === "\x1b[8~") return scrollWatch(w, "end");
+        return;
+      }
       if (proposalConfirm) return await proposalKey(key);
       if (confirm) {
         // Enter starts; any other key (Esc and Ctrl+C included) cancels. RL-39: a kill needs `y`.
@@ -1266,6 +1344,17 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       const s = current();
       if (!s) return;
       if (key === "\r") {
+        // RL-54: a headless run's session has no terminal: Enter opens its watch view instead.
+        if (s.kind === "print" && !s.pane) {
+          let runs: RunFile[] = [];
+          try {
+            runs = await client.runs();
+          } catch {
+            // no runs: the refusal below
+          }
+          const run = runs.filter((r) => s.claudeSessionIds.includes(r.sessionId)).at(-1);
+          if (run) return openWatch(run);
+        }
         // RL-55 REQ-FU-8: Enter on an ended aide goes to the live aide, if there is one.
         const target = isAide(s) && s.state === "ended" ? aideSession() : s;
         if (!target) status = `the aide is ${aide?.state ?? "unknown"}`;

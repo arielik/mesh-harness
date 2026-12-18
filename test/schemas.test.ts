@@ -687,7 +687,7 @@ describe("RL-6 AC-16 checks, schema, routes", () => {
 
   it("test_AC16_version", () => {
     // RL-12 AC-12: the release is v0.1.31 (was v0.1.30).
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.73");
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.74");
   });
 
   it("test_AC07_route_table", () => {
@@ -783,11 +783,11 @@ describe("RL-9 AC-18/AC-19 routes and schema", () => {
   });
 
   it("test_AC19_version", () => {
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.73"); // RL-12 AC-12 (was 0.1.30)
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.74"); // RL-12 AC-12 (was 0.1.30)
   });
 
   it("test_AC19_schema_version", () => {
-    expect(HubStore.SCHEMA_VERSION).toBe(15);
+    expect(HubStore.SCHEMA_VERSION).toBe(16);
   });
 });
 
@@ -822,11 +822,11 @@ describe("RL-10 AC-12/AC-13 routes and schema", () => {
   });
 
   it("test_AC13_version", () => {
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.73"); // RL-12 AC-12 (was 0.1.30)
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.74"); // RL-12 AC-12 (was 0.1.30)
   });
 
   it("test_AC13_schema_version", () => {
-    expect(HubStore.SCHEMA_VERSION).toBe(15);
+    expect(HubStore.SCHEMA_VERSION).toBe(16);
   });
 });
 
@@ -867,6 +867,10 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
     // RL-51 AC-9 adds the optional `escalations` to the body of POST /v1/steps/{id}/review and nothing else.
     const review = paths["/v1/steps/{id}/review"] as { post: { requestBody: { content: Record<string, { schema: { properties: Record<string, unknown> } }> } } };
     delete review.post.requestBody.content["application/json"]?.schema.properties.escalations;
+    // RL-54 adds the run activity path (push and read) and the sync's optional machine fact `runActivity`.
+    delete paths["/v1/steps/{id}/activity"];
+    const sync = paths["/v1/sync"] as { post: { requestBody: { content: Record<string, { schema: { properties: { machine: { properties: Record<string, unknown> } } } }> } } };
+    delete sync.post.requestBody.content["application/json"]?.schema.properties.machine.properties.runActivity;
     const { createHash } = await import("node:crypto");
     expect(createHash("sha256").update(JSON.stringify(doc)).digest("hex")).toBe(BEFORE);
   });
@@ -882,6 +886,8 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
     after.splice(after.indexOf("stage-caps") + 1, 0, "stage-caps-s2");
     // RL-51 AC-9 adds `debrief-split` (sorted: after `debrief-sla`).
     after.splice(after.indexOf("debrief-sla") + 1, 0, "debrief-split");
+    // RL-54 adds `run-activity` (sorted: after `review-decisions`).
+    after.splice(after.indexOf("review-decisions") + 1, 0, "run-activity");
     expect([...HUB_FEATURES]).toEqual(after);
   });
 });
@@ -939,9 +945,10 @@ describe("RL-48 AC-6 AC-7 the aide pin routes, feature and migrations", () => {
     const { HUB_MIGRATIONS, HUB_MIGRATIONS_PG } = await import("../src/store/hub-store.ts");
     const { DAEMON_MIGRATIONS } = await import("../src/store/daemon-store.ts");
     const aideStore = (await import(/* @vite-ignore */ new URL("../src/store/aide-store.ts", import.meta.url).href)) as { AIDE_MIGRATIONS?: readonly string[]; AIDE_SESSION_MIGRATIONS?: readonly string[] };
-    expect(HUB_MIGRATIONS.length).toBe(15);
-    expect(HUB_MIGRATIONS_PG.length).toBe(15);
-    expect(HubStore.SCHEMA_VERSION).toBe(15);
+    // RL-48 adds none; RL-54 adds migration 16 (run_record, run_activity).
+    expect(HUB_MIGRATIONS.length).toBe(16);
+    expect(HUB_MIGRATIONS_PG.length).toBe(16);
+    expect(HubStore.SCHEMA_VERSION).toBe(16);
     expect(DAEMON_MIGRATIONS.length).toBe(4);
     expect(aideStore.AIDE_MIGRATIONS?.length).toBe(1);
     // RL-45 REQ-AS-14: `AIDE_SESSION_MIGRATIONS` has one entry; RL-48 adds none.

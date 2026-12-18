@@ -6,13 +6,13 @@
 // daemon: a restart adopts live runs and reaps dead ones (it never signals a process it cannot
 // identify).
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, appendFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { HeadlessRunner } from "../claude/index.ts";
 import { installPushGuard } from "./push-guard.ts";
-import { agentFileHash, builtinProfile, HEADLESS_ENV_UNSET, headlessArgv, headlessPrompt, parseAgentFile, profileRunEnv, profileSha256, redactSecrets, renderTail, stepSlug, telemetryFromStream } from "../core/index.ts";
+import { activityFromStream, agentFileHash, builtinProfile, HEADLESS_ENV_UNSET, headlessArgv, headlessPrompt, parseAgentFile, profileRunEnv, profileSha256, redactSecrets, renderTail, stepSlug, telemetryFromStream } from "../core/index.ts";
 import {
   AgentDef,
   MESH_TOOL_RULES,
@@ -31,6 +31,8 @@ import {
   type DoneResult,
   type Repo,
   type CatalogDefView,
+  type ActivityEntry,
+  type RunActivityView,
 } from "../protocol/index.ts";
 import { remoteNameForCwd } from "./git.ts";
 import { HubRpcError, type HubLink } from "./hub-link.ts";
@@ -78,6 +80,8 @@ export interface RunsDeps {
   log(line: string): void;
   /** RL-26: tell the machine's owner (a stopped run's end). */
   notify?(body: string): Promise<unknown>;
+  /** RL-54: push the runs' activity to the hub (`runActivity` in daemon.json; absent: true). */
+  runActivity?(): boolean;
 }
 
 /** RL-1: one `--agents` entry built from an agent file (tools plus the mesh tool rules). */
@@ -93,6 +97,23 @@ function agentsJsonEntry(text: string): Record<string, unknown> {
  * then finishes with its normal exit, never `killed_budget`.
  */
 export const DONE_GRACE_MS = 60_000;
+
+/** RL-54: a running run's activity is pushed at most this often. */
+export const ACTIVITY_PUSH_MS = 5_000;
+/** RL-54: at most this many pending entries are sent (the newest); the hub sees the seq gap. */
+const ACTIVITY_KEEP = 500;
+const ACTIVITY_BATCH = 100;
+const ACTIVITY_BATCH_BYTES = 64 * 1024;
+const ACTIVITY_CALLS = 5;
+/** RL-54: a push answered with one of these is final for the run. */
+const ACTIVITY_FINAL = [400, 403, 404, 409];
+
+/** RL-54: `<runDir>/activity.json`: the stream offset read so far, the last seq sent, and why pushes stopped. */
+interface ActivityState {
+  offset: number;
+  seq: number;
+  stopped?: number;
+}
 
 export type OfferOutcome = { state: "delivered" | "failed"; method: string } | "retry";
 
@@ -156,6 +177,8 @@ export class HeadlessRuns {
   private starting = new Set<string>();
   /** The start in progress of each runId in `starting`, for a reconcile to wait on. */
   private starts = new Map<string, Promise<void>>();
+  /** RL-54: when each run's activity was last sent (in this process). */
+  private activityAt = new Map<string, number>();
 
   constructor(deps: RunsDeps) {
     this.deps = deps;
@@ -762,6 +785,131 @@ export class HeadlessRuns {
     return "no-run";
   }
 
+  // ---------- activity (RL-54) ----------
+
+  /**
+   * Send the run's new activity: the complete stream lines after the saved offset, mapped and
+   * redacted, the newest ACTIVITY_KEEP at most, in up to ACTIVITY_CALLS sequential calls (a line's
+   * entries never span two), stopping at the first failure. Never queued: a live view has no value
+   * later. A 400, 403, 404 or 409 stops the run's pushes for good.
+   */
+  private async pushActivity(run: RunFile, force: boolean): Promise<void> {
+    // r1 N2: the hub has no run record before it has the started report (a push would be a final 409).
+    if (this.deps.runActivity?.() === false || run.startedAt === undefined || !this.end(run).startedDone) return;
+    const path = this.file(run, "activity.json");
+    const st = readJsonFile<ActivityState>(path, { offset: 0, seq: 0 });
+    if (st.stopped !== undefined) return;
+    const now = this.deps.now();
+    const last = this.activityAt.get(run.runId);
+    if (!force && last !== undefined && now - last < ACTIVITY_PUSH_MS) return;
+    const link = this.deps.link();
+    if (!link || link.offline) return;
+    const buf = this.readFrom(run, "stream.jsonl", st.offset);
+    const end = buf.lastIndexOf(0x0a);
+    if (end < 0) return;
+    // Each complete line's entries and the offset just after it.
+    const groups: { entries: ActivityEntry[]; end: number }[] = [];
+    let seq = st.seq;
+    let pos = 0;
+    while (pos <= end) {
+      const nl = buf.indexOf(0x0a, pos);
+      const entries = activityFromStream([buf.subarray(pos, nl).toString("utf8")], { secrets: this.deps.secrets(), firstSeq: seq + 1, now }) as ActivityEntry[];
+      seq += entries.length;
+      pos = nl + 1;
+      groups.push({ entries, end: st.offset + pos });
+    }
+    const total = groups.reduce((n, g) => n + g.entries.length, 0);
+    let skip = Math.max(0, total - ACTIVITY_KEEP);
+    for (const g of groups) {
+      const cut = Math.min(skip, g.entries.length);
+      g.entries = g.entries.slice(cut);
+      skip -= cut;
+    }
+    const batches: { entries: ActivityEntry[]; end: number; seq: number }[] = [];
+    let cur: { entries: ActivityEntry[]; end: number; seq: number; bytes: number } | undefined;
+    for (const g of groups) {
+      const entries = g.entries.slice(0, ACTIVITY_BATCH);
+      const bytes = entries.reduce((n, x) => n + Buffer.byteLength(JSON.stringify(x)) + 1, 0);
+      if (cur && cur.entries.length > 0 && (cur.entries.length + entries.length > ACTIVITY_BATCH || cur.bytes + bytes > ACTIVITY_BATCH_BYTES)) {
+        batches.push(cur);
+        cur = undefined;
+      }
+      cur ??= { entries: [], end: st.offset, seq: st.seq, bytes: 0 };
+      cur.entries.push(...entries);
+      cur.bytes += bytes;
+      cur.end = g.end;
+      cur.seq = entries.at(-1)?.seq ?? g.entries.at(-1)?.seq ?? cur.seq;
+    }
+    if (cur) batches.push(cur);
+    let saved: ActivityState = { offset: st.offset, seq: st.seq };
+    // Lines that give no entry only move the offset.
+    if (total === 0) {
+      writeFileAtomic(path, `${JSON.stringify({ offset: st.offset + end + 1, seq: st.seq })}\n`);
+      return;
+    }
+    this.activityAt.set(run.runId, now);
+    for (const [i, b] of batches.entries()) {
+      if (i >= ACTIVITY_CALLS) break;
+      if (b.entries.length > 0) {
+        try {
+          await link.rpc("POST", this.stepPath(run.step, "/activity"), { runId: run.runId, entries: b.entries });
+        } catch (e) {
+          if (e instanceof HubRpcError && ACTIVITY_FINAL.includes(e.status)) {
+            writeFileAtomic(path, `${JSON.stringify({ ...saved, stopped: e.status })}\n`);
+            this.deps.log(`run ${run.runId}: activity push refused by the hub (${e.status}: ${e.message}); no more pushes for this run`);
+          }
+          return;
+        }
+      }
+      saved = { offset: b.end, seq: Math.max(saved.seq, b.seq) };
+      writeFileAtomic(path, `${JSON.stringify(saved)}\n`);
+    }
+  }
+
+  /** The bytes of a run file from `offset` to its end (empty when it is missing). */
+  private readFrom(run: RunFile, name: string, offset: number): Buffer {
+    let fd: number | undefined;
+    try {
+      fd = openSync(this.file(run, name), "r");
+      const size = fstatSync(fd).size;
+      if (size <= offset) return Buffer.alloc(0);
+      const buf = Buffer.alloc(size - offset);
+      const n = readSync(fd, buf, 0, buf.length, offset);
+      return buf.subarray(0, n);
+    } catch {
+      return Buffer.alloc(0);
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
+
+  /**
+   * RL-54 `GET /local/activity`: the activity of a run of this machine (by runId, or the newest run of
+   * `step`), mapped from its whole stream (`at` is the read time), or undefined when it is not here.
+   */
+  localActivity(q: { runId?: string | undefined; step?: string | undefined }, after: number, limit: number): RunActivityView | undefined {
+    const run = q.runId !== undefined ? this.runs.get(q.runId) : this.list().filter((r) => r.step === q.step).at(-1);
+    if (!run) return undefined;
+    const stream = this.read(run, "stream.jsonl");
+    const lines = stream.split("\n").slice(0, -1);
+    const all = activityFromStream(lines, { secrets: this.deps.secrets(), firstSeq: 1, now: this.deps.now() }) as ActivityEntry[];
+    const entries = all.filter((e) => e.seq > after).slice(0, limit);
+    const ended = run.state === "finished" || run.state === "released" || run.endedAt !== undefined;
+    const turns = telemetryFromStream(stream, { durationMs: 0, exitCode: undefined, killedForBudget: false }).turns;
+    return {
+      step: run.step,
+      goal: run.goal,
+      runId: run.runId,
+      machine: this.deps.machineId() ?? null,
+      state: ended ? "ended" : "running",
+      sending: this.deps.runActivity?.() !== false,
+      entries,
+      next: entries.at(-1)?.seq ?? after,
+      dropped: 0,
+      turns,
+    };
+  }
+
   // ---------- reconcile ----------
 
   /** Queue, budgets, ends. Called from the daemon's reconcile (never on a timer of its own). */
@@ -780,6 +928,7 @@ export class HeadlessRuns {
         const cur = this.runs.get(run.runId) as RunFile;
         if (cur.endedAt === undefined) {
           if (!this.end(cur).startedDone) await this.reportStarted(cur);
+          await this.pushActivity(cur, false);
           this.checkDoneGrace(cur);
           this.checkBudget(this.runs.get(run.runId) as RunFile);
           // The run as checkBudget left it (killedForBudget): a run that dies at once from the signal
@@ -1007,6 +1156,8 @@ export class HeadlessRuns {
     }
 
     if (!e.finishedDone) {
+      // RL-54: the last activity goes before the end report.
+      await this.pushActivity(run, true);
       // RL-13: the run's result commit: what it pushed, else the commit it started from. Both are
       // fixed once the push step is done, so a retried report sends the same value.
       const commit = e.round !== undefined ? (e.pushedCommit ?? run.baseCommit) : undefined;
