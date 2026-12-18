@@ -7,6 +7,7 @@ import { jumpToPane, serverFromEnv, type Runner } from "../../mux/index.ts";
 import { HOOKS_VERSION, parseLabels, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
 import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus } from "../client.ts";
 import { LoginCancelled } from "../login.ts";
+import type { startFolderSession } from "../new-session.ts";
 import { selfArgv } from "../reexec.ts";
 import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type Picker } from "./columns.ts";
 import {
@@ -167,6 +168,12 @@ export interface TuiOptions {
   saveColumns?: ((keys: readonly ColumnKey[]) => void) | undefined;
   /** The home folder, shown as `~` in the DIR column. */
   home?: string | undefined;
+  /** RL-56 F1: a notice shown as the first status line (set by the `tui` command). */
+  initialStatus?: string | undefined;
+  /** RL-56 F2: the root folder of the N picker; default process.cwd(). */
+  cwd?: string | undefined;
+  /** RL-56 F2: starts a new Claude session (src/cli/new-session.ts); tests inject a fake. */
+  startFolder?: typeof startFolderSession | undefined;
 }
 
 /**
