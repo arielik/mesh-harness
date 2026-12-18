@@ -79,6 +79,14 @@ async function crashes(x: As, n: number, firstPid: number): Promise<void> {
   }
 }
 
+/**
+ * RL-54 REQ-FU-5: the daemon passes its CA variables to the aide window. The RL-45 argv tests check
+ * the word positions, so they run with none of these names set (a box can set them).
+ */
+const noCaEnv = (): void => {
+  for (const n of ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"]) vi.stubEnv(n, "");
+};
+
 /** The `launch_ext` rows of `aide-session.db`. */
 const launchExt = (x: As) => rows(x.aideSessionDb(), "SELECT * FROM launch_ext");
 
@@ -87,6 +95,7 @@ const launchExt = (x: As) => rows(x.aideSessionDb(), "SELECT * FROM launch_ext")
 describe("RL-45 AC-1 an ask starts the supervised aide", { timeout: 60_000 }, () => {
   it("test_AC1_window_command_with_the_daemon_CLAUDE_CONFIG_DIR", async () => {
     vi.stubEnv("CLAUDE_CONFIG_DIR", "/x/cfg");
+    noCaEnv();
     s = await As.start();
     const r = await s.asked("what is on me");
     expect(r).toMatchObject({ origin: "person", queued: true });
@@ -115,6 +124,7 @@ describe("RL-45 AC-1 an ask starts the supervised aide", { timeout: 60_000 }, ()
   it("test_AC1_window_command_without_CLAUDE_CONFIG_DIR", async () => {
     vi.stubEnv("CLAUDE_CONFIG_DIR", "");
     delete process.env.CLAUDE_CONFIG_DIR;
+    noCaEnv();
     s = await As.start();
     await s.asked("what is on me");
     const w = s.windows[0] as As["windows"][number];
