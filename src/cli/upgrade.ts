@@ -721,21 +721,29 @@ interface Pick {
   error?: string;
 }
 
-/** The newest release the hub gate allows (`force` skips it): the daemon's fresh answer, else a check of our own. */
+/**
+ * The newest release the hub gate allows (`force` skips it): the daemon's fresh `target`, else a
+ * check of our own. RL-54 REQ-FU-2: a fresh `held` answer of the daemon is checked again with a
+ * fresh hub version (the daemon's can be up to an hour old); offline, the daemon's answer stays.
+ */
 async function pickTarget(run: Run, o: { installed: string; status: DaemonStatus | undefined; base: string; force: boolean }): Promise<Pick> {
   const d = run.d;
   const u: UpdateInfo | undefined = o.status?.update;
+  let cachedHeld: Pick["held"] | undefined;
   if (!o.force && u && d.now() - u.checkedAt < STATUS_FRESH_MS) {
     if (u.target && compareSemver(u.target, o.installed) === 1) return { target: u.target };
-    if (u.held && compareSemver(u.latest, o.installed) === 1) return { held: { latest: u.latest, hubVersion: u.hubVersion } };
+    if (u.held && compareSemver(u.latest, o.installed) === 1) cachedHeld = { latest: u.latest, hubVersion: u.hubVersion };
   }
   let latest: ReleaseManifest;
   try {
     latest = await checkRelease({ fetch: d.fetch, base: o.base, version: d.version });
   } catch (e) {
+    if (cachedHeld) return { held: cachedHeld };
     return { error: `could not check for updates: ${errorText(e)}` };
   }
-  const gate = await hubGate(run, o.status);
+  const fresh = await hubGate(run, o.status);
+  // The hub did not answer: the daemon's last hub version, not "version unknown".
+  const gate = fresh.hubVersion === undefined && cachedHeld?.hubVersion !== undefined ? { ...fresh, hubVersion: cachedHeld.hubVersion } : fresh;
   const decision = decideUpdate({ current: o.installed, latest: latest.version, hubVersion: gate.hubVersion, mode: gate.mode });
   if (decision?.target) return { target: decision.target };
   if (decision?.held) {
