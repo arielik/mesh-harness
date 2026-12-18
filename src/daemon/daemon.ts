@@ -93,6 +93,7 @@ import {
   type UpdateCheckOffReason,
   parseSemver,
   PROPOSED_BY_HEADER,
+  AideConfig,
 } from "../protocol/index.ts";
 import type { DaemonStore } from "../store/index.ts";
 import { MESSAGE_TTL_MS, planDelivery } from "./delivery.ts";
@@ -746,6 +747,12 @@ export class Daemon {
           waitMs: () => this.deps.aidePinWaitMs,
           live: () => sup.liveLaunch(),
           moved: (pin) => void sup.movedTo(pin).catch((e: unknown) => this.deps.log(`aide: ${e instanceof Error ? e.message : String(e)}`)),
+          // RL-53: read at each use, so a change of daemon.json applies without a restart. A bad
+          // `aide` key is `person`, the rule of RL-48.
+          scope: () => {
+            const c = AideConfig.safeParse(this.deps.readAideConfig ? this.deps.readAideConfig() : paths ? rawAideKey(paths.daemonConfig) : undefined);
+            return c.success ? c.data.scope : "person";
+          },
         })
       : undefined;
     this.digests =

@@ -78,6 +78,12 @@ export const AideConfig = z.object({
   auto: z.array(z.enum(["nudge", "label", "reply"])).default([]),
   autoLimits: z.object({ nudgePerSessionHour: z.literal(1), nudgeDay: z.literal(6), labelDay: z.literal(10) }).default({ nudgePerSessionHour: 1, nudgeDay: 6, labelDay: 10 }),
   answers: z.enum(["off", "self"]).default("self"),
+  /**
+   * RL-53: whose aide this daemon's aide is. `person` (default): one aide across the person's
+   * machines, by the hub pin of RL-48. `machine`: one aide per daemon (the local rule); this daemon
+   * never claims, moves or follows the pin, and releases a pin it holds.
+   */
+  scope: z.enum(["person", "machine"]).default("person"),
 });
 export type AideConfig = z.infer<typeof AideConfig>;
 

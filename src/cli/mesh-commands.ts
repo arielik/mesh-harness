@@ -78,7 +78,7 @@ const SHARE_LINES: Record<ShareLevel, string> = {
   all: "Sessions without a step will be reported to the hub as metadata (state, repo, name, times; no paths or text). Restart the daemon to apply.",
 };
 
-type AideEdit = { aide: Record<string, unknown>; on?: boolean; digest?: number | "off" };
+type AideEdit = { aide: Record<string, unknown>; on?: boolean; digest?: number | "off"; scope?: "person" | "machine" };
 
 /** RL-47 REQ-DG-1: `--aide-digest off|on|N`; `on` is 15 minutes (Q6). Undefined: not a valid value. */
 function digestArg(v: string | undefined): number | "off" | undefined {
@@ -94,8 +94,8 @@ function digestArg(v: string | undefined): number | "off" | undefined {
  * of daemon.json (other keys stay). Undefined: no such flag. A refusal writes nothing.
  */
 function aideFlags(a: ReturnType<typeof parseArgs>, c: CliEnv): AideEdit | { error: string; code: number } | undefined {
-  if (!a.has("aide") && !a.has("aide-dir") && !a.has("aide-model") && !a.has("aide-digest")) return undefined;
-  const usage = { error: "usage: mesh setup --aide on|off [--aide-dir DIR] [--aide-model M] [--aide-digest off|on|N]", code: 2 };
+  if (!a.has("aide") && !a.has("aide-dir") && !a.has("aide-model") && !a.has("aide-digest") && !a.has("aide-scope")) return undefined;
+  const usage = { error: "usage: mesh setup --aide on|off [--aide-dir DIR] [--aide-model M] [--aide-digest off|on|N] [--aide-scope person|machine]", code: 2 };
   const onOff = a.has("aide") ? a.str("aide") : undefined;
   if (a.has("aide") && onOff !== "on" && onOff !== "off") return usage;
   if (a.has("aide-dir") && a.str("aide-dir") === undefined) return usage;
@@ -103,6 +103,10 @@ function aideFlags(a: ReturnType<typeof parseArgs>, c: CliEnv): AideEdit | { err
   // RL-47 REQ-DG-1: `--aide-digest` changes only `digest`.
   const digest = a.has("aide-digest") ? digestArg(a.str("aide-digest")) : undefined;
   if (a.has("aide-digest") && digest === undefined) return { error: "--aide-digest is off, on or a number of minutes from 10 to 240", code: 1 };
+  // RL-53: `--aide-scope` changes only `scope`.
+  const scopeArg = a.has("aide-scope") ? a.str("aide-scope") : undefined;
+  if (a.has("aide-scope") && scopeArg !== "person" && scopeArg !== "machine") return { error: "--aide-scope is person or machine", code: 2 };
+  const scope = scopeArg as "person" | "machine" | undefined;
   const raw = existsSync(c.paths.daemonConfig) ? rawAideKey(c.paths.daemonConfig) : undefined;
   if (raw !== undefined) {
     const reason = aideConfigReason(raw);
@@ -125,9 +129,10 @@ function aideFlags(a: ReturnType<typeof parseArgs>, c: CliEnv): AideEdit | { err
     aide.model = model;
   }
   if (digest !== undefined) aide.digest = digest;
+  if (scope !== undefined) aide.scope = scope;
   const reason = aideConfigReason(aide);
   if (reason !== undefined) return { error: aideKeyText(reason), code: 1 };
-  return { aide, ...(onOff !== undefined ? { on: onOff === "on" } : {}), ...(digest !== undefined ? { digest } : {}) };
+  return { aide, ...(onOff !== undefined ? { on: onOff === "on" } : {}), ...(digest !== undefined ? { digest } : {}), ...(scope !== undefined ? { scope } : {}) };
 }
 
 /** RL-47 REQ-DG-1: what `mesh setup --aide-digest` prints. */
@@ -142,6 +147,19 @@ function digestLines(e: AideEdit): string[] {
   ];
   if (e.aide.enabled !== true) lines.push("! the supervised aide is off; digests need it: mesh setup --aide on");
   return lines;
+}
+
+/** RL-53: what `mesh setup --aide-scope` prints. */
+function scopeLines(e: AideEdit): string[] {
+  if (e.scope === "machine")
+    return [
+      "The aide scope is machine: this machine has its own aide, whatever your other machines run. It does not use the hub's aide pin: it never claims or moves it, a pin on another machine does not stop it, and a pin this machine holds is released at the next sync. mesh fleet marks only the machine that holds the pin.",
+    ];
+  if (e.scope === "person")
+    return [
+      "The aide scope is person: one aide across your machines, pinned on the hub (mesh aide move --here moves it). When another machine holds the pin, a supervised aide here stops at the next sync, as after a move; with no holder, this machine claims the pin.",
+    ];
+  return [];
 }
 
 /** RL-45 REQ-AS-1: what `mesh setup --aide on|off` prints. */
@@ -161,7 +179,7 @@ export function setupCommand(c: CliEnv): Command {
     name: "setup",
     summary: "install mesh into Claude Code, or OpenCode with --agent opencode|all (--uninstall to remove)",
     async run(args) {
-      const a = parseArgs(args, ["port", "notify", "agent", "share-sessions", "share", "accept", "assignments", "max-sessions", "remote-stop", "team-offers", "update-check", "aide", "aide-dir", "aide-model", "aide-digest"]);
+      const a = parseArgs(args, ["port", "notify", "agent", "share-sessions", "share", "accept", "assignments", "max-sessions", "remote-stop", "team-offers", "update-check", "aide", "aide-dir", "aide-model", "aide-digest", "aide-scope"]);
       const notifyArg = a.str("notify");
       if (notifyArg !== undefined && !["desktop", "terminal", "both", "off"].includes(notifyArg)) {
         c.io.err("--notify must be desktop, terminal, both or off");
@@ -294,7 +312,7 @@ export function setupCommand(c: CliEnv): Command {
         if (reason !== undefined) c.io.err(`! aide: ${aideKeyText(reason)}`);
       }
       saveConfig(c.paths, config);
-      if (aideEdit) for (const l of [...(await aideLines(aideEdit, c, runner)), ...digestLines(aideEdit)]) c.io.out(l);
+      if (aideEdit) for (const l of [...(await aideLines(aideEdit, c, runner)), ...digestLines(aideEdit), ...scopeLines(aideEdit)]) c.io.out(l);
       const shareLine = shareArg !== undefined || fresh ? SHARE_LINES[config.shareSessions] : "";
       const acceptLine = !acceptArg
         ? ""
