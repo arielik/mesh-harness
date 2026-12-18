@@ -472,6 +472,8 @@ const LOGIN_TTL = 10 * 60_000;
 const CLI_CODE_TTL = 5 * 60_000;
 const ONLINE_MS = 2 * 60_000;
 const DAY_MS = 86_400_000;
+/** RL-51 REQ-SPL-4: the most items a split leaves to the residual debrief (as a record's 500 items). */
+const SPLIT_MAX_LEFT = 500;
 /** RL-25: a firing alert's episode is notified again (a reminder) at most this often. */
 export const ALERT_REMIND_MS = 4 * 3_600_000;
 /** RL-25: a person's machines seen within this long receive alert notices. */
@@ -8611,7 +8613,8 @@ export class HubService {
     const rows = await this.rowsOf(lineage, set.fps);
     if (!rows.length) return false;
     const left = (await this.debriefData(cur, goal, before)).items;
-    if (!left.length) return false;
+    // REQ-SPL-4: R holds at most 500 items; with more left, the debrief stays whole for its person.
+    if (!left.length || left.length > SPLIT_MAX_LEFT) return false;
     const deciders = deciderStages(cur, before);
     if (!deciders.size) return false;
     // An item that is still left to decide here (a debrief that consumes `accepted`) is not counted as decided.
@@ -8640,8 +8643,7 @@ export class HubService {
         if (!had || r.at > had.at) esc.set(e.fingerprint, { reason: e.reason, step: d, at: r.at });
       }
     }
-    const kept = left.slice(0, 500);
-    const fps = kept.map((i) => i.fp);
+    const fps = left.map((i) => i.fp);
     const m = left.length;
     const n = rows.length - m;
     const rId = `${cur.id}-rest`;
@@ -8650,11 +8652,11 @@ export class HubService {
     const done: Step = { ...cur, state: "done", outcome: "done", summary, split: { residual: rId, decided: n, left: m, fps, at: now }, updatedAt: now };
     // REQ-SPL-11: the conditional save of the debrief is the first write.
     if (!(await this.store.saveStepIf(done, cur))) return false;
-    const escalated = kept.flatMap((i) => {
+    const escalated = left.flatMap((i) => {
       const e = esc.get(i.fp);
       return e ? [{ fp: i.fp, reason: e.reason, step: e.step.id }] : [];
     });
-    const lines = kept.map((i) => {
+    const lines = left.map((i) => {
       const e = esc.get(i.fp);
       return `- ${i.fp} [${i.severity}] ${i.title}: ${e ? `escalated by ${local(e.step)}: ${e.reason}` : "not decided"}`;
     });

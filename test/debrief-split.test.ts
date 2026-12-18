@@ -12,7 +12,7 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { MESH_DEBRIEF_SKILL } from "../src/protocol/index.ts";
 import { HubStore } from "../src/store/index.ts";
 import { type Ck } from "./helpers/calib-kit.ts";
-import { auditAndValidate, debriefView, record, relayPulse, start } from "./helpers/overlap-kit.ts";
+import { auditAndValidate, debriefView, events, record, relayPulse, start } from "./helpers/overlap-kit.ts";
 import { PG_URL, PgFixture } from "./helpers/pg.ts";
 import { iso, T0 } from "./helpers/pulse-kit.ts";
 import { fpOf } from "./helpers/review-kit.ts";
@@ -789,6 +789,47 @@ describe("RL-51 AC-8 supersede", { timeout: 120_000 }, () => {
     const G2 = s2.goal as string;
     await auditAndValidate(ck, G2, [], [], "partial");
     expect(((await debriefView(ck, `${G2}.debrief`)).items as Json[]).map((i) => i.fp).sort()).toStrictEqual([B, C, E].sort());
+  });
+
+  it("RL-51 REQ-SPL-4 more than 500 items left: the debrief is not split (review N2)", async () => {
+    const s = await start();
+    ck = s.k;
+    const { pk } = s;
+    const OLD = Array.from({ length: 500 }, (_, i) => `old${String(i).padStart(3, "0")}`);
+    await pk.pulseOk("ann", relayPulse({ overlap: "supersede" }, PULSE_TEXT, "relay-split"));
+    // Fire 1: 500 items confirmed; the deputy decides none, so the debrief is not split.
+    await pk.tickAt(T0);
+    const G1 = (await pk.slotOf("p-1", iso(T0))).goal as string;
+    await auditAndValidate(
+      ck,
+      G1,
+      OLD.map((x) => item(x, { severity: "S3" })),
+      OLD.map((x) => ({ fingerprint: fpOf(x), disposition: "confirmed", reason: "real" })),
+    );
+    await record(ck, `${G1}.deputy`, { agent: DEPUTY_AGENT });
+    expect((await ck.r.call(ck.c.ann, "GET", `/v1/steps/${G1}.debrief-rest`)).status, "control: no split in fire 1").toBe(404);
+    // Fire 2 carries the 500 and adds 2; the deputy accepts 1, so 501 are left.
+    await pk.tickAt(T0 + 86_400_000);
+    const s2 = await pk.slotOf("p-1", iso(T0 + 86_400_000));
+    expect((s2.carry as Json[])[0]?.fps).toHaveLength(500);
+    const G2 = s2.goal as string;
+    const [X, Y] = ["new1", "new2"].map((x) => fpOf(x));
+    await auditAndValidate(
+      ck,
+      G2,
+      ["new1", "new2"].map((x) => item(x, { severity: "S3" })),
+      [X, Y].map((x) => ({ fingerprint: x, disposition: "confirmed", reason: "real" })),
+      "partial",
+    );
+    await record(ck, `${G2}.deputy`, { dispositions: [{ fingerprint: X, disposition: "accepted", reason: "fix it" }], agent: DEPUTY_AGENT });
+    const D = `${G2}.debrief`;
+    const res = await ck.r.call(ck.c.ann, "GET", `/v1/steps/${D}`);
+    expect(res.status, JSON.stringify(res.json)).toBe(200);
+    expect(res.json.context.step.state).toBe("ready");
+    expect(res.json.context.step.split).toBeUndefined();
+    expect((await ck.r.call(ck.c.ann, "GET", `/v1/steps/${D}-rest`)).status).toBe(404);
+    expect(await events(ck, "debrief.split")).toHaveLength(0);
+    expect(((await debriefView(ck, D)).items as Json[]).length).toBe(501);
   });
 });
 
