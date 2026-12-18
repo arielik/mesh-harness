@@ -415,6 +415,44 @@ describe("RL-51 split a debrief when a decider decided only part of it", { timeo
     expect(all).toHaveLength(9);
   });
 
+  it("RL-51 AC-2(c) the person finishes R before file records: file-rest works only on R's items (REQ-SPL-9)", async () => {
+    k = await Sk.start();
+    const { G, R } = await ac1();
+    expect((await k.step(G.file)).state).toBe("ready");
+    // The owner accepts 1 item in R (no link) and finishes R while file is still ready.
+    k.tick();
+    const pid = await k.hold(k.ann, R);
+    await k.toolOk(k.ann, pid, "mesh_dispose", { fingerprint: f("s4b"), disposition: "accepted", reason: "R-s4b", answer: "ANS-s4b" });
+    await k.toolOk(k.ann, pid, "mesh_review", recArgs({ assessment: "clean" }));
+    await k.toolOk(k.ann, pid, "mesh_done", { outcome: "done", summary: "debriefed" });
+    expect((await k.step(R)).state).toBe("done");
+    // file-rest depends only on R, so it is ready first. Its deps reach no step with `split`:
+    // only its `residual.fps` keep it off the decided part.
+    expect((await k.step(G.file)).state, "control: file did not record").toBe("ready");
+    const FR = G.s("file-rest");
+    expect((await k.step(FR)).state).toBe("ready");
+    expect(await dispositionsInput(FR)).toStrictEqual([f("s4b")]);
+    // A record of file-rest with an item of the decided part is refused, and nothing is written.
+    const c = await k.r.act(k.ann, FR, "claim", {});
+    expect(c.status, JSON.stringify(c.json)).toBe(200);
+    const evBefore = (await k.r.allEvents()).length;
+    const bad = await k.call(k.ann, "POST", `/v1/steps/${FR}/review`, recArgs({ assessment: "clean", dispositions: [acc(f("s4b")), acc(ACC8[0] as string)] }));
+    expect(bad.status, JSON.stringify(bad.json)).toBe(422);
+    expect(JSON.stringify(bad.json.details)).toContain(ACC8[0]);
+    expect((await k.r.allEvents()).length).toBe(evBefore);
+    expect(await reviewsOf(FR)).toStrictEqual([]);
+    // The record of R's item, then done: file-rest places it only.
+    const good = await k.call(k.ann, "POST", `/v1/steps/${FR}/review`, recArgs({ assessment: "clean", dispositions: [acc(f("s4b"))] }));
+    expect(good.status, JSON.stringify(good.json)).toBe(201);
+    const d = await k.r.act(k.ann, FR, "done", { outcome: "done", summary: "filed" });
+    expect(d.status, JSON.stringify(d.json)).toBe(200);
+    await k.w.flush();
+    const CG = await k.CG();
+    expect(await sunkBy(FR)).toStrictEqual([k.fs(CG, f("s4b"))]);
+    // file still sees the 8 items of the decided part.
+    expect(await dispositionsInput(G.file)).toStrictEqual([...ACC8].sort());
+  });
+
   it("RL-51 AC-3 all decided closes as today: skipped by when, or closed by RL-42 with cause ready", async () => {
     k = await Sk.start();
     const items = itemsOf(SEV11_NO_S1);
