@@ -687,7 +687,7 @@ describe("RL-6 AC-16 checks, schema, routes", () => {
 
   it("test_AC16_version", () => {
     // RL-12 AC-12: the release is v0.1.31 (was v0.1.30).
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.70");
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.71");
   });
 
   it("test_AC07_route_table", () => {
@@ -783,7 +783,7 @@ describe("RL-9 AC-18/AC-19 routes and schema", () => {
   });
 
   it("test_AC19_version", () => {
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.70"); // RL-12 AC-12 (was 0.1.30)
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.71"); // RL-12 AC-12 (was 0.1.30)
   });
 
   it("test_AC19_schema_version", () => {
@@ -822,7 +822,7 @@ describe("RL-10 AC-12/AC-13 routes and schema", () => {
   });
 
   it("test_AC13_version", () => {
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.70"); // RL-12 AC-12 (was 0.1.30)
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.71"); // RL-12 AC-12 (was 0.1.30)
   });
 
   it("test_AC13_schema_version", () => {
@@ -880,6 +880,8 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
     after.splice(after.indexOf("agent-runs") + 1, 0, "aide-pin");
     // RL-50 REQ-S2-5 adds `stage-caps-s2` (sorted: after `stage-caps`).
     after.splice(after.indexOf("stage-caps") + 1, 0, "stage-caps-s2");
+    // RL-51 AC-9 adds `debrief-split` (sorted: after `debrief-sla`).
+    after.splice(after.indexOf("debrief-sla") + 1, 0, "debrief-split");
     expect([...HUB_FEATURES]).toEqual(after);
   });
 });
