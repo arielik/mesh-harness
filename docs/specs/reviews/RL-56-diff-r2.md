@@ -110,3 +110,11 @@ by an exact-list test, N1 and N3 to N6 are fixed with tests, N2 is documented. T
 decision order, the loop guard, the fallbacks, the reexec preconditions, the key handling, the
 picker navigation and the panel height are correct against the spec, every REQ-AT and REQ-NS has a
 behaviour test, and `pnpm check` passes at 0b2670b.
+
+## Where each finding went (fix round, 2026-12-18)
+
+- m1: fixed in `docs/specs/RL-56.md` Part A (bootstrap steps 3 and 5), Part B (passEnv, start, status line), REQ-NS-6 and Out of scope; Deviations "Review r2" m1.
+- m2: fixed in `src/cli/mesh-commands.ts` `runCommand` (`MESH_TUI_TMUX=1` on the TUI window when it binds); tests `src/cli/run-tui-env.test.ts`; Deviations "Review r2" m2.
+- m3: not changed; recorded with the reason in `docs/specs/RL-56.md` Deviations "Review r2" m3, and a sentence in `docs/guide/howto.md` section 2.
+- m4: fixed in `src/cli/tui-tmux.ts` `bootstrapTmux` (its own stderr line after the tmux steps worked); `test_RL56_bootstrap_fallback_reexec`; Deviations "Review r2" m4.
+- m5: fixed in `src/cli/new-session.ts` (`PASSED_ENV` allow list); `test_RL56_startFolderSession_env`; Deviations "Review r2" m5.

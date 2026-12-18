@@ -117,7 +117,9 @@ Sessions you start yourself with `claude` show up too. With the hooks installed,
 **Start `mesh` from any terminal** (0.1.76 and later). Outside tmux, `mesh` puts itself in tmux: it makes
 the tmux session `mesh` (or reuses it), runs the list in its window `mesh`, and attaches your terminal,
 so ⏎ and `prefix + m` work at once. `prefix + d` detaches; `mesh` again returns to the same list (it
-never starts a second one). Inside tmux nothing changes. To keep the list in place, as before:
+never starts a second one). Inside tmux nothing changes. Each such start binds `prefix + m` on your
+default tmux server to the list's window, replacing a `prefix + m` binding of your own (or a
+`mesh run --no-bind` choice); the opt-outs below avoid that too. To keep the list in place, as before:
 
 ```bash
 mesh --no-tmux                 # this run only

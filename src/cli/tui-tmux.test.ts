@@ -188,7 +188,8 @@ describe("bootstrapTmux (plan §3.2)", () => {
     const t = fakeTmux({ has: true, windows: ["mesh"] });
     const b = boot(t, { reexecThrows: true });
     expect(await b.p).toEqual({ kind: "fallback", error: "reexec: the terminal is still in raw mode" });
-    expect(b.err).toHaveLength(1);
+    // RL-56 r2 m4: the list in tmux exists by now, so the line does not say "running without it".
+    expect(b.err).toEqual(["mesh: could not attach to tmux (reexec: the terminal is still in raw mode); running here too, the list in tmux stays (tmux attach -t mesh)"]);
   });
 });
 

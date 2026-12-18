@@ -81,28 +81,33 @@ export function sessionNameFor(folder: string, rand: () => string = rand4): stri
   return `${folderSlug(folder)}-${rand()}`;
 }
 
-/** Never passed to a new session: they belong to the TUI's own start, an upgrade, or a step session. */
-const NOT_PASSED = new Set(["MESH_TUI_TMUX", "MESH_UPGRADED_FROM", "MESH_STEP", "MESH_AUTOPILOT"]);
-
 /**
- * RL-56 r1 M1: never passed either, since `-e` values show in `ps` and stay in the tmux session's
- * environment: the hub (`MESH_HUB`, every `MESH_HUB_*`), `MESH_TOKEN`, `MESH_KANIDM_SECRET`, and any
- * `MESH_*` name that looks like a credential.
+ * RL-56 r2 m5: the only variables a new session gets with `-e`, an allow list (fails closed): `-e` values
+ * show in `ps` and stay in the tmux session's environment, so no credential (`MESH_TOKEN`, `MESH_HUB*`,
+ * a URL with userinfo) and no step or start marker (`MESH_STEP`, `MESH_TUI_TMUX`, ...) may pass. These are
+ * the names a Claude session and the mesh hooks and MCP server it starts read.
  */
-function secretName(k: string): boolean {
-  return k === "MESH_HUB" || k.startsWith("MESH_HUB_") || /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|KEY|_PG_URL/.test(k);
-}
+export const PASSED_ENV: readonly string[] = [
+  "PATH",
+  "MESH_CONFIG_DIR",
+  "MESH_STATE_DIR",
+  "MESH_CLAUDE_BIN",
+  "MESH_SYSTEM_CA",
+  "MESH_ASSETS_DIR",
+  "MESH_AIDE_HOME",
+  "MESH_UPDATE_CHECK",
+];
+const PASSED = new Set(PASSED_ENV);
 
 /**
- * REQ-NS-7: the variables a new session gets with `-e`: PATH and MESH_* (minus NOT_PASSED and credential
- * names). Nothing else, since `-e` values show in `ps` (F-13: without them the session gets the tmux
- * server's old environment).
+ * REQ-NS-7: the variables a new session gets with `-e`: those in PASSED_ENV that are set. Nothing else
+ * (F-13: without them the session gets the tmux server's old environment).
  */
 export function passEnv(env: Record<string, string | undefined>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) {
     if (v === undefined) continue;
-    if (k === "PATH" || (k.startsWith("MESH_") && !NOT_PASSED.has(k) && !secretName(k))) out[k] = v;
+    if (PASSED.has(k)) out[k] = v;
   }
   return out;
 }

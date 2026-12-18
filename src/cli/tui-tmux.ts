@@ -146,6 +146,9 @@ export async function bootstrapTmux(o: {
   try {
     return { kind: "attached", code: await o.reexec(argv, o.env) };
   } catch (e) {
-    return fallback(e instanceof Error ? e.message : String(e));
+    // RL-56 r2 m4: the tmux TUI exists by now (made or reused); say so instead of "running without it".
+    const error = e instanceof Error ? e.message : String(e);
+    stderr(`mesh: could not attach to tmux (${error}); running here too, the list in tmux stays (tmux attach -t ${o.session})`);
+    return { kind: "fallback", error };
   }
 }

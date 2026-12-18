@@ -952,7 +952,9 @@ export function runCommand(c: CliEnv): Command {
       let first = true;
       if (created) {
         if (!a.has("no-tui")) {
-          await newSession(sessionName, { name: "mesh", cwd: c.cwd, argv: [...c.self, "tui"] }, tmux);
+          // RL-56 r2 m2: MESH_TUI_TMUX=1 tells the TUI that prefix + m comes back to it (only when bound here).
+          const tuiEnv = a.has("no-bind") ? {} : { env: { MESH_TUI_TMUX: "1" } };
+          await newSession(sessionName, { name: "mesh", cwd: c.cwd, argv: [...c.self, "tui"], ...tuiEnv }, tmux);
           first = false;
         }
         if (!a.has("no-bind")) await bindReturnKey(sessionName, "m", tmux);

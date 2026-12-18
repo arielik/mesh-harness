@@ -1113,7 +1113,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         let text: string;
         if (server) {
           const j = await jumpToPane(r.pane, tmux);
-          // RL-56 r1 N1: bootstrapTmux binds prefix + m to this TUI's window on every start; MESH_TUI_TMUX says it ran.
+          // RL-56 r1 N1, r2 m2: F1 (bootstrapTmux) and mesh run (unless --no-bind) bind prefix + m to this TUI's window and set MESH_TUI_TMUX=1.
           if (j.ok) text = `started ${r.session} in ${dir}${opts.env.MESH_TUI_TMUX === "1" ? "; prefix + m comes back" : ""}`;
           else text = `started ${r.session} in ${dir}; could not switch to it (tmux: ${cleanLine(j.error)}); attach with: tmux attach -t ${r.session}`;
         } else text = `started ${r.session} in ${dir}; attach with: tmux attach -t ${r.session}`;

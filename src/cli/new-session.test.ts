@@ -153,12 +153,17 @@ describe("startFolderSession", () => {
           MESH_TEST_PG_URL: "postgres://u:p@h/t",
           MESH_API_KEY: "k",
           MESH_SOME_PASSWORD: "p",
+          // RL-56 r2 m5: an allow list: an unknown MESH_* name or a URL with userinfo does not pass either.
+          MESH_RELEASE_URL: "https://u:p@releases",
+          MESH_FUTURE_THING: "x",
+          MESH_STATE_DIR: "/s",
+          MESH_SYSTEM_CA: "off",
         },
       }),
     );
     const args = t.sub("new-session")[0] as string[];
     const e = args.flatMap((a, i) => (a === "-e" ? [args[i + 1]] : []));
-    expect(e.sort()).toEqual(["MESH_CLAUDE_BIN=/bin/claude", "MESH_CONFIG_DIR=/c", "PATH=/opt/node/bin:/usr/bin"]);
+    expect(e.sort()).toEqual(["MESH_CLAUDE_BIN=/bin/claude", "MESH_CONFIG_DIR=/c", "MESH_STATE_DIR=/s", "MESH_SYSTEM_CA=off", "PATH=/opt/node/bin:/usr/bin"]);
   });
 
   it("test_RL56_startFolderSession_retry: retries a taken name and never reuses one (REQ-NS-4)", async () => {
