@@ -11,6 +11,7 @@ Everything is in this repository. You need Claude Code on a subscription login, 
 | understand what mesh is and isn't | [Overview](guide/overview.md) |
 | try it hands-on, from install to a first goal | [Your first hour](guide/first-run.md) |
 | install it and get going in Solo mode | [Install](guide/install.md) |
+| choose Solo or a team hub, join one, or go back | [Standalone or joined to a team hub](guide/standalone-or-team.md) |
 | do something specific, with examples | [How-to](guide/howto.md) |
 | run agents on a schedule and review what they find (pulses, relays, debriefs, roster, calibration) | [Scheduled reviews](guide/scheduled-reviews.md) |
 | see what needs you, what is stuck, how the last audit went | [Status reads](guide/status.md) |

@@ -1013,7 +1013,7 @@ export function statusCommand(c: CliEnv): Command {
  * dispatch prints this text for --help or -h.
  */
 const HELP_TEXT: Record<string, string> = {
-  setup: "usage: mesh setup [--port N] [--notify desktop|terminal|both|off] [--share-sessions steps|me|all] [--accept rules|off] [--assignments deliver|launch|off] [--max-sessions N|off] [--remote-stop on|off] [--team-offers on|off] [--update-check on|off] [--agent claude|opencode|all] [--no-mcp] [--uninstall]",
+  setup: "usage: mesh setup [--port N] [--notify desktop|terminal|both|off] [--share-sessions steps|me|all] [--accept rules|off] [--assignments deliver|launch|off] [--max-sessions N|off] [--remote-stop on|off] [--team-offers on|off] [--update-check on|off] [--aide on|off] [--aide-dir DIR] [--aide-model M] [--aide-digest off|on|N] [--aide-scope person|machine] [--agent claude|opencode|all] [--no-mcp] [--uninstall]",
   doctor: "usage: mesh doctor     check the installation (config, Claude Code, hooks, MCP, skill, daemon)",
   skill: "usage: mesh skill      print the mesh skill for Claude Code (mesh setup installs it)",
   status: "usage: mesh status     the daemon and hub: team, Solo, or offline and working locally",
