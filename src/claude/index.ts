@@ -21,7 +21,7 @@ export {
   type HookStatus,
   type HookTarget,
 } from "./installer.ts";
-export { helpListsRemoteControl, remoteControlArgv, remoteControlWanted, type RemoteControlInput } from "./remote-control.ts";
+export { helpListsRemoteControl, remoteControlArgv, remoteControlSupport, remoteControlWanted, type RemoteControlInput } from "./remote-control.ts";
 export { claudeVersion, compareVersions, MIN_AIDE_CLAUDE_VERSION, MIN_CLAUDE_VERSION, parseVersion } from "./version.ts";
 export { AIDE_ENV_UNSET, AIDE_ENV_PASS, AIDE_STARTING_PREFIX, aideArgv, aidePassEnv, aideDenyRules, aideWindowArgv, charterText, writeAideFiles, type AideFilesInput, type AideLaunchPack } from "./aide.ts";
 export { installSkill, skillStatus, uninstallSkill, type SkillStatus } from "./skill.ts";
