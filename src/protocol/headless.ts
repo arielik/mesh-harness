@@ -22,6 +22,20 @@ export const RunFile = z.object({
   dir: z.string(),
   worktree: z.string().optional(),
   baseCommit: z.string().optional(),
+  /**
+   * RL-52: how the checkout was chosen (`why`, the number of candidates, its HEAD) and, when the
+   * staleness check knew it, how far it was behind its comparison ref (`stale`: at or over the limit).
+   */
+  checkoutPick: z
+    .object({
+      why: z.enum(["map", "main", "ranked", "only", "dep"]),
+      candidates: z.number().int(),
+      head: z.string().optional(),
+      behind: z.number().int().optional(),
+      ref: z.string().optional(),
+      stale: z.boolean().optional(),
+    })
+    .optional(),
   startedAt: z.number().optional(),
   pid: z.number().int().optional(),
   /** Names the process instance (not just its pid), see HeadlessRunner. */
