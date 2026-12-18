@@ -59,6 +59,11 @@ interface WorldOpts {
   tamper?: string[];
   /** What the daemon's POST /local/update-check answers, or the HTTP error it throws. */
   check?: { answer?: { checkedAt: number; update?: UpdateInfo; error?: string }; fail?: { status: number; body?: Record<string, unknown> } };
+  /** RL-54 AC-4: the version of the fake hub's /healthz (default 0.1.0); `healthzFails`: it answers 503. */
+  hubVersion?: string;
+  healthzFails?: boolean;
+  /** RL-54 AC-4: the manifest of the latest release answers 503 (offline). */
+  latestFails?: boolean;
 }
 
 function world(o: WorldOpts = {}) {
@@ -101,8 +106,9 @@ function world(o: WorldOpts = {}) {
     const url = String(input);
     fetched.push(url);
     const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
-    if (url.endsWith("/healthz")) return json({ ok: true, version: "0.1.0" });
+    if (url.endsWith("/healthz")) return o.healthzFails ? new Response("down", { status: 503 }) : json({ ok: true, version: o.hubVersion ?? "0.1.0" });
     let m: RegExpExecArray | null;
+    if (url === `${BASE}/latest/download/mesh-harness.json` && o.latestFails) return new Response("down", { status: 503 });
     if (url === `${BASE}/latest/download/mesh-harness.json`) return json(o.manifests?.latest ?? manifestOf(latest));
     if ((m = /\/download\/v([^/]+)\/mesh-harness\.json$/.exec(url))) {
       const v = m[1] as string;
@@ -774,5 +780,55 @@ describe("mesh upgrade command (RL-33)", () => {
     const old = join(dn.root, "mesh-harness-0.1.50.tgz");
     writeFileSync(old, tgzBytes("0.1.50"));
     expect(await cmd(dn)("--package", old)).toBe(2);
+  });
+});
+
+// RL-54 AC-4 (docs/specs/RL-54.md, REQ-FU-2): a fresh `held` answer of the daemon is checked again
+// with a fresh hub version. Written from the spec only.
+describe("RL-54 AC-4 the update gate reads a fresh hub version", () => {
+  const LATEST = `${BASE}/latest/download/mesh-harness.json`;
+  const HEALTHZ = "https://hub.invalid/healthz";
+  const team = (o: Partial<WorldOpts>, u: Partial<UpdateInfo>) =>
+    world({
+      ...o,
+      daemon: {
+        version: "0.1.51",
+        mode: "team",
+        hubUrl: "https://hub.invalid",
+        update: { current: "0.1.51", latest: "0.1.52", held: "hub", hubVersion: "0.1.51", checkedAt: 1_800_000_000_000 - 60_000, base: BASE, ...u } as UpdateInfo,
+      },
+    });
+  const WAITS = "mesh 0.1.52 waits for your hub (0.1.51). Upgrade the hub first, or run: mesh upgrade --force";
+
+  it("RL-54 AC-4 test_RL54_held_answer_is_checked_again", async () => {
+    // The hub was upgraded after the daemon's check: the CLI checks again and installs.
+    const w = team({ hubVersion: "0.1.52" }, {});
+    const r = await install({}, w.deps);
+    expect(r.code, r.message).toBe(0);
+    expect(w.onDisk()).toBe("0.1.52");
+    expect(w.fetched).toContain(LATEST);
+    expect(w.fetched).toContain(HEALTHZ);
+
+    // The hub does not answer: the daemon's hub version, not "version unknown".
+    const off = team({ healthzFails: true }, {});
+    const ro = await install({}, off.deps);
+    expect(ro).toMatchObject({ code: 1, message: WAITS });
+    expect(off.fetched).toContain(HEALTHZ);
+    expect(off.npmCalls()).toHaveLength(0);
+
+    // The release check fails (offline): the daemon's held answer, as today.
+    const nl = team({ latestFails: true, hubVersion: "0.1.52" }, {});
+    const rn = await install({}, nl.deps);
+    expect(rn).toMatchObject({ code: 1, message: WAITS });
+    expect(nl.fetched).toContain(LATEST);
+    expect(nl.npmCalls()).toHaveLength(0);
+
+    // A fresh daemon target is used at once: no /healthz, no latest manifest (the target's manifest only).
+    const tg = team({ hubVersion: "0.1.52" }, { held: undefined, target: "0.1.52" });
+    const rt = await install({}, tg.deps);
+    expect(rt.code, rt.message).toBe(0);
+    expect(tg.fetched).not.toContain(HEALTHZ);
+    expect(tg.fetched).not.toContain(LATEST);
+    expect(tg.fetched.some((u) => u.endsWith("/download/v0.1.52/mesh-harness.json"))).toBe(true);
   });
 });
