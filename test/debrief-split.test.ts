@@ -15,7 +15,7 @@ import { auditAndValidate, debriefView, record, relayPulse, start } from "./help
 import { PG_URL, PgFixture } from "./helpers/pg.ts";
 import { iso, T0 } from "./helpers/pulse-kit.ts";
 import { fpOf } from "./helpers/review-kit.ts";
-import { acc, AUDIT, disp, fpR, item, LIN, LINK, recArgs, Sk, type Json, type PlanIn, type Run } from "./helpers/sink-kit.ts";
+import { acc, AUDIT, disp, fpR, item, LIN, recArgs, Sk, type Json, type PlanIn, type Run } from "./helpers/sink-kit.ts";
 
 let k: Sk | undefined;
 let ck: Ck | undefined;
@@ -178,6 +178,8 @@ async function restartTick(): Promise<void> {
   s.tick();
   await s.w.tick();
   await s.w.flush();
+  // The daemon's link may have met the stopped hub (a test of the hub, not of the daemon): probe until it is back.
+  for (let i = 0; i < 3 && s.ann.daemon.status().hub !== "ok"; i++) await s.ann.daemon.link?.flush({ probeNow: true });
 }
 async function features(): Promise<string[]> {
   const s = k as Sk;
@@ -350,7 +352,8 @@ describe("RL-51 split a debrief when a decider decided only part of it", { timeo
     // The owner decides R: accepts 1, dismisses 2.
     k.tick();
     const pid = await k.hold(k.ann, R);
-    await k.toolOk(k.ann, pid, "mesh_dispose", { fingerprint: f("s4b"), disposition: "accepted", reason: "R-s4b", answer: "ANS-s4b", link: LINK(f("s4b")) });
+    // Accepted with no link: the filer (file-rest) files it. An accepted item with a link is filed already and is no filer's input.
+    await k.toolOk(k.ann, pid, "mesh_dispose", { fingerprint: f("s4b"), disposition: "accepted", reason: "R-s4b", answer: "ANS-s4b" });
     for (const r of ["s1a", "s3d"]) await k.toolOk(k.ann, pid, "mesh_dispose", { fingerprint: f(r), disposition: "dismissed", reason: `R-${r}`, answer: `ANS-${r}` });
     await k.toolOk(k.ann, pid, "mesh_review", recArgs({ assessment: "clean" }));
     await k.toolOk(k.ann, pid, "mesh_done", { outcome: "done", summary: "debriefed" });
@@ -370,9 +373,12 @@ describe("RL-51 split a debrief when a decider decided only part of it", { timeo
     k = await Sk.start();
     const { G, R } = await ac1();
     expect((await k.step(G.file)).state).toBe("ready");
-    // The owner accepts 1 item in R while file is ready.
+    // The owner accepts 1 item in R while file is ready (no link: file-rest files it).
     k.tick();
-    await k.debriefAccept(k.ann, R, f("s4b"));
+    const pid = await k.hold(k.ann, R);
+    await k.toolOk(k.ann, pid, "mesh_dispose", { fingerprint: f("s4b"), disposition: "accepted", reason: "R-s4b", answer: "ANS-s4b" });
+    await k.toolOk(k.ann, pid, "mesh_review", recArgs({ assessment: "clean" }));
+    await k.toolOk(k.ann, pid, "mesh_done", { outcome: "done", summary: "debriefed" });
     expect((await k.step(R)).state).toBe("done");
     expect((await k.item(f("s4b"))).state, "control: R's item is accepted").toBe("accepted");
     // file still sees only the decided part.
@@ -634,7 +640,9 @@ describe("RL-51 AC-7 escalations checked", { timeout: 120_000 }, () => {
     // A raising record.
     expect((await s.r.act(s.ann, G.audit, "claim", {})).status).toBe(200);
     await refused(G.audit, { assessment: "issues", items, escalations: [{ fingerprint: f("s1a"), reason: "s1" }] }, `escalations need consumes; ${G.audit} raises items`);
-    expect((await post(G.audit, { assessment: "issues", items })).status).toBe(201);
+    // Posted to the route (no daemon), so the keys carry the recorded rule `other:<rule>`: the fps are then `fpR(rule)`.
+    const recorded = items.map((i) => ({ ...i, key: { ...i.key, rule: `other:${i.key.rule}` } }));
+    expect((await post(G.audit, { assessment: "issues", items: recorded })).status).toBe(201);
     expect((await s.r.act(s.ann, G.audit, "done", { outcome: "done", summary: "ok" })).status).toBe(200);
     await s.w.flush();
     // A stage's record: an fp not in the consumed set, an fp listed twice, an fp that also has a disposition.
@@ -757,7 +765,9 @@ describe("RL-51 AC-10 redaction", { timeout: 120_000 }, () => {
     const esc = ((rv.escalations ?? []) as Json[]).find((x) => x.fingerprint === f("s1a"));
     expect(esc?.reason).toBe("s1 [REDACTED]");
     expect(JSON.stringify(rv)).not.toContain(key);
-    expect(rv.redactions).toBe(2);
+    // The record's redactions count is kept on its review artifact (StoredReview has no count).
+    const art = (await k.r.artifactsOf(G.G, k.ann)).find((a) => a.id === rv.artifact);
+    expect(art?.redactions).toBe(2);
   });
 });
 
@@ -803,6 +813,7 @@ const REVIEW = {
   artifact: "A1",
   undeclaredRules: 0,
   decider: { kind: "person", user: "ann" },
+  by: "ann",
   mediaType: "text/markdown",
   content: "c",
   redactions: 0,
