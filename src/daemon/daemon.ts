@@ -835,7 +835,8 @@ export class Daemon {
       const mapped = roots.length ? mappedCheckouts(this.checkoutMap) : [];
       for (const m of mapped) if (!found.some((c) => c.dir === m.dir)) found.push(m);
       const checkouts = orderCheckouts(found, new Set(mapped.map((m) => m.dir)));
-      const repos = this.deps.scanRepos ? this.deps.scanRepos(roots) : repoInventory(checkouts.map((c) => c.repo));
+      // The default deps set `scanRepos`, which sees only the roots: the mapped repos are added here.
+      const repos = repoInventory([...(this.deps.scanRepos ? this.deps.scanRepos(roots) : checkouts.map((c) => c.repo)), ...mapped.map((m) => m.repo)]);
       const agents = (this.deps.scanAgents ?? scanAgents)(checkouts);
       this.repoScan = { at: now, repos, agents, checkouts, seq: ++this.scanSeq };
     }

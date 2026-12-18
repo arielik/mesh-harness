@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { DaemonConfig } from "../src/protocol/index.ts";
+import { DaemonConfig, resolvePaths } from "../src/protocol/index.ts";
 import { mesh } from "./helpers/aide-session-kit.ts";
 import { behindBy, cloneTo, dropTrackingRefs, freshAgain, makeOrigin, tempDirs } from "./helpers/git-real.ts";
 import { holdingRunner, Relay, until, type PlanIn } from "./helpers/relay-kit.ts";
@@ -138,6 +138,51 @@ describe("RL-52 AC-8 the agent report comes from the best checkout", { timeout: 
     const names = (reported().at(-1)?.machine.agents as Json[]).filter((a) => a.repo === "example.org/team/vpc-node-agent").map((a) => a.name);
     expect(names).toContain("backlog-filer");
     expect(names).not.toContain("old");
+  });
+});
+
+// =============================================================================================
+
+describe("RL-52 REQ-CK-3 and REQ-CK-5 the daemon side of the map and of staleCheckout", { timeout: 60_000 }, () => {
+  // Diff review r1 N2: these paths had no daemon test.
+  const OTHER = { id: "example.org/team/other", name: "other" };
+
+  it("RL-52 REQ-CK-3 a valid mapped folder outside the roots is in the repo inventory and the agent report; with no roots it is not", async () => {
+    r = await Relay.start(["ann"]);
+    const ann = await r.w.person("ann", "svc", { shareSessions: "me", headless: { realCheckouts: true } });
+    const d = tmp.make();
+    const other = cloneTo(makeOrigin(join(d, "origins"), "other", 2).origin, join(d, "elsewhere", "other"), "other");
+    mkdirSync(join(other, ".claude", "agents"), { recursive: true });
+    writeFileSync(join(other, ".claude", "agents", "filer.md"), "---\nname: filer\ndescription: filer agent\n---\nYou are filer.\n");
+    /** The last inventory and agent report after a restart with `change`. */
+    const report = async (change: Record<string, unknown>) => {
+      const mark = ann.syncs.length;
+      await r?.w.restart(ann, change as never);
+      await r?.w.flush();
+      const sent = (key: string) => ann.syncs.slice(mark).filter((s) => s.machine && Array.isArray(s.machine[key]));
+      expect(await until(() => sent("repos").length > 0 && sent("agents").length > 0, 5_000), "an inventory and an agent report after the restart").toBe(true);
+      return { repos: sent("repos").at(-1)?.machine.repos as Json[], agents: sent("agents").at(-1)?.machine.agents as Json[] };
+    };
+    const withMap = await report({ checkouts: { other } });
+    expect(withMap.repos).toEqual(expect.arrayContaining([OTHER]));
+    expect(withMap.repos.some((x) => x.name === "svc")).toBe(true);
+    expect(withMap.agents.filter((a) => a.repo === OTHER.id).map((a) => a.name)).toStrictEqual(["filer"]);
+    const noRoots = await report({ checkouts: { other }, workspaceRoots: [] });
+    expect(noRoots.repos).not.toEqual(expect.arrayContaining([OTHER]));
+    expect(noRoots.agents.some((a) => a.repo === OTHER.id)).toBe(false);
+  });
+
+  it("RL-52 REQ-CK-5 a staleCheckout value that is not valid in daemon.json gives one log line with the defaults", async () => {
+    r = await Relay.start(["ann"]);
+    const ann = await r.w.person("ann", "svc", { headless: { realCheckouts: true } });
+    const home = tmp.make();
+    const paths = resolvePaths({}, home);
+    mkdirSync(paths.configDir, { recursive: true });
+    writeFileSync(paths.daemonConfig, JSON.stringify({ staleCheckout: { behind: 200, action: "stop" } }));
+    const line = "daemon.json staleCheckout is not valid; behind 200, action warn apply";
+    expect(ann.logs).not.toContain(line);
+    await r.w.restart(ann, {}, { daemon: { paths } });
+    expect(ann.logs.filter((l) => l === line)).toHaveLength(1);
   });
 });
 
