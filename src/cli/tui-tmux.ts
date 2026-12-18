@@ -1,15 +1,31 @@
 // RL-56 F1: start the TUI inside tmux (plan docs/plans/2026-12-18-tui-tmux-sessions.md §3).
-// Contract stubs (WP-1); WP-3 implements the bodies. Signatures are fixed by plan §6.3.
+//
+// `tmuxStartDecision` is pure: it says whether the `tui` command runs the TUI here or puts it in
+// tmux first. `bootstrapTmux` does the latter on the default tmux server: it creates (or reuses)
+// session `mesh` with a window `mesh` running the TUI, then replaces this process with
+// `tmux attach-session`. Any tmux failure falls back to running the TUI in place: F1 must never make
+// `mesh` fail to open.
 
-import type { Runner } from "../mux/index.ts";
+import { accessSync, constants, statSync } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
+import { attachArgv, bindReturnKey, hasSession, listWindows, newSession, newWindow, type Runner, type WindowSpec } from "../mux/index.ts";
 
-const NOT_YET = "RL-56: not implemented";
+/** The tmux session F1 uses unless `--session NAME` (D2: the same as `mesh run`). */
+export const TUI_TMUX_SESSION = "mesh";
+/** The window of that session that runs the TUI (D2). */
+export const TUI_TMUX_WINDOW = "mesh";
+
+/** Rule 4: the TUI was started by `bootstrapTmux` but has no TMUX. */
+export const TMUX_LOOP_NOTICE = "started by mesh in tmux, but TMUX is not set; jump needs tmux";
+/** Rule 5: tmux is not installed. */
+export const NO_TMUX_NOTICE = "tmux not found: jump and N (new session) need it; install tmux, or hide this with mesh --no-tmux";
 
 export type TmuxStart =
   | { kind: "run" } // run the TUI here, as today
   | { kind: "run"; notice: string } // run here and show this status line once
   | { kind: "bootstrap"; session: string }; // put the TUI in tmux and attach
 
+/** Plan §3.1: the rules in order, first match wins. */
 export function tmuxStartDecision(i: {
   env: Record<string, string | undefined>;
   /** stdin and stdout are both TTYs */
@@ -23,8 +39,12 @@ export function tmuxStartDecision(i: {
   /** --session NAME, default "mesh" */
   session?: string;
 }): TmuxStart {
-  void i;
-  throw new Error(NOT_YET);
+  if (i.env.TMUX) return { kind: "run" };
+  if (!i.isTTY) return { kind: "run" };
+  if (i.noTmuxFlag || i.env.MESH_TMUX === "off" || !i.configOn) return { kind: "run" };
+  if (i.env.MESH_TUI_TMUX === "1") return { kind: "run", notice: TMUX_LOOP_NOTICE };
+  if (!i.tmuxAvailable) return { kind: "run", notice: NO_TMUX_NOTICE };
+  return { kind: "bootstrap", session: i.session ?? TUI_TMUX_SESSION };
 }
 
 /**
@@ -38,8 +58,46 @@ export function tmuxStartDecision(i: {
 export type BootstrapResult = { kind: "attached"; code: number } | { kind: "fallback"; error: string };
 
 /**
+ * The absolute path of the program `name` on `path` (the PATH value), or undefined. `execve` does not
+ * search PATH, so `reexec` needs the absolute path (plan §3.2 step 4).
+ */
+export function findOnPath(name: string, path: string | undefined): string | undefined {
+  if (isAbsolute(name)) return executable(name) ? name : undefined;
+  for (const dir of (path ?? "").split(delimiter)) {
+    if (!dir) continue;
+    const f = join(dir, name);
+    if (executable(f)) return f;
+  }
+  return undefined;
+}
+
+function executable(f: string): boolean {
+  try {
+    if (!statSync(f).isFile()) return false;
+    accessSync(f, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The `tui` arguments the TUI in tmux gets: all but `--no-tmux` and `--session NAME` / `--session=NAME`. */
+export function tuiArgsForTmux(args: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let k = 0; k < args.length; k++) {
+    const x = args[k] as string;
+    if (x === "--no-tmux" || x.startsWith("--session=")) continue;
+    if (x === "--session") {
+      k++;
+      continue;
+    }
+    out.push(x);
+  }
+  return out;
+}
+
+/**
  * Put the TUI in tmux session `session` (window `mesh`) on the default server and attach (plan §3.2).
- * Parameter types (chosen by WP-1 for WP-3):
  * - session: tmux session name ("mesh" unless --session).
  * - cwd: the folder the TUI window starts in (`-c`), i.e. CliEnv.cwd.
  * - self: CliEnv.self (absolute [node, script]); the window runs [...self, "tui", ...tuiArgs].
@@ -59,6 +117,33 @@ export async function bootstrapTmux(o: {
   reexec: (argv: readonly string[], env: Record<string, string | undefined>) => Promise<number>;
   stderr?: (line: string) => void;
 }): Promise<BootstrapResult> {
-  void o;
-  throw new Error(NOT_YET);
+  const stderr = o.stderr ?? ((line: string) => void process.stderr.write(`${line}\n`));
+  const fallback = (error: string): BootstrapResult => {
+    stderr(`mesh: could not start tmux (${error}); running without it`);
+    return { kind: "fallback", error };
+  };
+  // Step 4 needs tmux's absolute path; without it nothing is created.
+  const tmuxPath = findOnPath("tmux", o.env.PATH);
+  if (!tmuxPath) return fallback("tmux not found on PATH");
+  const t = o.runner ? { runner: o.runner } : {};
+  const env: Record<string, string> = { MESH_TUI_TMUX: "1" };
+  if (o.env.PATH !== undefined) env.PATH = o.env.PATH;
+  const spec: WindowSpec = { name: TUI_TMUX_WINDOW, cwd: o.cwd, argv: [...o.self, "tui", ...o.tuiArgs], env };
+  try {
+    if (!(await hasSession(o.session, t))) {
+      await newSession(o.session, spec, t);
+      await bindReturnKey(o.session, "m", t);
+    } else if (!(await listWindows(o.session, t)).includes(TUI_TMUX_WINDOW)) {
+      await newWindow(o.session, spec, t);
+    }
+  } catch (e) {
+    return fallback(e instanceof Error ? e.message : String(e));
+  }
+  const argv = attachArgv(o.session, TUI_TMUX_WINDOW);
+  argv[0] = tmuxPath;
+  try {
+    return { kind: "attached", code: await o.reexec(argv, o.env) };
+  } catch (e) {
+    return fallback(e instanceof Error ? e.message : String(e));
+  }
 }

@@ -42,6 +42,16 @@ describe("dispatch fallback", () => {
   });
 });
 
+describe("dispatch --no-tmux (RL-56 REQ-AT-5)", () => {
+  it("mesh --no-tmux runs tui with the flag", async () => {
+    const seen: string[][] = [];
+    const tui: Command = { name: "tui", summary: "", run: async (a) => (seen.push(a), 5) };
+    expect(await dispatch(["--no-tmux"], [tui], "1", () => undefined)).toBe(5);
+    expect(await dispatch(["--no-tmux", "-o", "name"], [tui], "1", () => undefined)).toBe(5);
+    expect(seen).toEqual([["--no-tmux"], ["--no-tmux", "-o", "name"]]);
+  });
+});
+
 describe("command help", () => {
   it("prints a command's help for --help or -h instead of running it", async () => {
     let ran = 0;

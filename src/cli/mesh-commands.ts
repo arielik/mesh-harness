@@ -27,7 +27,7 @@ import {
 } from "../claude/index.ts";
 import { findSession, needsLabel, sessionLabel } from "../core/index.ts";
 import { installPlugin, opencodeSupported, opencodeVersion, pluginStatus, uninstallPlugin, type PluginOptions } from "../opencode/index.ts";
-import { bindReturnKey, hasSession, newSession, newWindow, paneSocket, serverFromEnv, type TmuxServer } from "../mux/index.ts";
+import { bindReturnKey, hasSession, newSession, newWindow, paneSocket, serverFromEnv, tmuxVersion, type TmuxServer } from "../mux/index.ts";
 import { MESH_AIDE_TEXT } from "../core/aide-text.ts";
 import { aideConfigReason, aideFolderInState, aideKeyText, AideConfig, compareSemver, HOOKS_VERSION, MESH_DEBRIEF_SKILL, MESH_SKILL, MIN_OPENCODE_VERSION, OPENCODE_PLUGIN_VERSION, parseAccept, parseLabels, ShareLevel, type DaemonConfig, type NotifyMode, type GoalDetail, type MessageResult, type Session, type Step, type UpdateCheckOffReason } from "../protocol/index.ts";
 import { aideRow, proposalRows } from "./aide-commands.ts";
@@ -54,6 +54,7 @@ import { jump, runTui } from "./tui/tui.ts";
 import { install, installInfo, installKindLabel, installText, processUpgradeDeps, restartOnly, upgradeCommand } from "./upgrade.ts";
 import { reexec, selfArgv } from "./reexec.ts";
 import { killCommand } from "./kill-command.ts";
+import { bootstrapTmux, tmuxStartDecision, tuiArgsForTmux } from "./tui-tmux.ts";
 import { watchCommand } from "./watch-command.ts";
 
 
@@ -180,7 +181,7 @@ export function setupCommand(c: CliEnv): Command {
     name: "setup",
     summary: "install mesh into Claude Code, or OpenCode with --agent opencode|all (--uninstall to remove)",
     async run(args) {
-      const a = parseArgs(args, ["port", "notify", "agent", "share-sessions", "share", "accept", "assignments", "max-sessions", "remote-stop", "team-offers", "update-check", "aide", "aide-dir", "aide-model", "aide-digest", "aide-scope"]);
+      const a = parseArgs(args, ["port", "notify", "agent", "share-sessions", "share", "accept", "assignments", "max-sessions", "remote-stop", "team-offers", "update-check", "tui-tmux", "aide", "aide-dir", "aide-model", "aide-digest", "aide-scope"]);
       const notifyArg = a.str("notify");
       if (notifyArg !== undefined && !["desktop", "terminal", "both", "off"].includes(notifyArg)) {
         c.io.err("--notify must be desktop, terminal, both or off");
@@ -231,8 +232,10 @@ export function setupCommand(c: CliEnv): Command {
       const teamOffersArg = onOff("team-offers");
       // RL-33: whether the daemon looks for new mesh releases (default on).
       const updateCheckArg = onOff("update-check");
-      if (remoteStopArg === "bad" || teamOffersArg === "bad" || updateCheckArg === "bad") {
-        c.io.err(`--${remoteStopArg === "bad" ? "remote-stop" : teamOffersArg === "bad" ? "team-offers" : "update-check"} must be on or off`);
+      // RL-56: whether the TUI started outside tmux puts itself in tmux (default on).
+      const tuiTmuxArg = onOff("tui-tmux");
+      if (remoteStopArg === "bad" || teamOffersArg === "bad" || updateCheckArg === "bad" || tuiTmuxArg === "bad") {
+        c.io.err(`--${remoteStopArg === "bad" ? "remote-stop" : teamOffersArg === "bad" ? "team-offers" : updateCheckArg === "bad" ? "update-check" : "tui-tmux"} must be on or off`);
         return 2;
       }
       // RL-45 REQ-AS-1: `--aide on|off`, `--aide-dir`, `--aide-model` change only `enabled`, `cwd`, `model`.
@@ -301,6 +304,7 @@ export function setupCommand(c: CliEnv): Command {
       if (remoteStopArg !== undefined) config = { ...config, remoteStop: remoteStopArg };
       if (teamOffersArg !== undefined) config = { ...config, teamOffers: teamOffersArg };
       if (updateCheckArg !== undefined) config = { ...config, updateCheck: updateCheckArg };
+      if (tuiTmuxArg !== undefined) config = { ...config, tuiTmux: tuiTmuxArg };
       if (maxArg === "off") {
         const { maxSessions: _, ...rest } = config;
         config = rest;
@@ -328,6 +332,11 @@ export function setupCommand(c: CliEnv): Command {
           : updateCheckArg
             ? "Update checks are on: the daemon looks for a new mesh release every 6 hours (it sends nothing about you). Restart the daemon to apply."
             : "Update checks are off: the daemon does not look for new mesh releases (mesh upgrade --check still does). Restart the daemon to apply.",
+        tuiTmuxArg === undefined
+          ? ""
+          : tuiTmuxArg
+            ? 'mesh opened outside tmux starts (or reuses) tmux session "mesh" and runs the list there.'
+            : "mesh opened outside tmux runs the list where it is (no tmux; jump and N need tmux).",
       ].filter(Boolean);
       const maxLine =
         maxArg === undefined
@@ -692,10 +701,13 @@ export function jumpCommand(c: CliEnv): Command {
 }
 
 const TUI_USAGE = [
-  "usage: mesh [tui] [--columns|-o name,repo,step,status,ctx,age]",
+  "usage: mesh [tui] [--columns|-o name,repo,step,status,ctx,age] [--no-tmux] [--session NAME]",
   "  the live session list (plain `mesh` opens it too). --columns chooses the columns for this run;",
   "  the c key chooses them and saves the choice (~/.config/mesh/tui.json).",
   `  columns: ${COLUMN_KEYS.join(", ")}`,
+  "  Outside tmux, mesh starts (or reuses) tmux session \"mesh\" (--session NAME), runs the list in its",
+  "  window \"mesh\" and attaches this terminal to it. --no-tmux, MESH_TMUX=off or",
+  "  mesh setup --tui-tmux off run the list here instead.",
 ].join("\n");
 
 export function tuiCommand(c: CliEnv): Command {
@@ -704,9 +716,14 @@ export function tuiCommand(c: CliEnv): Command {
     help: TUI_USAGE,
     summary: "the live session list (also: plain `mesh`); --columns name,repo,ctx,… chooses its columns",
     async run(args) {
-      const a = parseArgs(args.map((x) => (x === "-o" ? "--columns" : x)), ["columns"]);
+      const a = parseArgs(args.map((x) => (x === "-o" ? "--columns" : x)), ["columns", "session"]);
       const spec = a.str("columns");
       if (a.has("columns") && (spec === undefined || spec.startsWith("-"))) {
+        c.io.err(TUI_USAGE);
+        return 2;
+      }
+      const session = a.str("session");
+      if (a.has("session") && (session === undefined || session === "" || session.startsWith("-"))) {
         c.io.err(TUI_USAGE);
         return 2;
       }
@@ -718,6 +735,31 @@ export function tuiCommand(c: CliEnv): Command {
         return 2;
       }
       const config = loadConfig(c.paths);
+      // RL-56 F1: outside tmux, put the TUI in tmux session "mesh" and attach (plan §3). tmux is asked
+      // for its version only when every other rule says bootstrap, so inside tmux nothing runs.
+      const decide = (tmuxAvailable: boolean) =>
+        tmuxStartDecision({
+          env: c.env,
+          isTTY: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+          noTmuxFlag: a.has("no-tmux"),
+          configOn: config.tuiTmux !== false,
+          tmuxAvailable,
+          ...(session !== undefined ? { session } : {}),
+        });
+      let start = decide(true);
+      if (start.kind === "bootstrap") start = decide((await tmuxVersion()) !== undefined);
+      if (start.kind === "bootstrap") {
+        const r = await bootstrapTmux({
+          session: start.session,
+          cwd: c.cwd,
+          self: c.self,
+          tuiArgs: tuiArgsForTmux(args),
+          env: c.env,
+          reexec: (argv, env) => reexec(argv, env),
+        });
+        if (r.kind === "attached") return r.code;
+      }
+      const initialStatus = start.kind === "run" && "notice" in start ? start.notice : undefined;
       // RL-33: the notice needs this mesh's version and install kind; Ctrl+R runs the same upgrade as `mesh upgrade`.
       const info = installInfo(c.self[1] ?? process.argv[1] ?? "");
       const deps = () => processUpgradeDeps({ io: c.io, paths: c.paths, env: c.env, self: c.self, version: c.version });
@@ -734,6 +776,7 @@ export function tuiCommand(c: CliEnv): Command {
         columns,
         saveColumns: (keys) => saveColumns(c.paths.configDir, keys),
         home: c.env.HOME,
+        initialStatus,
       });
     },
   };
@@ -997,6 +1040,9 @@ export function statusCommand(c: CliEnv): Command {
         const cfg = loadConfig(c.paths);
         c.io.out(`remote stops: ${cfg.remoteStop ? "on" : "off"} · team offers: ${cfg.teamOffers ? "on" : "off"}`);
         if (cfg.updateCheck === false) off ??= "config";
+        // RL-56: say so only when the TUI does not start tmux.
+        if (cfg.tuiTmux === false) c.io.out("tui tmux: off (mesh setup --tui-tmux on)");
+        else if (c.env.MESH_TMUX === "off") c.io.out("tui tmux: off (MESH_TMUX=off in this environment)");
       } catch {
         // No readable daemon.json: nothing to say.
       }
@@ -1013,7 +1059,7 @@ export function statusCommand(c: CliEnv): Command {
  * dispatch prints this text for --help or -h.
  */
 const HELP_TEXT: Record<string, string> = {
-  setup: "usage: mesh setup [--port N] [--notify desktop|terminal|both|off] [--share-sessions steps|me|all] [--accept rules|off] [--assignments deliver|launch|off] [--max-sessions N|off] [--remote-stop on|off] [--team-offers on|off] [--update-check on|off] [--aide on|off] [--aide-dir DIR] [--aide-model M] [--aide-digest off|on|N] [--aide-scope person|machine] [--agent claude|opencode|all] [--no-mcp] [--uninstall]",
+  setup: "usage: mesh setup [--port N] [--notify desktop|terminal|both|off] [--share-sessions steps|me|all] [--accept rules|off] [--assignments deliver|launch|off] [--max-sessions N|off] [--remote-stop on|off] [--team-offers on|off] [--update-check on|off] [--tui-tmux on|off] [--aide on|off] [--aide-dir DIR] [--aide-model M] [--aide-digest off|on|N] [--aide-scope person|machine] [--agent claude|opencode|all] [--no-mcp] [--uninstall]",
   doctor: "usage: mesh doctor     check the installation (config, Claude Code, hooks, MCP, skill, daemon)",
   skill: "usage: mesh skill      print the mesh skill for Claude Code (mesh setup installs it)",
   status: "usage: mesh status     the daemon and hub: team, Solo, or offline and working locally",

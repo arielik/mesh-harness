@@ -45,6 +45,7 @@ export function newConfig(port?: number): DaemonConfig {
     remoteStop: false,
     teamOffers: false,
     updateCheck: true,
+    tuiTmux: true,
   };
 }
 
