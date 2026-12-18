@@ -172,5 +172,5 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
   v0.1.72 handed off to mesh-ai.
 - 0.1.72 deployed (mesh-ai): hub DEPLOY-275 (the daemons' update gate needs the hub at the same version
   first); ghost-arthas daemon 0.1.72; ghost2-arthas not upgraded. `mesh runs` shows G160.deputy and
-  G161.deputy ran in `v6worktree/vpc-node-agent` at b0a478c (runs from before the upgrade; check that
-  new runs use `~/vpc-devel/vpc-node-agent`).
+  G161.deputy ran in `v6worktree/vpc-node-agent` at b0a478c (confirmed: both ended 23 h before the
+  upgrade). Open: the first vpc-node-agent run on 0.1.72 must name `~/vpc-devel/vpc-node-agent`; mesh-ai reports it.
