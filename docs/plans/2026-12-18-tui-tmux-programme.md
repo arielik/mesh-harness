@@ -13,7 +13,7 @@ The single resume point of this programme. Plan: `docs/plans/2026-12-18-tui-tmux
 
 | Release | Spec | Branch | State |
 |---|---|---|---|
-| tui-tmux | RL-56 | `feat/tui-tmux` (`../mesh-harness-wt-tui-tmux`) | build run `wf_d163e32f-1fe` started 2026-12-18 |
+| tui-tmux | RL-56 | `feat/tui-tmux` (`../mesh-harness-wt-tui-tmux`) | done v0.1.76 `92f1584`; release green; CI green at `8e1ff29` (macOS test fix); ghost2 and ghost daemons on 0.1.76 |
 
 ## Workspace recipe
 
@@ -24,5 +24,11 @@ The single resume point of this programme. Plan: `docs/plans/2026-12-18-tui-tmux
 
 ## RESUME
 
-- Run `wf_d163e32f-1fe`: contracts, WP-2..5 in parallel, integrate, diff review (up to 3 rounds), smoke run.
-- Then: merge `feat/tui-tmux` into `main`, bump to the next free patch (0.1.76 unless taken), add CLI_FEATURES, tag, push, watch CI and release.yml (curl api.github.com; no gh), upgrade both daemons.
+- **Done 2026-12-18.** Run `wf_d163e32f-1fe` (11 agents): contracts `2830caf`, WP-2..5, integrate `2bda32a`, diff r1
+  CHANGES_REQUESTED (M1: MESH_* credentials on tmux argv, fixed with an allow list), r2 APPROVED (minors m1-m5:
+  four fixed, m3 a Deviation), smoke run `RL-56-tmux-run.md` items 1-7 pass.
+- v0.1.76 landed `92f1584`: release job green; CI failed on macOS only (`test_RL56_picker_start_untrusted`:
+  the long `/private/var/folders` path cut the status line), fixed in `8e1ff29` (test only), CI green.
+- Deployed: `mesh upgrade --force` (hub 0.1.75 holds a plain upgrade; no hub change in this release) on
+  ghost2 (from 0.1.74) and ghost (from 0.1.72). Hub upgrade to 0.1.76 is optional (CLI-only release).
+- Left on disk: worktrees `../mesh-harness-wt-tui-tmux` and `-wp2..5` and their local branches; remove when no longer wanted.
