@@ -170,3 +170,7 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
   a green CI.
 - Flake fix dd81fe4 (RL-48 AC-4 pin test, the World's 500 ms hub limit ended the held claim); CI green.
   v0.1.72 handed off to mesh-ai.
+- 0.1.72 deployed (mesh-ai): hub DEPLOY-275 (the daemons' update gate needs the hub at the same version
+  first); ghost-arthas daemon 0.1.72; ghost2-arthas not upgraded. `mesh runs` shows G160.deputy and
+  G161.deputy ran in `v6worktree/vpc-node-agent` at b0a478c (runs from before the upgrade; check that
+  new runs use `~/vpc-devel/vpc-node-agent`).
