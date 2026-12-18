@@ -188,3 +188,44 @@ describe("RL-46 REQ-PR-9 the say envelope", () => {
     }
   });
 });
+
+// =============================================================================================
+// RL-52 AC-13 (docs/specs/RL-52.md REQ-CK-8): `checkProposal`, case `run`, with the new world field
+// `checkoutStale`. Written from the spec only.
+// =============================================================================================
+
+describe("RL-52 AC-13 checkProposal with checkoutStale", () => {
+  const W = {
+    now: 1_000,
+    loggedIn: true,
+    sessions: [],
+    aideSids: new Set<string>(),
+    thisMachine: "box",
+    workspaceRoots: ["/w"],
+    checkout: "/w/svc",
+    liveCount: 0,
+    tmux: true,
+    launcher: true,
+  };
+
+  it("RL-52 AC-13 refuse: stale-checkout with the count, the ref and the limit", async () => {
+    const check = await need("checkProposal");
+    const r = check("run", { repo: "svc" }, { ...W, checkoutStale: { count: 250, ref: "origin/main", behind: 200, action: "refuse" } });
+    expect(r).toStrictEqual({ ok: false, reason: "stale-checkout", message: "the checkout /w/svc is 250 commits behind origin/main (limit 200)" });
+  });
+
+  it("RL-52 AC-13 warn: the line says how far behind; the stored arguments and the key do not change", async () => {
+    const check = await need("checkProposal");
+    const fresh = check("run", { repo: "svc" }, W);
+    expect(fresh.ok).toBe(true);
+    const r = check("run", { repo: "svc" }, { ...W, checkoutStale: { count: 250, ref: "origin/main", behind: 200, action: "warn" } });
+    expect(r.ok).toBe(true);
+    expect(r.line).toBe("Start a new session in /w/svc (the checkout is 250 commits behind origin/main)");
+    expect(r.args).toStrictEqual(fresh.args);
+    expect(r.args.folder).toBe("/w/svc");
+    expect(r.key).toBe(fresh.key);
+    // The repo-unknown check comes first.
+    const none = check("run", { repo: "svc" }, { ...W, checkout: undefined, checkoutStale: { count: 250, ref: "origin/main", behind: 200, action: "refuse" } });
+    expect(none).toMatchObject({ ok: false, reason: "repo-unknown" });
+  });
+});
