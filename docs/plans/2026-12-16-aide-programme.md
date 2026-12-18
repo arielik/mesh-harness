@@ -168,3 +168,5 @@ RL-47 aide-digest, RL-48 aide-pin. Spike `s11`. Re-check before landing.
   clock waits for the reconcile). v0.1.72 landed e5bb23d: release green; CI red on ubuntu only, test
   aide-pin-daemon.test.ts:344 timed out (flake fix in progress on `fix/pin-flake`); hand-off waits for
   a green CI.
+- Flake fix dd81fe4 (RL-48 AC-4 pin test, the World's 500 ms hub limit ended the held claim); CI green.
+  v0.1.72 handed off to mesh-ai.
