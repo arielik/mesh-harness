@@ -941,3 +941,44 @@ describe("RL-48 AC-6 AC-7 the aide pin routes, feature and migrations", () => {
     expect(aideStore.AIDE_SESSION_MIGRATIONS?.length, "AIDE_SESSION_MIGRATIONS (RL-45)").toBe(1);
   });
 });
+
+// RL-51 AC-9 (docs/specs/RL-51.md): the review body gets the optional `escalations`, the tool input of
+// `mesh_review` gets the same key, and `HUB_FEATURES` gets `debrief-split` (sorted). The tests above
+// ("is up to date", "match the protocol") cover "passes after `corepack pnpm schemas`".
+describe("RL-51 AC-9 escalations in the review body, the tool input and the feature", () => {
+  it("RL-51 AC-9 HUB_FEATURES has debrief-split, sorted", async () => {
+    const { HUB_FEATURES } = (await import("../src/protocol/hub.ts")) as { HUB_FEATURES: readonly string[] };
+    expect(HUB_FEATURES).toContain("debrief-split");
+    expect([...HUB_FEATURES]).toStrictEqual([...HUB_FEATURES].sort());
+    const i = HUB_FEATURES.indexOf("debrief-split");
+    expect(HUB_FEATURES[i - 1]).toBe("debrief-sla");
+  });
+
+  it("RL-51 AC-9 the OpenAPI body of POST /v1/steps/{id}/review has the optional escalations", () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- JSON document
+    const doc = JSON.parse(read("schemas/hub-api.openapi.json")) as any;
+    const body = doc.paths["/v1/steps/{id}/review"].post.requestBody.content["application/json"].schema;
+    const esc = body.properties.escalations;
+    expect(esc, "escalations").toBeDefined();
+    expect(esc).toMatchObject({ type: "array", maxItems: 500 });
+    expect(Object.keys(esc.items.properties).sort()).toStrictEqual(["fingerprint", "reason"]);
+    expect([...(esc.items.required as string[])].sort()).toStrictEqual(["fingerprint", "reason"]);
+    expect(esc.items.properties.reason).toMatchObject({ type: "string", minLength: 1, maxLength: 500 });
+    expect((body.required as string[] | undefined) ?? []).not.toContain("escalations");
+  });
+
+  it("RL-51 AC-9 the protocol: ReviewUpload and the mesh_review input take escalations; StoredRecord does not", async () => {
+    const P = await import("../src/protocol/index.ts");
+    const fp = "a".repeat(16);
+    const rec = { coverage: "complete", assessment: "issues", items: [], dispositions: [], summary: "s" };
+    expect(P.ReviewUpload.safeParse({ ...rec, escalations: [{ fingerprint: fp, reason: "s1" }] }).success).toBe(true);
+    expect(P.ReviewUpload.safeParse({ ...rec, escalations: [{ fingerprint: fp, reason: "" }] }).success).toBe(false);
+    expect(P.ReviewUpload.safeParse({ ...rec, escalations: [{ fingerprint: fp, reason: "x".repeat(501) }] }).success).toBe(false);
+    expect(P.ReviewUpload.safeParse({ ...rec, escalations: Array.from({ length: 501 }, () => ({ fingerprint: fp, reason: "r" })) }).success).toBe(false);
+    expect(P.StoredRecord.safeParse({ ...rec, escalations: [] }).success).toBe(false);
+    const input = P.TOOLS.mesh_review.input as Record<string, { isOptional(): boolean }>;
+    expect(Object.keys(input)).toContain("escalations");
+    expect(input.escalations?.isOptional()).toBe(true);
+    expect(P.TOOLS.mesh_review.description).toContain("A stage may list escalations: items it leaves to a person on purpose, each with the item's fingerprint and a short reason.");
+  });
+});
