@@ -151,6 +151,7 @@ When you're done, delete the scratch repo: `rm -rf ~/src/mesh-try`.
 
 ## Next
 
+- [Standalone or joined to a team hub](standalone-or-team.md): when and how to join a team hub.
 - [How-to](howto.md): every task with examples, including joining a team hub.
 - [Concepts](concepts.md): sessions, goals, plans and steps.
 - [Install](install.md): every installation option.

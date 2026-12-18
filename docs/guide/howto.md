@@ -135,7 +135,7 @@ OpenCode sessions you start yourself with plain `opencode` (the shared backgroun
 
 ## 3. Join a team hub
 
-Someone runs the hub (see [11](#11-run-a-team-hub)) and gives you a token, or the hub uses OIDC:
+Someone runs the hub (see [11](#11-run-a-team-hub)) and gives you a token, or the hub uses OIDC. What the team then shares, what stays on your machine and how to go back to Solo: [standalone or joined to a team hub](standalone-or-team.md).
 
 ```bash
 mesh login --hub https://mesh.example --token 3f9a…      # token provider

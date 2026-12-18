@@ -29,8 +29,10 @@ mesh gives a person and a team **one place to see and steer every Claude Code se
 - **Team:** `mesh login --hub <url>`. Shared goals, claims across people, the web dashboard. If the hub is unreachable, the steps you hold keep working and everything syncs once when it is back.
 - **Without mesh:** your process runs as before. mesh is never needed to get work done.
 
+To choose a mode, set it up and move between them, see [standalone or joined to a team hub](standalone-or-team.md).
+
 ## Scheduled reviews
 
 From 0.1.15 a machine can run a step on its own (`claude -p` with one of your agents, a pinned permission profile and a budget, in a throwaway worktree). A **pulse** creates a goal from a **relay preset** on a schedule; its stages raise findings in a structured **review record**, validate them, let you decide them in a **debrief**, and file them. The hub compares each run with the last (new, repeat, regression, resolved), keeps dismissals, counts them per agent and opens a **calibration** goal when an agent is dismissed too often. The **roster** lists every agent of every repo and lets repos install shared agents by pinned reference. Walkthrough: [scheduled reviews](scheduled-reviews.md).
 
-Next: [how-to with examples](howto.md) · [scheduled reviews](scheduled-reviews.md) · [concepts](concepts.md) · [install](install.md) · [auth](auth.md) · [operations](operations.md) · [the ledger](ledger.md) · [events](../events.md)
+Next: [standalone or team](standalone-or-team.md) · [how-to with examples](howto.md) · [scheduled reviews](scheduled-reviews.md) · [concepts](concepts.md) · [install](install.md) · [auth](auth.md) · [operations](operations.md) · [the ledger](ledger.md) · [events](../events.md)

@@ -12,7 +12,7 @@ mesh doctor     # checks claude, curl, tmux, hooks, MCP, daemon and hub
 mesh status     # Solo, team hub, or "hub offline, working locally"
 ```
 
-You are now in **Solo** mode: goals, plans, steps and records work on a local hub inside the daemon. The CLI uses it automatically. Its web dashboard is at the URL `mesh status` prints.
+You are now in **Solo** mode: goals, plans, steps and records work on a local hub inside the daemon. The CLI uses it automatically. Its web dashboard is at the URL `mesh status` prints. To choose between Solo and a team hub, see [standalone or joined to a team hub](standalone-or-team.md).
 
 The installer puts the package under `~/.local` with npm (the command is `~/.local/bin/mesh`; no sudo). Options, as environment variables: `MESH_VERSION=0.2.0` for a given release, `MESH_PREFIX` for another location, `MESH_PACKAGE=<file or URL>` to install a package you already have, `MESH_REPO` for a fork, `MESH_RELEASE_URL` for a mirror of the releases (below). From 0.1.51 on the installer checks the package against the release's `SHA256SUMS` (with `sha256sum` or `shasum`) before npm sees it, and stops on a mismatch; for the latest release it first reads the version from the release's `mesh-harness.json`, so the package and the sums come from the same release. A release older than 0.1.51 has no sums: the installer says so and installs. A `MESH_PACKAGE` is installed as given. Other ways in:
 
@@ -43,7 +43,7 @@ What the checksum proves: the package is the one the release's manifest names, n
 
 **A releases mirror.** A team that cannot reach GitHub serves the release assets from any static web server at `<base>/latest/download/<file>` and `<base>/download/v<version>/<file>` and sets `MESH_RELEASE_URL=<base>` for the daemon, `mesh upgrade` and the installer. The base must be `https:` (`http:` only on a loopback host). A mirror is trusted like the code it serves. `schemas/release-manifest.json` describes `mesh-harness.json`.
 
-To join a team hub:
+To join a team hub (what the team then shares, what stays local, and how to go back: [standalone or joined to a team hub](standalone-or-team.md)):
 
 ```bash
 mesh login --hub https://mesh.example --token <token>   # or --provider kanidm (OIDC in the browser; over SSH, paste the code it shows)
