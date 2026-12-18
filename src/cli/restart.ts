@@ -1,7 +1,7 @@
 // RL-57: restart a session on the installed Claude Code, in place (plan
 // docs/plans/2026-12-18-claude-restart-rc.md §4.3, §4.4). Shared by the TUI's U key and `mesh restart`.
-import { readlinkSync } from "node:fs";
-import { basename } from "node:path";
+import { existsSync, readFileSync, readlinkSync } from "node:fs";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { claudeVersion, compareVersions, helpListsRemoteControl, remoteControlWanted } from "../claude/index.ts";
 import { findSession } from "../core/index.ts";
@@ -24,10 +24,12 @@ export const START_WAIT_MS = 20_000;
  * §4.3.2: what the last input box of a captured Claude pane holds. `empty`: the `❯` line between
  * the two `────` rules has no text; `draft`: it has text (`text` is for tests only, never shown or
  * logged); `dialog`: a Claude question or menu (`enter to confirm`, `❯ 1.`); `resume-question`:
- * the resume-from-summary menu; `unknown`: no input box found (the restart refuses, never types).
+ * the resume-from-summary menu; `busy`: a turn runs (its spinner line with `esc to interrupt` above
+ * the box, review r2 N2); `unknown`: no input box found (the restart refuses, never types).
  */
 export type PromptState =
   | { kind: "empty" }
+  | { kind: "busy" }
   | { kind: "draft"; text: string }
   | { kind: "dialog" }
   | { kind: "resume-question" }
@@ -58,6 +60,14 @@ export function parsePrompt(screen: string): PromptState {
   if (resume(below)) return { kind: "resume-question" };
   if (menu(below)) return { kind: "dialog" };
   if (!box) return { kind: "unknown" };
+  // A running turn: Claude draws its spinner line (`… esc to interrupt)`) just above the box, the box
+  // itself empty. Look at the last few lines above it (a todo list can sit between them).
+  if (
+    lines
+      .slice(Math.max(0, box.top - SPINNER_LOOKBACK), box.top)
+      .some((l) => /esc to interrupt/i.test(l))
+  )
+    return { kind: "busy" };
   const inside = lines.slice(box.prompt, box.bottom);
   const text = inside
     .map((l, i) => (i === 0 ? l.replace(/^\s*❯/, "") : l).trim())
@@ -68,6 +78,9 @@ export function parsePrompt(screen: string): PromptState {
   if (/^\d+\.\s/.test(text) || menu(inside.join("\n"))) return { kind: "dialog" };
   return text === "" ? { kind: "empty" } : { kind: "draft", text };
 }
+
+/** How many lines above the input box `parsePrompt` looks for a running turn's spinner. */
+const SPINNER_LOOKBACK = 12;
 
 /** §2: the Claude session id to resume: the basename of `transcriptPath` (no .jsonl), else the last `claudeSessionIds`. */
 export function resumeId(s: Pick<Session, "transcriptPath" | "claudeSessionIds">): string | undefined {
@@ -83,9 +96,13 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 /**
  * §4.3.3: `[bin, "--resume", id, "--name", name?, "--model", model?, "--permission-mode", mode?,
  * ...rc]`: name (the session's mesh name), model and mode from the live record only when known; `rc`
- * is `--remote-control [name]` (empty when off).
+ * is `--remote-control [name]` (empty when off); `step` the flags a `mesh run` step session keeps
+ * (`stepArgv`: `--settings`, `--add-dir`), last because `--add-dir` takes several values.
  */
-export function restartArgv(s: Pick<Session, "model" | "permissionMode">, o: { bin: string; id: string; name?: string | undefined; rc: readonly string[] }): string[] {
+export function restartArgv(
+  s: Pick<Session, "model" | "permissionMode">,
+  o: { bin: string; id: string; name?: string | undefined; rc: readonly string[]; step?: readonly string[] | undefined },
+): string[] {
   return [
     o.bin,
     "--resume",
@@ -94,7 +111,39 @@ export function restartArgv(s: Pick<Session, "model" | "permissionMode">, o: { b
     ...(s.model ? ["--model", s.model] : []),
     ...(s.permissionMode ? ["--permission-mode", s.permissionMode] : []),
     ...o.rc,
+    ...(o.step ?? []),
   ];
+}
+
+/** The values of `flag` in a command line (`--flag v`, `--flag=v`); `many`: a flag that takes several values. */
+export function flagValues(argv: readonly string[], flag: string, many = false): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] as string;
+    if (a.startsWith(`${flag}=`)) out.push(a.slice(flag.length + 1));
+    if (a !== flag) continue;
+    for (let j = i + 1; j < argv.length && !(argv[j] as string).startsWith("-"); j++) {
+      out.push(argv[j] as string);
+      if (!many) break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Review r2 M1: the flags a `mesh run` step session must keep across a restart: `--settings` with
+ * the step's deny rules (`settingsFile`, `<stateDir>/step-settings/<step>.json` when it exists,
+ * else what the old process had) and `--add-dir` for a design step's extra repos (read from the old
+ * process's command line). `[]` for a session with no step; undefined when they cannot be known
+ * (no old command line and no settings file to go on, or a design step's folders): the restart refuses.
+ */
+export function stepArgv(s: Pick<Session, "step">, o: { oldArgv: readonly string[] | undefined; settingsFile: string | undefined; settingsChecked: boolean }): string[] | undefined {
+  if (!s.step) return [];
+  const old = o.oldArgv;
+  if (old === undefined && (!o.settingsChecked || s.step.endsWith(".design"))) return undefined;
+  const settings = o.settingsFile !== undefined ? [o.settingsFile] : flagValues(old ?? [], "--settings");
+  const dirs = flagValues(old ?? [], "--add-dir", true);
+  return [...settings.flatMap((f) => ["--settings", f]), ...dirs.flatMap((d) => ["--add-dir", d])];
 }
 
 /** §4.3.3: `argv` as one POSIX shell line, every item single-quoted where needed (typed with `send-keys -l`). */
@@ -124,6 +173,10 @@ export function refusalText(code: RestartRefusal, s: Session, o?: { installed?: 
       return `${name} shows a Claude question or menu (or a screen mesh cannot read); answer it first`;
     case "current":
       return `${name} already runs the installed Claude Code${o?.installed ? ` (${o.installed})` : ""}`;
+    case "copy-mode":
+      return `${name} is scrolled back (copy mode); press q in its pane first`;
+    case "step-flags":
+      return `${name} is a mesh step session and mesh cannot read the flags it started with (its --settings deny rules or --add-dir folders); restart it by hand`;
   }
 }
 
@@ -136,7 +189,8 @@ function busyWord(s: Session): string {
   if (s.state === "idle" && s.suspended) return "suspended";
   if (s.state === "idle" && s.shells !== undefined) return "running a command";
   if (s.state === "idle" && s.launching) return "starting";
-  return s.state === "needs_you" ? "waiting for you" : s.state;
+  // An idle record with a running turn on screen (parsePrompt `busy`): the record is behind.
+  return s.state === "needs_you" ? "waiting for you" : s.state === "idle" ? "working" : s.state;
 }
 
 /**
@@ -175,6 +229,10 @@ export interface RestartDeps {
   env?: Record<string, string | undefined> | undefined;
   /** Restart a session already on the installed version (`current` is not refused). */
   force?: boolean | undefined;
+  /** Where `mesh run` writes a step's settings (`<stateDir>/step-settings/<step>.json`, review r2 M1). */
+  stateDir?: string | undefined;
+  /** The command line of a live pid, or undefined; default reads /proc/<pid>/cmdline. */
+  argvOf?: ((pid: number) => readonly string[] | undefined) | undefined;
   /** The version a live pid runs (its exe, D1), or undefined; default reads /proc. */
   exeVersion?: ((pid: number) => string | undefined) | undefined;
   /** True while pid runs; default `process.kill(pid, 0)`. */
@@ -225,16 +283,28 @@ async function restartSteps(s: Session, deps: RestartDeps): Promise<RestartResul
   const tmux: TmuxOpts = { ...deps.tmux, ...(fresh.tmuxSocket ? { socketPath: fresh.tmuxSocket } : {}) };
   if (!(await paneExists(pane, tmux)) || !pidAlive(oldPid)) return refuse("no-pane");
 
-  // 2. The prompt must be empty: a draft would be sent with `/exit` appended.
+  // A mesh run step session keeps its deny rules and extra folders (review r2 M1).
+  const settingsFile = fresh.step && deps.stateDir ? join(deps.stateDir, "step-settings", `${fresh.step}.json`) : undefined;
+  const step = stepArgv(fresh, {
+    oldArgv: fresh.step ? (deps.argvOf ?? defaultArgvOf)(oldPid) : undefined,
+    settingsFile: settingsFile !== undefined && existsSync(settingsFile) ? settingsFile : undefined,
+    settingsChecked: settingsFile !== undefined,
+  });
+  if (step === undefined) return refuse("step-flags");
+
+  // 2. The prompt must be empty: a draft would be sent with `/exit` appended. A pane in copy mode
+  // would take the keys itself (review r2 N1).
+  if (await paneInMode(pane, tmux)) return refuse("copy-mode");
   const prompt = parsePrompt(await capturePane(pane, tmux));
   if (prompt.kind === "draft") return refuse("draft");
+  if (prompt.kind === "busy") return refuse("busy");
   if (prompt.kind !== "empty") return refuse("dialog");
 
   // 3. The resume line, with the name, model, mode and Remote Control (D7, D8). Only a session that
   // has a mesh name gets --name (§2: keep its current name; an unnamed one is not renamed).
   const name = fresh.name;
   const rc = deps.remoteControl && deps.installed?.remoteControl === true ? ["--remote-control", ...(name ? [name] : [])] : [];
-  const argv = restartArgv(fresh, { bin: deps.claudeBin, id, name, rc });
+  const argv = restartArgv(fresh, { bin: deps.claudeBin, id, name, rc, step });
 
   // 4. Claude is the pane's own process: keep the pane when it exits.
   const claudePane = (await panePid(pane, tmux)) === oldPid;
@@ -309,7 +379,9 @@ async function restartSteps(s: Session, deps: RestartDeps): Promise<RestartResul
       // the daemon may be busy; the next poll asks again
     }
     if (pid === undefined || pid === oldPid || !pidAlive(pid)) return undefined;
-    return exeVersion(pid) ?? recorded;
+    // A recorded version equal to the old one can be the old process's last transcript line (no exe
+    // version: review r2 M2); it is not taken as the new one.
+    return exeVersion(pid) ?? (recorded !== undefined && recorded !== from ? recorded : undefined);
   }
 }
 
@@ -334,6 +406,24 @@ async function sendLiteral(pane: string, text: string, o: TmuxOpts): Promise<boo
 async function sendKey(pane: string, key: string, o: TmuxOpts): Promise<boolean> {
   const runner = o.runner ?? run;
   return (await runner("tmux", [...tmuxBase(o), "send-keys", "-t", pane, key], { timeoutMs: o.timeoutMs ?? 10_000 })).code === 0;
+}
+
+/** `#{pane_in_mode}`: the pane is in copy mode (or another tmux mode); false when tmux cannot say. */
+async function paneInMode(pane: string, o: TmuxOpts): Promise<boolean> {
+  const runner = o.runner ?? run;
+  const r = await runner("tmux", [...tmuxBase(o), "display-message", "-p", "-t", pane, "#{pane_in_mode}"], { timeoutMs: o.timeoutMs ?? 10_000 });
+  return r.code === 0 && r.stdout.trim() === "1";
+}
+
+/** The command line of a live pid from /proc (Linux), or undefined. */
+function defaultArgvOf(pid: number): readonly string[] | undefined {
+  try {
+    const parts = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+    if (parts.at(-1) === "") parts.pop();
+    return parts.length ? parts : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function defaultPidAlive(pid: number): boolean {
@@ -493,6 +583,7 @@ export function restartCommand(c: CliEnv, t: Pick<RestartDeps, "exeVersion" | "p
         remoteControl: !a.has("no-remote-control") && remoteControlWanted({ config, env: c.env }),
         claudeBin,
         env: c.env,
+        stateDir: c.paths.stateDir,
         force,
         ...t,
       };

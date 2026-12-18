@@ -79,14 +79,24 @@ export function versionFromTranscriptTail(text: string): string | undefined {
  * version, else the transcript's last `version` (last 64 KiB only), else undefined.
  */
 export function runningVersion(pid: number | undefined, transcriptPath: string | undefined, fs: VersionFs): string | undefined {
+  return readRunningVersion(pid, transcriptPath, fs)?.version;
+}
+
+/**
+ * D1, as `runningVersion`, with where the version came from: `exe` holds for the life of the pid;
+ * `transcript` can be the previous process's last line (a resumed session writes nothing before its
+ * first prompt), so the daemon reads it again when the transcript changes (review r2 M2).
+ */
+export function readRunningVersion(pid: number | undefined, transcriptPath: string | undefined, fs: VersionFs): { version: string; from: "exe" | "transcript" } | undefined {
   if (pid !== undefined && pid > 0) {
     const target = fs.readlink(`/proc/${pid}/exe`);
     const v = target === undefined ? undefined : versionFromExe(target);
-    if (v !== undefined) return v;
+    if (v !== undefined) return { version: v, from: "exe" };
   }
   if (!transcriptPath) return undefined;
   const text = fs.tail(transcriptPath, TRANSCRIPT_TAIL_BYTES);
-  return text === undefined ? undefined : versionFromTranscriptTail(text);
+  const v = text === undefined ? undefined : versionFromTranscriptTail(text);
+  return v === undefined ? undefined : { version: v, from: "transcript" };
 }
 
 /** D3: a known running version older than a known installed one. Unknown is never outdated. */

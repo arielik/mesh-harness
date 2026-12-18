@@ -290,6 +290,34 @@ describe("RL-57 §4.1: the daemon's version per session", () => {
     expect(bySid(d).get(SID)).toMatchObject({ claudeVersion: "2.1.345", claudeOutdated: true });
   });
 
+  it("test_RL57_V2_transcript_version_is_read_again_after_a_restart (review r2 M2)", async () => {
+    // No exe version (macOS, or an npm install whose exe is node): the version comes from the transcript.
+    const files: Record<string, string> = { [TRANSCRIPT]: line({ type: "assistant", version: "2.1.340" }) + "\n" };
+    const fs = fakeFs({}, files);
+    const inst = fakeInstalled({ version: "2.1.352", remoteControl: true, checkedAt: 1 });
+    let agents = [entry(401, SID)];
+    const d = await daemonWith({ fs, installed: inst.handle, agents: () => agents });
+    await d.reconcile();
+    const sid = d.snapshot().sessions[0]?.sid as string;
+    d.update(sid, { transcriptPath: TRANSCRIPT, transcriptMtime: 1 });
+    await d.reconcile();
+    expect(bySid(d).get(SID)).toMatchObject({ claudeVersion: "2.1.340", claudeOutdated: true });
+    // The restart: a new pid; its first read sees only the old process's last line.
+    agents = [entry(402, SID)];
+    await d.reconcile();
+    expect(bySid(d).get(SID)?.claudeVersion).toBe("2.1.340");
+    // Nothing changed: no new read.
+    const reads = fs.tails.length;
+    await d.reconcile();
+    expect(fs.tails.length).toBe(reads);
+    // The new Claude writes a 2.1.352 line: read again, the outdated mark goes.
+    files[TRANSCRIPT] += line({ type: "user", version: "2.1.352" }) + "\n";
+    d.update(sid, { transcriptMtime: 2 });
+    await d.reconcile();
+    expect(bySid(d).get(SID)?.claudeVersion).toBe("2.1.352");
+    expect(bySid(d).get(SID)).not.toHaveProperty("claudeOutdated");
+  });
+
   it("test_RL57_V3_unknown_versions_are_never_outdated", async () => {
     // Neither exe nor transcript: no version, no mark.
     const inst = fakeInstalled({ version: "2.1.352", remoteControl: true, checkedAt: 1 });

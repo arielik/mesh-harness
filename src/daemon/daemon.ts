@@ -149,7 +149,7 @@ import { AideHost, NOT_FOR_AIDE } from "./aide.ts";
 import { AideSupervisor, inSession } from "./aide-supervisor.ts";
 import { AidePinClient } from "./aide-pin.ts";
 import { HttpError } from "./http-error.ts";
-import { isOutdated, runningVersion, type InstalledClaudeCache, type VersionFs } from "./claude-versions.ts";
+import { isOutdated, readRunningVersion, type InstalledClaudeCache, type VersionFs } from "./claude-versions.ts";
 import { AideProposals, NextReadError, OfflineBeforeSend } from "./aide-proposals.ts";
 import { AideDigests } from "./aide-digest.ts";
 
@@ -2661,7 +2661,7 @@ export class Daemon {
 
   /**
    * RL-57 §4.1, D1–D3: set `claudeVersion` on each live Claude Code session (read again when its pid
-   * changes; while unknown, also when its transcript changes) and `claudeOutdated` against the
+   * changes; while unknown or read from the transcript, also when its transcript changes) and `claudeOutdated` against the
    * installed Claude (D2 cache, read again when due or when a session runs a newer one).
    */
   checkClaudeVersions(): void {
@@ -2677,14 +2677,19 @@ export class Daemon {
         continue;
       }
       const path = s.transcriptPath ?? transcriptGuess(s);
-      const key = `${s.pid ?? "-"}|${path ?? ""}${s.claudeVersion === undefined ? `|${s.transcriptMtime ?? ""}` : ""}`;
+      // An exe version holds for the pid (keyed on pid and path); an unknown one or one read from the
+      // transcript is read again when the transcript changes too: after a restart the first read can
+      // see the old process's last line (review r2 M2).
+      const base = `${s.pid ?? "-"}|${path ?? ""}`;
+      const withMtime = `${base}|${s.transcriptMtime ?? ""}`;
+      const seen = this.versionReadKey.get(s.sid);
       let version = s.claudeVersion;
-      if (this.versionReadKey.get(s.sid) !== key) {
-        version = runningVersion(s.pid, path, fs);
+      if (seen !== base && seen !== withMtime) {
+        const read = readRunningVersion(s.pid, path, fs);
+        version = read?.version;
         // Only a fresh read asks for a new read of the installed one (a newer build on another PATH would ask every pass).
         if (version !== undefined && inst?.noteRunning(version)) newer = true;
-        // Keyed on what it was read from once known, so a later transcript write does not read again.
-        this.versionReadKey.set(s.sid, version === undefined ? key : `${s.pid ?? "-"}|${path ?? ""}`);
+        this.versionReadKey.set(s.sid, read?.from === "exe" ? base : withMtime);
       }
       const patch = this.versionPatch(s, version, installed);
       if (patch) patches.set(s.sid, patch);

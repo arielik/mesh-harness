@@ -19,6 +19,7 @@ import {
   restartSession,
   resumeId,
   shellLine,
+  flagValues,
   START_WAIT_MS,
   type RestartDeps,
 } from "./restart.ts";
@@ -72,6 +73,8 @@ interface PaneSim {
   /** the new Claude never reports a version */
   silent?: boolean;
   gone?: boolean;
+  /** the pane is scrolled back (copy mode) */
+  inMode?: boolean;
   /** this pane's old and new Claude pids (default OLD_PID, NEW_PID) */
   old?: number;
   fresh?: number;
@@ -95,6 +98,7 @@ function world(panes: Record<string, PaneSim>) {
         if (fmt === "#{pane_id}") return ok(pane + "\n");
         if (fmt === "#{pane_pid}") return ok(String(p.sim.panePid === OLD_PID ? (p.started ? p.fresh : p.old) : p.sim.panePid) + "\n");
         if (fmt === "#{pane_current_command}") return ok(p.sim.command + "\n");
+        if (fmt === "#{pane_in_mode}") return ok(p.sim.inMode ? "1\n" : "0\n");
         return fail("format");
       }
       case "capture-pane":
@@ -124,7 +128,8 @@ function world(panes: Record<string, PaneSim>) {
     if (pid === p.old) return "2.1.340";
     return p.sim.silent ? undefined : "2.1.352";
   };
-  const seams = { pidAlive, exeVersion, now: () => t, sleep: async (ms: number) => void (t += ms) };
+  // No /proc command line by default (tests set argvOf; the real /proc must not be read here).
+  const seams = { pidAlive, exeVersion, argvOf: (_pid: number): readonly string[] | undefined => undefined, now: () => t, sleep: async (ms: number) => void (t += ms) };
   const keys = () => calls.filter((c) => c.includes("send-keys") || c.includes("respawn-pane") || c.includes("set-option"));
   return { calls, runner, seams, keys, st, clock: () => t };
 }
@@ -279,8 +284,8 @@ describe("RL-57 prompt parser on pane captures (REQ-R-10, REQ-R-15)", () => {
     expect(parsePrompt(fixture("draft.txt"))).toEqual({ kind: "draft", text: "well maybe its just me but the list looks off when the window is narrow" });
     expect(parsePrompt(fixture("draft-multiline.txt"))).toEqual({ kind: "draft", text: "two things:\n1. the CLAUDE column\n2. the notice line" });
     expect(parsePrompt(fixture("dialog.txt"))).toEqual({ kind: "dialog" });
-    // A working session's box is empty: its state (not the screen) refuses it.
-    expect(parsePrompt(fixture("working.txt"))).toEqual({ kind: "empty" });
+    // A running turn (spinner with "esc to interrupt" above an empty box) is busy, whatever the record says (review r2 N2).
+    expect(parsePrompt(fixture("working.txt"))).toEqual({ kind: "busy" });
     expect(parsePrompt("")).toEqual({ kind: "unknown" });
     expect(parsePrompt("user@host:~$ \n")).toEqual({ kind: "unknown" });
   });
@@ -357,6 +362,7 @@ describe("RL-57 restart flows (REQ-R-12..R-15)", () => {
     expect(r).toEqual({ code: "ok", sid: "s-aaaaaaaa1111", name: "mesh-ai", text: "mesh-ai restarted on Claude 2.1.352 (was 2.1.340)", from: "2.1.340", to: "2.1.352" });
     const steps = w.calls.filter((c) => !c.includes("capture-pane") && !c.includes("#{pane_id}"));
     expect(steps).toEqual([
+      [...S, "display-message", "-p", "-t", "%5", "#{pane_in_mode}"],
       [...S, "display-message", "-p", "-t", "%5", "#{pane_pid}"],
       [...S, "send-keys", "-t", "%5", "-l", "--", "/exit"],
       [...S, "send-keys", "-t", "%5", "Enter"],
@@ -415,13 +421,94 @@ describe("RL-57 restart flows (REQ-R-12..R-15)", () => {
   });
 
   it("test_RL57_R13_env_and_step: a mesh run window gets PATH, the MESH dirs, MESH_STEP and MESH_AUTOPILOT back, and launch gets the step; no secret passes (review r1 M1)", async () => {
-    const { w, launches } = await restartOne(session({ step: "G7.api", autopilot: "chain" }), CLAUDE, { env: { ...ENV, MESH_TOKEN: "secret", MESH_STEP: "other" } });
+    const { w, launches } = await restartOne(session({ step: "G7.api", autopilot: "chain" }), CLAUDE, { env: { ...ENV, MESH_TOKEN: "secret", MESH_STEP: "other" }, stateDir: tmpDir() });
     const respawn = w.keys().find((c) => c.includes("respawn-pane")) as string[];
     const words = respawn.slice(0, respawn.indexOf("--"));
     const e = words.flatMap((x, i) => (words[i - 1] === "-e" ? [x] : []));
     expect(e).toEqual(["PATH=/opt/node24/bin:/usr/bin", "MESH_CONFIG_DIR=/home/dev/.config/mesh-b", "MESH_STATE_DIR=/home/dev/.local/state/mesh-b", "MESH_STEP=G7.api", "MESH_AUTOPILOT=chain"]);
     expect(respawn.join(" ")).not.toContain("secret");
     expect(launches[0]).toMatchObject({ pane: "%5", step: "G7.api", name: "mesh-ai" });
+  });
+
+  it("test_RL57_R13_step_flags: a step session keeps its --settings deny rules and a design step its --add-dir folders, in both pane kinds (review r2 M1)", async () => {
+    const state = tmpDir();
+    const file = join(state, "step-settings", "G7.design.json");
+    mkdirSync(join(state, "step-settings"), { recursive: true });
+    writeFileSync(file, "{}\n");
+    const old = ["claude", "You hold the design step", "-n", "mesh-ai", "--settings", file, "--remote-control", "mesh-ai", "--add-dir", "/w/api", "--add-dir", "/w/my web"];
+    const tail = ["--settings", file, "--add-dir", "/w/api", "--add-dir", "/w/my web"];
+    const s = session({ step: "G7.design" });
+    const claude = await restartOne(s, CLAUDE, { stateDir: state, argvOf: (pid) => (pid === OLD_PID ? old : undefined) });
+    expect(claude.r.code).toBe("ok");
+    const respawn = claude.w.keys().find((c) => c.includes("respawn-pane")) as string[];
+    expect(respawn.slice(-tail.length)).toEqual(tail);
+    expect(respawn).not.toContain("You hold the design step");
+    const shell = await restartOne(s, SHELL, { stateDir: state, argvOf: () => old });
+    expect(shell.w.calls.find((c) => c.includes("-l") && c.at(-1) !== "/exit")?.at(-1)).toMatch(/ --settings \S+G7\.design\.json --add-dir \/w\/api --add-dir '\/w\/my web'$/);
+    // A plain step: the settings file is enough, no command line needed.
+    const plainFile = join(state, "step-settings", "G7.api.json");
+    writeFileSync(plainFile, "{}\n");
+    const plain = await restartOne(session({ step: "G7.api" }), CLAUDE, { stateDir: state });
+    expect((plain.w.keys().find((c) => c.includes("respawn-pane")) as string[]).slice(-2)).toEqual(["--settings", plainFile]);
+    // No step: nothing is read or added.
+    const none = await restartOne(session(), CLAUDE, { stateDir: state, argvOf: () => old });
+    expect((none.w.keys().find((c) => c.includes("respawn-pane")) as string[]).join(" ")).not.toMatch(/--settings|--add-dir/);
+  });
+
+  it("test_RL57_R13_step_flags_unknown: a design step without a readable command line, or a step with neither, is refused, nothing typed (review r2 M1)", async () => {
+    const state = tmpDir();
+    const design = await restartOne(session({ step: "G7.design" }), CLAUDE, { stateDir: state });
+    expect(design.r.code).toBe("step-flags");
+    expect(design.r.text).toBe("mesh-ai is a mesh step session and mesh cannot read the flags it started with (its --settings deny rules or --add-dir folders); restart it by hand");
+    expect(design.w.keys()).toEqual([]);
+    const blind = await restartOne(session({ step: "G7.api" }), SHELL);
+    expect(blind.r.code).toBe("step-flags");
+    expect(blind.w.keys()).toEqual([]);
+  });
+
+  it("test_RL57_flagValues: --flag v, --flag=v, several values", () => {
+    expect(flagValues(["c", "--add-dir", "/a", "/b", "--x", "--add-dir=/c"], "--add-dir", true)).toEqual(["/a", "/b", "/c"]);
+    expect(flagValues(["c", "--settings", "/f", "/g"], "--settings")).toEqual(["/f"]);
+    expect(flagValues(["c", "--settings"], "--settings")).toEqual([]);
+  });
+
+  it("test_RL57_copy_mode: a pane scrolled back is refused before anything is typed (review r2 N1)", async () => {
+    const { r, w } = await restartOne(session(), { ...CLAUDE, inMode: true });
+    expect(r).toMatchObject({ code: "copy-mode", text: "mesh-ai is scrolled back (copy mode); press q in its pane first" });
+    expect(w.keys()).toEqual([]);
+  });
+
+  it("test_RL57_working_screen: an idle record with a running turn on screen is refused as busy (review r2 N2)", async () => {
+    const { r, w } = await restartOne(session(), { ...CLAUDE, before: fixture("working.txt") });
+    expect(r).toMatchObject({ code: "busy", text: "mesh-ai is working; restart it when it is idle" });
+    expect(w.keys()).toEqual([]);
+  });
+
+  it("test_RL57_stale_recorded_version: with no exe version, a record still at the old version is not the new one (review r2 M2)", async () => {
+    const s = session();
+    const w = world({ "%5": { ...CLAUDE, silent: true } });
+    const d = fakeDaemon([s], w);
+    const stale: RestartDeps["daemon"] = {
+      ...d.daemon,
+      sessions: async () => {
+        const data = await d.daemon.sessions();
+        return { ...data, sessions: data.sessions.map((x) => ({ ...x, claudeVersion: "2.1.340" })) };
+      },
+    };
+    const r = await restartSession(s, deps(w, stale));
+    expect(r.code).toBe("started");
+    expect(r.text).not.toContain("restarted on Claude 2.1.340");
+    // A recorded version that moved on is taken.
+    const w2 = world({ "%5": { ...CLAUDE, silent: true } });
+    const d2 = fakeDaemon([s], w2);
+    const moved: RestartDeps["daemon"] = {
+      ...d2.daemon,
+      sessions: async () => {
+        const data = await d2.daemon.sessions();
+        return { ...data, sessions: data.sessions.map((x) => (x.pid === NEW_PID ? { ...x, claudeVersion: "2.1.352" } : x)) };
+      },
+    };
+    expect(await restartSession(s, deps(w2, moved))).toMatchObject({ code: "ok", to: "2.1.352" });
   });
 
   it("test_RL57_R13_subfolder_cwd: the last hook's cwd is a subfolder: respawn-pane has no -c, so tmux starts Claude in the pane's start folder where --resume finds the id (review r1 M2)", async () => {
@@ -490,6 +577,12 @@ describe("RL-57 restart flows (REQ-R-12..R-15)", () => {
 
 const dirs: string[] = [];
 const servers: Server[] = [];
+/** A temp folder, removed after the test. */
+function tmpDir(): string {
+  const d = mkdtempSync(join(tmpdir(), "mesh-restart-"));
+  dirs.push(d);
+  return d;
+}
 afterEach(async () => {
   for (const s of servers.splice(0)) await new Promise((r) => s.close(r));
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });

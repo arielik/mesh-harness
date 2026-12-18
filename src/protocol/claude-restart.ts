@@ -14,8 +14,12 @@ export const InstalledClaude = z.object({
 });
 export type InstalledClaude = z.infer<typeof InstalledClaude>;
 
-/** RL-57 §4.3.1: why a session is not restarted; nothing was typed into its pane. */
-export const RESTART_REFUSALS = ["busy", "no-pane", "no-id", "aide", "headless", "opencode", "draft", "dialog", "current"] as const;
+/**
+ * RL-57 §4.3.1: why a session is not restarted; nothing was typed into its pane. `copy-mode`: the pane
+ * is scrolled back (keys would go to tmux, review r2 N1); `step-flags`: a `mesh run` step session whose
+ * deny rules or extra folders mesh cannot carry over (review r2 M1).
+ */
+export const RESTART_REFUSALS = ["busy", "no-pane", "no-id", "aide", "headless", "opencode", "draft", "dialog", "current", "copy-mode", "step-flags"] as const;
 export type RestartRefusal = (typeof RESTART_REFUSALS)[number];
 
 /**

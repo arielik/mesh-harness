@@ -89,7 +89,13 @@ none. When the terminal is narrow, columns drop from the right; NAME, STATUS and
   with the session's current model, permission mode and Remote Control). mesh restarts only an idle
   session whose prompt box is empty: a half-written message would be sent, so it refuses and says
   `<name> has text in its prompt; send or clear it first`, and it never restarts a working session, the
-  aide (`mesh aide restart`), a headless run or an OpenCode session. If Claude asks "Resume from summary",
+  aide (`mesh aide restart`), a headless run or an OpenCode session. It also refuses a pane that is
+  scrolled back (copy mode: press `q` in it first) or that shows a turn running. Only the name, model,
+  permission mode, folder and environment come back: other flags the session was started with
+  (`--settings`, `--mcp-config`, `--plugin-dir`, `--add-dir`, `--append-system-prompt`, …) are not
+  carried over, so restart such a session by hand. The one exception is a `mesh run` step window: it
+  keeps its step's `--settings` deny rules and a design step's `--add-dir` folders (when mesh cannot
+  read them it refuses). If Claude asks "Resume from summary",
   answer it in its pane; the session shows under NEEDS YOU until you do.
 - **x** kills a suspended session's Claude after you press `y` (any other key cancels). Its
   conversation stays: `claude --resume <id>` brings it back.

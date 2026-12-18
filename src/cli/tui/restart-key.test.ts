@@ -255,7 +255,7 @@ describe("RL-57 REQ-R-16 U restarts the selected session", () => {
   it("test_RL57_U_confirm_y_restarts: y calls restartSession with the session and the deps; the status shows its text", async () => {
     const f = fakeClient([sess({})]);
     const r = fakeRestart();
-    const { t, stop } = await start(f.client, { restart: r.fn, env: { MESH_CLAUDE_BIN: "/opt/claude" } });
+    const { t, stop } = await start(f.client, { restart: r.fn, env: { MESH_CLAUDE_BIN: "/opt/claude" }, stateDir: "/home/dev/.local/state/mesh" });
     t.mark();
     await t.press("U", "y");
     await sleep(100);
@@ -269,6 +269,8 @@ describe("RL-57 REQ-R-16 U restarts the selected session", () => {
     expect(deps.installed).toMatchObject({ version: "2.1.352", remoteControl: true });
     expect(deps.daemon).toBe(f.client);
     expect(deps.force).toBeUndefined();
+    // review r2 M1: where a step's settings are, so a step session keeps its deny rules.
+    expect(deps.stateDir).toBe("/home/dev/.local/state/mesh");
     expect(text).toContain("restarting twin…");
     expect(text).toContain("restarted twin on Claude 2.1.352 (was 2.1.340)");
     // The list is read again after the restart.

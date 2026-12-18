@@ -136,3 +136,11 @@ the draft/dialog guard, quoting, exit wait, pane kind, refusals, Remote Control 
 hub boundary are correct; `pnpm check` is green. M1 (a step session loses its deny rules on restart)
 and M2 (on hosts without a version exe a restarted session stays "outdated" and is restarted again)
 must be fixed before release.
+
+## Resolution
+
+- M1: fixed in `src/cli/restart.ts` (`stepArgv`, `flagValues`, `RestartDeps.stateDir`/`argvOf`, refusal `step-flags`); TUI and CLI pass the state folder. Tests `test_RL57_R13_step_flags`, `test_RL57_R13_step_flags_unknown`, `test_RL57_flagValues` in `src/cli/restart.test.ts`; spec Deviations.
+- M2: fixed in `src/daemon/daemon.ts` (`checkClaudeVersions` keeps the transcript mtime in the read key for a transcript-sourced version, via `readRunningVersion` in `src/daemon/claude-versions.ts`) and `src/cli/restart.ts` (`newVersion` ignores a recorded version equal to the pre-restart one). Tests `test_RL57_V2_transcript_version_is_read_again_after_a_restart` (test/claude-versions-rl57.test.ts) and `test_RL57_stale_recorded_version`.
+- N1: fixed: `#{pane_in_mode}` checked before the capture, refusal `copy-mode` ("<name> is scrolled back (copy mode); press q in its pane first"). Test `test_RL57_copy_mode`.
+- N2: fixed: `parsePrompt` returns `busy` for a spinner line with `esc to interrupt` above the box; refused as busy. Tests `test_RL57_R10_parsePrompt` (working.txt) and `test_RL57_working_screen`.
+- N3: fixed in README.md, docs/guide/howto.md and docs/guide/operations.md (flags not carried over, the step exception, the copy-mode and working refusals).

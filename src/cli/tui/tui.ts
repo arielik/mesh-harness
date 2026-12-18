@@ -191,6 +191,8 @@ export interface TuiOptions {
    * resolved by the `tui` command); default `remoteControlWanted({ env })`, read when U restarts.
    */
   remoteControl?: boolean | undefined;
+  /** RL-57 review r2 M1: the state folder, where `mesh run` keeps a step's settings (`restartSession`'s `stateDir`). */
+  stateDir?: string | undefined;
 }
 
 /** RL-57: the installed Claude Code the daemon status reports (`claude`, missing from older daemons). */
@@ -863,6 +865,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           remoteControl: opts.remoteControl ?? remoteControlWanted({ env: opts.env }),
           claudeBin: opts.env.MESH_CLAUDE_BIN || "claude",
           env: opts.env,
+          stateDir: opts.stateDir,
         });
         status = r.text;
       } catch (e) {
