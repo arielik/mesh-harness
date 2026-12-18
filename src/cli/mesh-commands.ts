@@ -724,7 +724,8 @@ export function tuiCommand(c: CliEnv): Command {
         return 2;
       }
       const session = a.str("session");
-      if (a.has("session") && (session === undefined || session === "" || session.startsWith("-"))) {
+      // RL-56 r1 N3: tmux rewrites "." and ":" in a session name, so has-session =NAME would never match.
+      if (a.has("session") && (session === undefined || session === "" || session.startsWith("-") || /[.:]/.test(session))) {
         c.io.err(TUI_USAGE);
         return 2;
       }
@@ -777,6 +778,7 @@ export function tuiCommand(c: CliEnv): Command {
         columns,
         saveColumns: (keys) => saveColumns(c.paths.configDir, keys),
         home: c.env.HOME,
+        cwd: c.cwd,
         initialStatus,
       });
     },

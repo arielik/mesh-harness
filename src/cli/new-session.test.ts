@@ -126,7 +126,7 @@ describe("startFolderSession", () => {
     expect(launched).toEqual([{ pane: "%12", cwd: dir, name: "my.proj", tmuxSocket: "/tmp/tmux-test/sock" }]);
   });
 
-  it("test_RL56_startFolderSession_env: passes PATH and the allowed MESH_* variables with -e, nothing else (REQ-NS-7)", async () => {
+  it("test_RL56_startFolderSession_env: passes PATH and the allowed MESH_* variables with -e, nothing else, no credential (REQ-NS-7)", async () => {
     const dir = tmp();
     const t = fakeTmux();
     await startFolderSession(
@@ -145,6 +145,14 @@ describe("startFolderSession", () => {
           MESH_STEP: "G1.a",
           MESH_AUTOPILOT: "chain",
           MESH_EMPTY: undefined,
+          // RL-56 r1 M1: credentials never go on tmux's argv or into the session environment.
+          MESH_TOKEN: "hub-token",
+          MESH_KANIDM_SECRET: "s",
+          MESH_HUB: "https://hub",
+          MESH_HUB_DB: "postgres://u:p@h/db",
+          MESH_TEST_PG_URL: "postgres://u:p@h/t",
+          MESH_API_KEY: "k",
+          MESH_SOME_PASSWORD: "p",
         },
       }),
     );
@@ -277,6 +285,10 @@ describe("mesh new (plan §4.3)", () => {
     expect(await z.cmd.run(["a", "b"])).toBe(2);
     expect(z.err[0]).toContain("usage: mesh new [folder] [--no-switch]");
     expect(await z.cmd.run(["--bogus"])).toBe(2);
+    expect(z.err.at(-1)).toContain("unknown option --bogus");
+    // RL-56 r1 N4: a single-dash word is an unknown option, not a folder.
+    expect(await z.cmd.run(["-x"])).toBe(2);
+    expect(z.err.at(-1)).toContain("unknown option -x");
     expect(t.calls).toHaveLength(0);
   });
 });

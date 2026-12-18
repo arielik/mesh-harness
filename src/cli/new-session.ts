@@ -85,14 +85,24 @@ export function sessionNameFor(folder: string, rand: () => string = rand4): stri
 const NOT_PASSED = new Set(["MESH_TUI_TMUX", "MESH_UPGRADED_FROM", "MESH_STEP", "MESH_AUTOPILOT"]);
 
 /**
- * REQ-NS-7: the variables a new session gets with `-e`: PATH and MESH_* (minus NOT_PASSED). Nothing else,
- * since `-e` values show in `ps` (F-13: without them the session gets the tmux server's old environment).
+ * RL-56 r1 M1: never passed either, since `-e` values show in `ps` and stay in the tmux session's
+ * environment: the hub (`MESH_HUB`, every `MESH_HUB_*`), `MESH_TOKEN`, `MESH_KANIDM_SECRET`, and any
+ * `MESH_*` name that looks like a credential.
  */
-function passEnv(env: Record<string, string | undefined>): Record<string, string> {
+function secretName(k: string): boolean {
+  return k === "MESH_HUB" || k.startsWith("MESH_HUB_") || /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|KEY|_PG_URL/.test(k);
+}
+
+/**
+ * REQ-NS-7: the variables a new session gets with `-e`: PATH and MESH_* (minus NOT_PASSED and credential
+ * names). Nothing else, since `-e` values show in `ps` (F-13: without them the session gets the tmux
+ * server's old environment).
+ */
+export function passEnv(env: Record<string, string | undefined>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) {
     if (v === undefined) continue;
-    if (k === "PATH" || (k.startsWith("MESH_") && !NOT_PASSED.has(k))) out[k] = v;
+    if (k === "PATH" || (k.startsWith("MESH_") && !NOT_PASSED.has(k) && !secretName(k))) out[k] = v;
   }
   return out;
 }
@@ -176,6 +186,12 @@ function folderArg(arg: string | undefined, cwd: string, home: string): string {
   return resolve(cwd, arg);
 }
 
+/** The single-dash words before `--` (`-x`): unknown options, not folders. */
+function singleDash(args: readonly string[]): string[] {
+  const end = args.indexOf("--");
+  return (end < 0 ? args : args.slice(0, end)).filter((x) => x.startsWith("-") && !x.startsWith("--") && x !== "-");
+}
+
 /** `mesh new [folder] [--no-switch]` (plan §4.3). */
 export function newCommand(c: CliEnv): Command {
   return {
@@ -184,9 +200,10 @@ export function newCommand(c: CliEnv): Command {
     help: NEW_USAGE,
     async run(args) {
       const a = parseArgs(args);
-      const unknown = [...a.flags.keys()].filter((k) => k !== "no-switch");
+      // A single-dash word (`-x`) is an unknown option too, not a folder (RL-56 r1 N4).
+      const unknown = [...[...a.flags.keys()].filter((k) => k !== "no-switch").map((k) => `--${k}`), ...singleDash(args)];
       if (unknown.length || a.positional.length > 1) {
-        c.io.err(unknown.length ? `unknown option --${unknown[0]}\n${NEW_USAGE}` : NEW_USAGE);
+        c.io.err(unknown.length ? `unknown option ${unknown[0]}\n${NEW_USAGE}` : NEW_USAGE);
         return 2;
       }
       const dir = folderArg(a.positional[0], c.cwd, c.env.HOME ?? homedir());

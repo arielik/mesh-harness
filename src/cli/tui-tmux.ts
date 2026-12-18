@@ -132,10 +132,12 @@ export async function bootstrapTmux(o: {
   try {
     if (!(await hasSession(o.session, t))) {
       await newSession(o.session, spec, t);
-      await bindReturnKey(o.session, "m", t);
     } else if (!(await listWindows(o.session, t)).includes(TUI_TMUX_WINDOW)) {
       await newWindow(o.session, spec, t);
     }
+    // RL-56 r1 N1: bind on every bootstrap, to the TUI window by name (not :0, which is another window
+    // when the mesh window was added to an existing session), so the TUI's "prefix + m" hint holds.
+    await bindReturnKey(o.session, "m", t, TUI_TMUX_WINDOW);
   } catch (e) {
     return fallback(e instanceof Error ? e.message : String(e));
   }

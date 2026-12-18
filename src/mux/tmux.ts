@@ -112,9 +112,9 @@ export function attachArgv(session: string, window: string, o: TmuxServer = {}):
   return ["tmux", ...base(o), "attach-session", "-t", `=${session}:${window}`];
 }
 
-/** Bind `prefix + key` to go back to the mesh window. Affects the whole tmux server. */
-export async function bindReturnKey(session: string, key: string, o: TmuxOpts = {}): Promise<void> {
-  await tmux(o, ["bind-key", key, "switch-client", "-t", `=${session}:0`]);
+/** Bind `prefix + key` to go back to the mesh window (window index or name, default 0). Affects the whole tmux server. */
+export async function bindReturnKey(session: string, key: string, o: TmuxOpts = {}, window = "0"): Promise<void> {
+  await tmux(o, ["bind-key", key, "switch-client", "-t", `=${session}:${window}`]);
 }
 
 /** The text a pane shows, or undefined when it no longer exists. */

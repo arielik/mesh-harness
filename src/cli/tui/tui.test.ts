@@ -1972,7 +1972,7 @@ describe("RL-56 N opens a new Claude session", () => {
     expect(text).toContain("attach with: tmux attach -t picked-k3x9 · Claude asks whether you trust this folder first");
   });
 
-  it("test_RL56_picker_start_in_tmux: inside tmux it starts on the TUI's server and switches; the hint names prefix + m when session mesh exists", async () => {
+  it("test_RL56_picker_start_in_tmux: inside tmux it starts on the TUI's server and switches; the hint names prefix + m when F1 started this TUI", async () => {
     for (const mesh of [true, false]) {
       const f = fakeClient();
       const s = startFake();
@@ -1982,7 +1982,7 @@ describe("RL-56 N opens a new Claude session", () => {
         if (args.includes("has-session")) return { code: mesh ? 0 : 1, stdout: "", stderr: "" };
         return { code: 0, stdout: "", stderr: "" };
       };
-      const { t, stop } = await startN(f, { startFolder: s.fn, runner, env: { TMUX: "/tmp/mesh-test-none/sock,1,0" } });
+      const { t, stop } = await startN(f, { startFolder: s.fn, runner, env: { TMUX: "/tmp/mesh-test-none/sock,1,0", ...(mesh ? { MESH_TUI_TMUX: "1" } : {}) } });
       t.mark();
       await t.press("N", ENTER);
       await sleep(80);
@@ -1991,7 +1991,6 @@ describe("RL-56 N opens a new Claude session", () => {
       expect(s.seen[0]?.server).toEqual({ socketPath: "/tmp/mesh-test-none/sock" });
       expect(s.seen[0]?.runner).toBe(runner);
       expect(calls).toContainEqual(["-S", "/tmp/mesh-test-none/sock", "switch-client", "-t", "%12"]);
-      expect(calls).toContainEqual(["-S", "/tmp/mesh-test-none/sock", "has-session", "-t", "=mesh"]);
       if (mesh) expect(text).toContain(`started picked-k3x9 in ${root}; prefix + m comes back`);
       else {
         expect(text).toContain(`started picked-k3x9 in ${root}`);
@@ -2016,6 +2015,21 @@ describe("RL-56 N opens a new Claude session", () => {
     expect(up).toContain(`New Claude session in: ${root}`);
     expect(up).toContain("beta");
     expect(up).not.toMatch(/ENOENT|no such file/i);
+  });
+
+  it("test_RL56_N_in_prompt_is_text: N typed in the say prompt is text and does not open the picker (RL-56 r1 N5)", async () => {
+    const row = { sid: "s1", claudeSessionIds: ["c1"], cwd: "/w", kind: "interactive", pane: "%7", state: "idle", quiet: false, startedAt: 0, lastEventAt: NOW, turns: 0, humanPrompts: 0, seenByReconciler: true, name: "one" } as Session;
+    const f = fakeClient({ sessions: [row] });
+    const s = startFake();
+    const { t, stop } = await startN(f, { startFolder: s.fn });
+    t.mark();
+    await t.press("s", "N");
+    const text = t.since();
+    await t.press(ESC);
+    await stop();
+    expect(text).toContain("say to one: N▌");
+    expect(text).not.toContain("New Claude session in:");
+    expect(s.mock).not.toHaveBeenCalled();
   });
 
   it("test_RL56_n_still_next: n still asks for the next step; the hints name N new", async () => {

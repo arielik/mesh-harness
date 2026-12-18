@@ -134,3 +134,13 @@ guard, the fallbacks, the reexec preconditions, the key handling and the panel r
 against the spec, every REQ-AT and REQ-NS has a behaviour test, `pnpm check`'s parts are green and
 the branch merges cleanly. M1 must be fixed before release: pressing `N` must not expose a hub token
 on the process list or in the tmux session environment.
+
+## Fixes (round 1)
+
+- M1: fixed in `src/cli/new-session.ts` (`passEnv` drops `MESH_HUB`, `MESH_HUB_*` and credential-like `MESH_*` names); test in `src/cli/new-session.test.ts` (`test_RL56_startFolderSession_env`); recorded under Deviations in `docs/specs/RL-56.md`.
+- N1: fixed in `src/cli/tui-tmux.ts` (bind on every bootstrap, to `=<session>:mesh`), `src/mux/tmux.ts` (`bindReturnKey` window argument) and `src/cli/tui/tui.ts` (hint on `MESH_TUI_TMUX=1`); tests in `src/cli/tui-tmux.test.ts` and `src/cli/tui/tui.test.ts`; Deviations.
+- N2: not changed; documented under Deviations in `docs/specs/RL-56.md` with the reason.
+- N3: fixed in `src/cli/mesh-commands.ts` (`--session` with `.` or `:` exits 2); test in `src/cli/tui-tmux.test.ts`.
+- N4: fixed in `src/cli/new-session.ts` (`mesh new -x` exits 2, unknown option); test in `src/cli/new-session.test.ts`.
+- N5: test added in `src/cli/tui/tui.test.ts` (`test_RL56_N_in_prompt_is_text`).
+- N6: fixed in `src/cli/mesh-commands.ts` (`runTui` gets `cwd: c.cwd`).

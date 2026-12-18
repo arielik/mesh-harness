@@ -4,7 +4,7 @@
 import { spawn } from "node:child_process";
 import { dirname } from "node:path";
 import { attachCommand } from "../../claude/index.ts";
-import { hasSession, jumpToPane, serverFromEnv, type Runner } from "../../mux/index.ts";
+import { jumpToPane, serverFromEnv, type Runner } from "../../mux/index.ts";
 import { HOOKS_VERSION, parseLabels, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
 import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus } from "../client.ts";
 import { LoginCancelled } from "../login.ts";
@@ -1113,7 +1113,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         let text: string;
         if (server) {
           const j = await jumpToPane(r.pane, tmux);
-          if (j.ok) text = `started ${r.session} in ${dir}${(await hasSession("mesh", tmux)) ? "; prefix + m comes back" : ""}`;
+          // RL-56 r1 N1: bootstrapTmux binds prefix + m to this TUI's window on every start; MESH_TUI_TMUX says it ran.
+          if (j.ok) text = `started ${r.session} in ${dir}${opts.env.MESH_TUI_TMUX === "1" ? "; prefix + m comes back" : ""}`;
           else text = `started ${r.session} in ${dir}; could not switch to it (tmux: ${cleanLine(j.error)}); attach with: tmux attach -t ${r.session}`;
         } else text = `started ${r.session} in ${dir}; attach with: tmux attach -t ${r.session}`;
         status = r.untrusted ? `${text} · Claude asks whether you trust this folder first` : text;

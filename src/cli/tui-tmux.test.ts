@@ -132,7 +132,7 @@ describe("bootstrapTmux (plan §3.2)", () => {
       "-n", "mesh", "-c", "/work/here", "-e", "MESH_TUI_TMUX=1", "-e", `PATH=${b.path}`, "-P", "-F", "#{pane_id}",
       "/opt/node/bin/node", "/opt/mesh/dist/main.mjs", "tui", "--columns", "name,ctx",
     ]);
-    expect(t.calls[2]?.args).toEqual(["bind-key", "m", "switch-client", "-t", "=mesh:0"]);
+    expect(t.calls[2]?.args).toEqual(["bind-key", "m", "switch-client", "-t", "=mesh:mesh"]);
     expect(b.execs).toEqual([{ argv: [join(b.path, "tmux"), "attach-session", "-t", "=mesh:mesh"], env: b.env }]);
     expect(b.err).toEqual([]);
   });
@@ -141,8 +141,10 @@ describe("bootstrapTmux (plan §3.2)", () => {
     const t = fakeTmux({ has: true, windows: ["mesh", "repo"] });
     const b = boot(t);
     expect(await b.p).toEqual({ kind: "attached", code: 3 });
-    expect(t.subs()).toEqual(["has-session", "list-windows"]);
+    expect(t.subs()).toEqual(["has-session", "list-windows", "bind-key"]);
     expect(t.calls[1]?.args).toEqual(["list-windows", "-t", "=mesh:", "-F", "#{window_name}"]);
+    // RL-56 r1 N1: a reused session gets prefix + m too.
+    expect(t.calls[2]?.args).toEqual(["bind-key", "m", "switch-client", "-t", "=mesh:mesh"]);
     expect(b.execs).toHaveLength(1);
   });
 
@@ -150,8 +152,10 @@ describe("bootstrapTmux (plan §3.2)", () => {
     const t = fakeTmux({ has: true, windows: ["repo"] });
     const b = boot(t);
     expect(await b.p).toEqual({ kind: "attached", code: 3 });
-    expect(t.subs()).toEqual(["has-session", "list-windows", "new-window"]);
+    expect(t.subs()).toEqual(["has-session", "list-windows", "new-window", "bind-key"]);
     expect(t.calls[2]?.args.slice(0, 6)).toEqual(["new-window", "-d", "-t", "=mesh:", "-n", "mesh"]);
+    // RL-56 r1 N1: the added window is not index 0: bind it by name.
+    expect(t.calls[3]?.args).toEqual(["bind-key", "m", "switch-client", "-t", "=mesh:mesh"]);
     expect(t.calls[2]?.args).toContain("MESH_TUI_TMUX=1");
     expect(b.execs).toHaveLength(1);
   });
@@ -291,5 +295,14 @@ describe("mesh setup --tui-tmux and mesh status", () => {
     expect(await t.cmd("setup").run(["--port", "31997", "--no-mcp"])).toBe(0);
     expect(await t.cmd("tui").run(["--session"])).toBe(2);
     expect(t.err.join("\n")).toContain("--no-tmux");
+  });
+
+  it("tui rejects a --session name with . or : (tmux rewrites them; RL-56 r1 N3)", async () => {
+    const t = cli();
+    expect(await t.cmd("setup").run(["--port", "31997", "--no-mcp"])).toBe(0);
+    for (const name of ["a.b", "a:b", "--session=x.y"]) {
+      const args = name.startsWith("--") ? [name] : ["--session", name];
+      expect(await t.cmd("tui").run(args)).toBe(2);
+    }
   });
 });
