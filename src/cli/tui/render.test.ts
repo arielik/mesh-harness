@@ -6,6 +6,7 @@ import type { AideInstruction, AideNotes, AideProposal, AideTurn, AideView } fro
 import { textWidth } from "./columns.ts";
 import { age, AIDE_FOOTER, AIDE_NO_TURNS, AIDE_NOTICE, aideHeaderPart, aideLayout, aideStateLine, cleanLines, CONFIRM_MAX_LINES, confirmFits, confirmLines, confirmTooLongText, GROUP_ORDER, panelHeader, groupOf, instructionConfirmText, orderedProposals, promptLine, proposalConfirmLines, proposalOutcome, proposalPages, proposalRow, renderAide, wrapText, type AideFrame, loginCase, loginNotice, MACHINES_FOOTER, noticeCase, OFFERS_FOOTER, ordered, PULSES_FOOTER, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, updateNotice, useColor } from "./render.ts";
 import * as renderModule from "./render.ts";
+import { firstFolderRow, NEW_FOOTER, newPanelRows, renderNewSession, tildePath, type NewPanelState } from "./render.ts";
 
 const NOW = 10_000_000;
 const base = (sid: string, over: Partial<Session>): Session => ({
@@ -272,7 +273,8 @@ describe("AC-17 labels in the TUI", () => {
 
 // MM-3 AC-31: the "offered to you" badge, the session footer with `o offers`, and the offers panel.
 describe("AC-31 offers in the TUI", () => {
-  const SESSIONS_FOOTER = "⏎ jump · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · q quit";
+  // RL-56 REQ-NS-10: the hints gain `N new` right after `⏎ jump`.
+  const SESSIONS_FOOTER = "⏎ jump · N new · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · q quit";
   // RL-4 (Compatibility): the footer gains `u revert`.
   const OFFERS_FOOTER = "⏎ accept · d decline · u revert · o back to sessions · details: mesh offers";
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- new exports, read loosely
@@ -997,5 +999,80 @@ describe("RL-55 AC-14 followAide", () => {
     expect(f([sessions[0]!, old], "aide-old", true)).toBe("aide-old");
     // The cursor already on the live aide stays there.
     expect(f(list, "aide-new", true)).toBe("aide-new");
+  });
+});
+
+// RL-56 WP-4: the N panel (plan docs/plans/2026-12-18-tui-tmux-sessions.md §4.4).
+describe("RL-56 the new-session panel", () => {
+  const entries = [
+    { name: ".config", path: "/home/a/src/.config", git: false },
+    { name: "alpha", path: "/home/a/src/alpha", git: true },
+    { name: "Beta", path: "/home/a/src/Beta", git: false },
+    { name: "mesh-harness", path: "/home/a/src/mesh-harness", git: true },
+  ];
+  const state = (over: Partial<NewPanelState> = {}): NewPanelState => ({ root: "/home/a/src", dir: "/home/a/src", entries, filter: "", cursor: 0, ...over });
+  const labels = (s: NewPanelState) => newPanelRows(s).map((r) => r.label);
+
+  it("rows: . first, .. next, then the non-hidden folders", () => {
+    expect(labels(state())).toEqual([".  start here (src)", "..", "alpha", "Beta", "mesh-harness"]);
+    const rows = newPanelRows(state());
+    expect(rows[0]).toEqual({ kind: "here", label: ".  start here (src)", path: "/home/a/src" });
+    expect(rows[1]).toEqual({ kind: "up", label: "..", path: "/home/a" });
+    expect(rows[2]).toEqual({ kind: "folder", label: "alpha", path: "/home/a/src/alpha", git: true });
+  });
+
+  it("rows: the filter matches case-insensitively and keeps . and ..", () => {
+    expect(labels(state({ filter: "b" }))).toEqual([".  start here (src)", "..", "Beta"]);
+    expect(labels(state({ filter: "HARN" }))).toEqual([".  start here (src)", "..", "mesh-harness"]);
+    expect(labels(state({ filter: "zzz" }))).toEqual([".  start here (src)", ".."]);
+  });
+
+  it("rows: a filter starting with . shows hidden folders", () => {
+    expect(labels(state({ filter: "." }))).toContain(".config");
+    expect(labels(state({ filter: ".co" }))).toEqual([".  start here (src)", "..", ".config"]);
+    expect(labels(state())).not.toContain(".config");
+  });
+
+  it("rows: no .. at /", () => {
+    expect(labels(state({ dir: "/", entries: [{ name: "etc", path: "/etc", git: false }] }))).toEqual([".  start here (/)", "etc"]);
+  });
+
+  it("firstFolderRow: row 3 under ..; row 2 at /; row 1 with no folder", () => {
+    expect(firstFolderRow(newPanelRows(state()))).toBe(2);
+    expect(firstFolderRow(newPanelRows(state({ dir: "/", entries: [{ name: "etc", path: "/etc", git: false }] })))).toBe(1);
+    expect(firstFolderRow(newPanelRows(state({ filter: "zzz" })))).toBe(0);
+  });
+
+  it("tildePath", () => {
+    expect(tildePath("/home/a/src", "/home/a")).toBe("~/src");
+    expect(tildePath("/home/a", "/home/a")).toBe("~");
+    expect(tildePath("/home/ab", "/home/a")).toBe("/home/ab");
+    expect(tildePath("/srv", undefined)).toBe("/srv");
+  });
+
+  it("renders exactly height lines with the title, the filter, the git mark and the footer", () => {
+    const lines = renderNewSession(state({ cursor: 2, filter: "" }), { width: 80, height: 24, header: "mesh 0.0.0 · ariel", color: false, home: "/home/a" });
+    expect(lines).toHaveLength(24);
+    expect(lines[2]).toBe("New Claude session in: ~/src");
+    expect(lines[3]).toBe("filter: ▏");
+    expect(lines).toContain("› alpha         git");
+    expect(lines).toContain("  Beta");
+    expect(lines.at(-1)).toBe(NEW_FOOTER);
+    for (const l of lines) expect(textWidth(l)).toBeLessThanOrEqual(80);
+    expect(lines.join("\n")).toMatchSnapshot();
+  });
+
+  it("a status sits above the footer; the cursor stays in view on a short terminal", () => {
+    const many = Array.from({ length: 50 }, (_, i) => ({ name: `d${String(i).padStart(2, "0")}`, path: `/x/d${String(i).padStart(2, "0")}`, git: false }));
+    const lines = renderNewSession(state({ dir: "/x", entries: many, cursor: 40 }), { width: 80, height: 12, header: "h", color: false, status: "boom" });
+    expect(lines).toHaveLength(12);
+    expect(lines.at(-2)).toBe("boom");
+    expect(lines).toContain("› d38");
+  });
+
+  it("the sessions hints name N new right after ⏎ jump; n keeps next step", () => {
+    const hints = render({ sessions, messages: [], now: NOW, width: 300, height: 30, header: "h", color: false }).at(-1) ?? "";
+    expect(hints).toMatch(/^⏎ jump · N new · s say · /);
+    expect(hints).toContain("n next step");
   });
 });
