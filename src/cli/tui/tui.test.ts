@@ -1964,6 +1964,8 @@ describe("RL-56 N opens a new Claude session", () => {
   it("test_RL56_picker_start_untrusted: an untrusted folder says Claude asks first", async () => {
     const f = fakeClient();
     const { t, stop } = await startN(f, { startFolder: startFake({ untrusted: true }).fn });
+    // macOS temp folders are long (/private/var/folders/…): widen the screen so the status line is not cut.
+    (process.stdout as unknown as { columns: number }).columns = 400;
     t.mark();
     await t.press("N", ENTER);
     await sleep(80);
