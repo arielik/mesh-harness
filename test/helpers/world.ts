@@ -11,6 +11,7 @@ import { repoForCwd } from "../../src/daemon/git.ts";
 import { buildHubConfig, startHub, type HubConfig, type RunningHub } from "../../src/hub/index.ts";
 import type { AgentEntry, Credentials, DaemonConfig, HookHeaders, HookInput, LoginResult, Session } from "../../src/protocol/index.ts";
 import { DaemonStore, HubStore } from "../../src/store/index.ts";
+import { cloneTo, makeOrigin } from "./git-real.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- JSON responses in assertions
 export type Json = any;
@@ -80,6 +81,11 @@ export interface Person {
   bgStops: string[];
   /** RL-44: extra Daemon options and deps this machine's daemon was made with (kept across `restart`). */
   daemonExtra?: DaemonExtra | undefined;
+  /**
+   * RL-52 (`headless.realCheckouts`): the bare origin of `repoDir` (outside the root) and its commit
+   * ids, oldest first. `repoDir` is a clone at the newest; `<dir>/v6worktree/<repo>` a clone at the oldest.
+   */
+  origin?: { dir: string; shas: string[] } | undefined;
 }
 
 /**
@@ -105,6 +111,12 @@ export interface HeadlessOptions {
   keepRoots?: boolean;
   /** Default: the person's checkout for the repo `repo` (by name or id), else none. */
   findCheckout?: (repo: string) => string | undefined;
+  /**
+   * RL-52: no `findCheckout` dep (the daemon chooses from its roots), and `<dir>/<repo>` and
+   * `<dir>/v6worktree/<repo>` are real clones of a bare origin outside the root, with the origin URL
+   * `https://example.org/team/<repo>.git`; the v6worktree clone has HEAD at an older commit.
+   */
+  realCheckouts?: boolean;
 }
 
 /** RL-1: the fake `claude` executable (test/fixtures/claude/fake-claude/claude). */
@@ -241,8 +253,19 @@ export class World {
     const dir = mkdtempSync(join(tmpdir(), `mesh-world-${name}-`));
     this.dirs.push(dir);
     const repoDir = join(dir, repo);
-    mkdirSync(repoDir);
-    execFileSync("git", ["init", "-q"], { cwd: repoDir });
+    let origin: Person["origin"];
+    if (opts.headless?.realCheckouts) {
+      // RL-52: two real clones under the root, the origin in its own temporary folder.
+      const origins = mkdtempSync(join(tmpdir(), "mesh-rl52-"));
+      this.dirs.push(origins);
+      const o = makeOrigin(origins, repo, 3);
+      cloneTo(o.origin, repoDir, repo);
+      cloneTo(o.origin, join(dir, "v6worktree", repo), repo, o.shas[0]);
+      origin = { dir: o.origin, shas: o.shas };
+    } else {
+      mkdirSync(repoDir);
+      execFileSync("git", ["init", "-q"], { cwd: repoDir });
+    }
     const hostname = opts.hostname ?? `${name}-laptop`;
     const login = await this.login(name, { hostname, ...(opts.install ? { install: opts.install } : {}) });
     const credentialsPath = join(dir, "credentials.json");
@@ -285,6 +308,7 @@ export class World {
       keys: [],
       signals: [],
       bgStops: [],
+      ...(origin ? { origin } : {}),
       dropReplyOnce: (path) => void drops.push(path),
       failOnce: (path, status) => void fails.push({ path, status }),
       rawReplyOnce: (path, status, body) => void fails.push({ path, status, body }),
@@ -346,7 +370,7 @@ export class World {
       if (p.runsDir) headlessDeps.runsDir = p.runsDir;
       headlessDeps.claudeBin = h.claudeBin ?? FAKE_CLAUDE;
       headlessDeps.meshCommand = [process.execPath, join(import.meta.dirname, "..", "..", "dist", "main.mjs")];
-      headlessDeps.findCheckout = h.findCheckout ?? ((repo: string) => (repo === p.repo || repo === repoId || repo.endsWith(`/${p.repo}`) ? p.repoDir : undefined));
+      if (!h.realCheckouts) headlessDeps.findCheckout = h.findCheckout ?? ((repo: string) => (repo === p.repo || repo === repoId || repo.endsWith(`/${p.repo}`) ? p.repoDir : undefined));
     }
     // MM-3: DaemonDeps.launchStep, a fake that records the call.
     const launch = {

@@ -9,11 +9,13 @@
 // answers). `workspaceRoots` is ann's folder. The proposal routes are called with the daemon key;
 // the tools as the shim sends them (`POST /local/mcp/<tool>` with the ticket).
 
+import { join } from "node:path";
 import { expect } from "vitest";
 import { sessionLabel } from "../../src/core/index.ts";
 import type { Session } from "../../src/protocol/index.ts";
 import { Ak, MIN, type Ticket } from "./aide-kit.ts";
 import { Clock } from "./aide-session-kit.ts";
+import { cloneTo, makeOrigin, tempDirs } from "./git-real.ts";
 import { sleep } from "./relay-kit.ts";
 import type { Json, Person } from "./world.ts";
 
@@ -40,6 +42,30 @@ export interface PrOptions {
   clock?: boolean;
   /** The timeout of ann's hub link (the World's default is 500 ms). */
   hubTimeoutMs?: number;
+  /**
+   * RL-52: no `findCheckout` dep (the daemon's own chooser), and a temporary root with the real
+   * clones `v6worktree/<realRepo>` (the oldest commit) and `<realRepo>` (the newest) of one bare
+   * origin outside the root (`x.real`), as the default roots.
+   */
+  realChooser?: boolean;
+  /** RL-52: the repo of the real clones (default `svc`). */
+  realRepo?: string;
+  /** RL-52: extra daemon.json keys of ann's daemon (e.g. `checkouts`, `staleCheckout`). */
+  config?: Record<string, unknown>;
+}
+
+/** RL-52: the real clones of the option `realChooser`. */
+export interface RealRoot {
+  root: string;
+  repo: string;
+  /** `<root>/<repo>`, the main checkout. */
+  main: string;
+  /** `<root>/v6worktree/<repo>`, the older clone. */
+  old: string;
+  /** The bare origin (outside the root). */
+  origin: string;
+  /** A new temporary folder (removed at stop). */
+  temp(): string;
 }
 
 export interface Bare {
@@ -63,6 +89,9 @@ export class Pr {
   clock: Clock | undefined;
   /** `claude agents` entries of ann's machine by pid (the reconciler sees all of them). */
   agents = new Map<number, Json>();
+  /** RL-52: the real clones (option `realChooser`). */
+  real: RealRoot | undefined;
+  private tmp = tempDirs();
 
   get w() {
     return this.k.w;
@@ -76,9 +105,17 @@ export class Pr {
     const k = await Ak.start({ users: ["bob"] });
     x.k = k;
     const findCheckout = (repo: string) => (x.checkoutOf ? x.checkoutOf(repo) : repo === "svc" || repo === REPO_ID ? k.p.repoDir : undefined);
+    if (o.realChooser) {
+      const repo = o.realRepo ?? "svc";
+      const root = x.tmp.make();
+      const { origin, shas } = makeOrigin(x.tmp.make(), repo, 3);
+      const main = cloneTo(origin, join(root, repo), repo);
+      const old = cloneTo(origin, join(root, "v6worktree", repo), repo, shas[0]);
+      x.real = { root, repo, main, old, origin, temp: () => x.tmp.make() };
+    }
     const deps = (k.p.daemonExtra?.deps ?? {}) as Record<string, unknown>;
     Object.assign(deps, {
-      findCheckout,
+      ...(o.realChooser ? {} : { findCheckout }),
       tmuxVersion: async () => ("tmux" in o ? o.tmux : "tmux 3.4"),
       ...(o.hubTimeoutMs !== undefined ? { hubTimeoutMs: o.hubTimeoutMs } : {}),
       ...(o.noLauncher
@@ -94,7 +131,9 @@ export class Pr {
       x.clock = new Clock(k.w);
       k.w.after = x.clock.after;
     }
-    await k.w.restart(k.p, { workspaceRoots: o.roots ?? [k.p.dir], ...(o.maxSessions !== undefined ? { maxSessions: o.maxSessions } : {}) }, o.headless ? { headless: { keepRoots: true, findCheckout } } : {});
+    const roots = o.roots ?? (x.real ? [x.real.root] : [k.p.dir]);
+    const change = { workspaceRoots: roots, ...(o.maxSessions !== undefined ? { maxSessions: o.maxSessions } : {}), ...(o.config ?? {}) };
+    await k.w.restart(k.p, change as Parameters<typeof k.w.restart>[1], o.headless ? { headless: { keepRoots: true, ...(o.realChooser ? { realCheckouts: true } : { findCheckout }) } } : {});
     k.writeConfig();
     // The aide, bound and seen by the reconciler, with an open turn.
     const t = await k.ticketInRepo();
@@ -119,7 +158,11 @@ export class Pr {
   }
 
   async stop(): Promise<void> {
-    await this.k.stop();
+    try {
+      await this.k.stop();
+    } finally {
+      this.tmp.cleanup();
+    }
   }
 
   bareSession(sid: string, name: string, o: Partial<Session> = {}): Session {
