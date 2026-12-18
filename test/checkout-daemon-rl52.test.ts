@@ -426,4 +426,23 @@ describe("RL-55 AC-11 the checkout lines of a retried offer", { timeout: 60_000 
     expect(await until(async () => (await k.r.stepOf(id2)).offer?.state === "declined", 10_000)).toBe(true);
     expect(refusedLines()).toHaveLength(4);
   });
+
+  // Diff review r1 N1: the MM-3 launch logs its behind line through ChoiceLog (Part F item 3).
+  it("RL-55 AC-11 MM-3 launch: two offers to a stale checkout give two launches and one behind line", async () => {
+    const k = await kit({ config: { assignments: "launch" } });
+    behindBy(k.main, 250);
+    const behind = () => k.ann.logs.filter((l) => l.startsWith(`checkout ${k.main} is 250 commits behind origin/main`));
+    const a = await step(k, { id: "a" });
+    await offer(k, a);
+    expect(await until(() => k.ann.launches.length > 0, 5_000), "a launch").toBe(true);
+    const b = await step(k, { id: "b" });
+    await offer(k, b);
+    expect(await until(() => k.ann.launches.length > 1, 5_000), "a second launch").toBe(true);
+    expect(k.ann.launches).toStrictEqual([
+      { repo: k.main, step: a },
+      { repo: k.main, step: b },
+    ]);
+    expect(behind(), JSON.stringify(k.ann.logs)).toHaveLength(1);
+    expect(behind()[0]?.endsWith("; refused")).toBe(false);
+  });
 });
