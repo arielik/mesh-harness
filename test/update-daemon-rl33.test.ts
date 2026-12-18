@@ -258,7 +258,7 @@ describe("AC-04 opt-out", () => {
     dirs.push(dir);
     const store = await DaemonStore.open(":memory:");
     const d = new Daemon({
-      config: { port: 0, key: KEY, notify: false, workspaceRoots: [], autopilot: "nudge", shareSessions: "steps", accept: ["self"], assignments: "deliver", remoteStop: false, teamOffers: false, updateCheck: true, tuiTmux: true } as DaemonConfig,
+      config: { port: 0, key: KEY, notify: false, workspaceRoots: [], autopilot: "nudge", shareSessions: "steps", accept: ["self"], assignments: "deliver", remoteStop: false, teamOffers: false, updateCheck: true, tuiTmux: true, claudeRemoteControl: true } as DaemonConfig,
       store,
       version: "0.1.50",
       deps: defaultDeps({ listAgents: async () => [], paste: async () => true, wakeBackground: async () => ({ ok: true }), notify: async () => undefined, scanRuns: () => [], claudeVersion: async () => undefined, log: () => {}, after: () => expect.fail("no timer") }),

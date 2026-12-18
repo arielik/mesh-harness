@@ -46,6 +46,7 @@ export function newConfig(port?: number): DaemonConfig {
     teamOffers: false,
     updateCheck: true,
     tuiTmux: true,
+    claudeRemoteControl: true,
   };
 }
 

@@ -125,6 +125,8 @@ export const MESH_ENV_RESERVED = [
   "MESH_RELEASE_URL",
   "MESH_UPGRADED_FROM",
   "MESH_TMUX",
+  // RL-57 D7: turns Remote Control off for the sessions mesh starts.
+  "MESH_REMOTE_CONTROL",
   "MESH_TUI_TMUX",
 ] as const;
 const ENV_RESERVED_PREFIXES = ["MESH_HUB_", "CLAUDE_", "ANTHROPIC_", "GIT_", "LD_", "DYLD_"] as const;

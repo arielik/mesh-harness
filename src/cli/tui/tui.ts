@@ -9,6 +9,7 @@ import { HOOKS_VERSION, parseLabels, type RunFile, type DebriefSummary, type Dec
 import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus } from "../client.ts";
 import { LoginCancelled } from "../login.ts";
 import { listFolders, startFolderSession } from "../new-session.ts";
+import type { restartSession } from "../restart.ts";
 import { selfArgv } from "../reexec.ts";
 import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type Picker } from "./columns.ts";
 import {
@@ -181,6 +182,8 @@ export interface TuiOptions {
   startFolder?: typeof startFolderSession | undefined;
   /** RL-56 F2: the tmux runner of the N start, its switch and its `mesh` session check (tests). */
   runner?: Runner | undefined;
+  /** RL-57: restarts a session on the installed Claude (src/cli/restart.ts); tests inject a fake. */
+  restart?: typeof restartSession | undefined;
 }
 
 /**

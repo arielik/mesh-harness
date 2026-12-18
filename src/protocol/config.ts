@@ -171,6 +171,13 @@ export const DaemonConfig = z.object({
     .object({ behind: z.number().int().min(1).max(1_000_000).default(200), action: z.enum(["warn", "refuse", "off"]).default("warn") })
     .optional()
     .catch(undefined),
+  /**
+   * RL-57 D7: mesh adds `--remote-control <name>` to the Claude it starts in a tmux window (`mesh
+   * new`, the N picker, `mesh run` without --bg, a restart), when the installed Claude supports it.
+   * Never the aide or a headless run. Local only. `mesh setup --remote-control on|off`;
+   * `MESH_REMOTE_CONTROL=off` also turns it off.
+   */
+  claudeRemoteControl: z.boolean().default(true),
   /** RL-54: push the live activity of this machine's headless runs to the hub (the hub sees the fact); absent means true. */
   runActivity: z.boolean().optional(),
 });

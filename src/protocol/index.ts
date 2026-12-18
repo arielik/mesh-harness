@@ -21,3 +21,4 @@ export * from "./headless.ts";
 export * from "./update.ts";
 export * from "./aide-pack.ts";
 export * from "./aide.ts";
+export * from "./claude-restart.ts";

@@ -157,6 +157,18 @@ describe("syncedSessions (Q5)", () => {
     transcriptMtime: 3,
   };
 
+  it("test_RL57_version_fields_local: claudeVersion and claudeOutdated never reach the hub (D4)", () => {
+    const v = { claudeVersion: "2.1.340", claudeOutdated: true };
+    for (const share of ["steps", "me", "all"] as const) {
+      const out = syncedSessions([{ ...step, ...v }, { ...free, ...v }], share);
+      expect(out.length).toBeGreaterThan(0);
+      for (const s of out) {
+        expect(s).not.toHaveProperty("claudeVersion");
+        expect(s).not.toHaveProperty("claudeOutdated");
+      }
+    }
+  });
+
   it("sends only step holders by default", async () => {
     const { syncedSessions } = await import("./hub-link.ts");
     expect(syncedSessions([step, free], "steps").map((s) => s.sid)).toEqual(["s-step"]);

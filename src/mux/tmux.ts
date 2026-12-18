@@ -182,6 +182,51 @@ export async function moveClientsBack(session: string, o: TmuxOpts = {}): Promis
   return moved;
 }
 
+/** RL-57: one `#{format}` of a pane (`display-message -p`), trimmed; undefined on a non-zero exit or an empty answer. */
+async function paneFormat(pane: string, format: string, o: TmuxOpts): Promise<string | undefined> {
+  const r = await tmux(o, ["display-message", "-p", "-t", pane, format]);
+  const v = r.stdout.trim();
+  return r.code === 0 && v !== "" ? v : undefined;
+}
+
+/** RL-57: the pid of the pane's own process (`#{pane_pid}`), or undefined (gone pane, tmux error). */
+export async function panePid(pane: string, o: TmuxOpts = {}): Promise<number | undefined> {
+  const v = await paneFormat(pane, "#{pane_pid}", o);
+  const n = v === undefined ? Number.NaN : Number(v);
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
+/** RL-57: the name of the pane's foreground program (`#{pane_current_command}`, e.g. `bash`), or undefined. */
+export async function paneCurrentCommand(pane: string, o: TmuxOpts = {}): Promise<string | undefined> {
+  return paneFormat(pane, "#{pane_current_command}", o);
+}
+
+/**
+ * RL-57: set one option of one pane (`set-option -p -t <pane> <option> <value>`), or unset it when
+ * `value` is undefined (`set-option -p -u -t <pane> <option>`). False on a non-zero exit. No `-g`.
+ */
+export async function setPaneOption(pane: string, option: string, value: string | undefined, o: TmuxOpts = {}): Promise<boolean> {
+  const args = value === undefined ? ["set-option", "-p", "-u", "-t", pane, option] : ["set-option", "-p", "-t", pane, option, value];
+  return (await tmux(o, args)).code === 0;
+}
+
+/**
+ * RL-57: start `argv` in a pane whose program has exited (kept by `remain-on-exit`):
+ * `respawn-pane -t <pane> [-c <cwd>] [-e K=V]… -- <argv…>`. Each argv item is its own tmux
+ * argument (tmux runs it without a shell); nothing is joined or quoted. No `-k`: a pane whose
+ * program still runs is not killed, the call fails. On a failure `error` is the trimmed stderr.
+ */
+export async function respawnPane(
+  pane: string,
+  spec: { argv: readonly string[]; cwd?: string | undefined; env?: Record<string, string> | undefined },
+  o: TmuxOpts = {},
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (spec.argv.length === 0) return { ok: false, error: "respawnPane: empty argv" };
+  const env = Object.entries(spec.env ?? {}).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+  const r = await tmux(o, ["respawn-pane", "-t", pane, ...(spec.cwd !== undefined ? ["-c", spec.cwd] : []), ...env, "--", ...spec.argv]);
+  return r.code === 0 ? { ok: true } : { ok: false, error: r.stderr.trim() || `exit ${r.code}` };
+}
+
 /** RL-45: the text of `tmux -V`, or undefined when tmux does not run. */
 export async function tmuxVersion(o: TmuxOpts = {}): Promise<string | undefined> {
   const r = await tmux(o, ["-V"]);
