@@ -2006,3 +2006,178 @@ describe("RL-49 AC-12 the ask limits in the help", { timeout: 60_000 }, () => {
     expect(asks).not.toMatch(/export const ASK_LIMITS\b/);
   });
 });
+
+// =============================================================================================
+// RL-54 (docs/specs/RL-54.md): AC-1 and AC-2 (the person's own exit, REQ-FU-1), AC-7 (the trust
+// hint while the aide starts, REQ-FU-4), AC-9 (the CA names of the window, REQ-FU-5) and AC-12 (the
+// `sessionId` of `GET /local/aide`, REQ-FU-7). Written from the spec only. The kit's `end` default
+// is `other` (AC-3); `paneReads` counts the `paneText` calls (AC-7).
+// =============================================================================================
+
+const ENDED_BY_YOU = /^ended by you in its window at \d\d:\d\d UTC; the next question or mesh aide start starts it$/;
+const supCrashes = async (x: As): Promise<unknown[]> => {
+  const r = await rows(x.aideSessionDb(), "SELECT crashes FROM supervisor WHERE id = 1");
+  return JSON.parse((r[0]?.crashes as string | undefined) ?? "[]") as unknown[];
+};
+
+describe("RL-54 AC-1 the person's own exit", { timeout: 60_000 }, () => {
+  it("RL-54 AC-1 prompt_input_exit is a stop: no restart, no crash, the turn fails, the queued ask is dropped, the next ask starts it", async () => {
+    s = await As.start();
+    // One crash first, so the crash list is not empty.
+    let a: Sup = await s.running(30701);
+    await s.end(a, "other");
+    await s.clock.advance(MIN + 1000);
+    expect(s.windows).toHaveLength(2);
+    a = await s.bind(30702);
+    const crashesBefore = await supCrashes(s);
+    expect(crashesBefore).toHaveLength(1);
+    const r1 = await s.asked("long one");
+    await s.prompt(a, "long one");
+    const r2 = await s.asked("queued one");
+    expect(r2.queued).toBe(true);
+    await s.end(a, "prompt_input_exit");
+    const st = await s.status();
+    expect(st.state).toBe("stopped");
+    expect(st.reason).toMatch(ENDED_BY_YOU);
+    expect(st.restartAt).toBeUndefined();
+    expect(await s.turn(r1.turn)).toMatchObject({ state: "failed", reason: "the aide was ended in its window" });
+    expect(await s.turn(r2.turn)).toMatchObject({ state: "dropped", reason: "the aide was ended in its window" });
+    expect(s.p.logs).toContain(`aide: launch ${a.uuid} ended by the person (prompt_input_exit); no restart`);
+    expect(await supCrashes(s)).toStrictEqual(crashesBefore);
+    await s.clock.advance(20 * MIN);
+    expect(s.windows, "no new window after 20 minutes").toHaveLength(2);
+    expect((await s.status()).reason).toMatch(ENDED_BY_YOU);
+    await s.asked("again");
+    expect(s.windows).toHaveLength(3);
+  });
+});
+
+describe("RL-54 AC-2 other ends stay crashes", { timeout: 60_000 }, () => {
+  it("RL-54 AC-2 reason other and an end with no hook (process exited) restart after 1 minute; mesh aide stop after a person's exit", async () => {
+    s = await As.start();
+    const a = await s.running(30711);
+    await s.end(a, "other");
+    const st = await s.status();
+    expect(st.restartAt).toBe(s.w.clock + MIN);
+    await s.clock.advance(MIN + 1000);
+    expect(s.windows).toHaveLength(2);
+    const b = await s.bind(30712);
+    // No hook: the process is gone from the reconciler's list.
+    s.lastObs = s.lastObs.filter((e) => e.pid !== b.pid);
+    await s.k.observe(s.lastObs);
+    await sleep(30);
+    expect(s.p.daemon.sessions.find((x) => x.sid === b.sid)).toMatchObject({ state: "ended", endedReason: "process exited" });
+    const st2 = await s.status();
+    expect(st2.state).toBe("stopped");
+    expect(st2.restartAt).toBeDefined();
+    await s.clock.advance(5 * MIN + 1000);
+    expect(s.windows).toHaveLength(3);
+    // A person's exit, then mesh aide stop: stopped by mesh aide stop.
+    const c = await s.bind(30713);
+    await s.end(c, "prompt_input_exit");
+    expect((await s.status()).reason).toMatch(ENDED_BY_YOU);
+    const r = await mesh(s.p, ["aide", "stop"]);
+    expect(r.code, r.err).toBe(0);
+    expect(await s.status()).toMatchObject({ state: "stopped", reason: "stopped by mesh aide stop" });
+  });
+});
+
+describe("RL-54 AC-7 the trust hint while the aide starts", { timeout: 60_000 }, () => {
+  const STARTING = (pane: string) => `Claude is starting in pane ${pane}; if Claude asks to trust the folder, answer it: mesh aide`;
+  const WAITING = (pane: string) => `waiting at Claude's folder trust question in pane ${pane}; answer it: mesh aide`;
+  const REQ_TS_7 = "aide starting: in tmux session mesh-aide; if Claude asks to trust the folder, answer it: mesh aide";
+
+  it("RL-54 AC-7 starting gives the pane hint; with the trust screen and 2 s of clock the status reads the pane itself", async () => {
+    s = await As.start();
+    await s.asked("what is on me");
+    const w = s.windows[0] as As["windows"][number];
+    expect(await s.status()).toMatchObject({ state: "starting", reason: STARTING(w.pane) });
+    s.screens.set(w.pane, TRUST_SCREEN);
+    // No checkLaunches and no reconcile: only the clock moves (no timer runs).
+    s.w.clock += 2_000;
+    expect(await s.status()).toMatchObject({ state: "starting", reason: WAITING(w.pane) });
+    const r = await mesh(s.p, ["aide", "status"]);
+    expect(r.out).toContain(`! aide: ${WAITING(w.pane)}`);
+  });
+
+  it("RL-54 AC-7 two status calls within 2 s read the pane once; a third 2 s after the first reads it again; a reconcile does not reset the clock", async () => {
+    s = await As.start();
+    await s.asked("what is on me");
+    const w = s.windows[0] as As["windows"][number];
+    const reads = () => s!.paneReads.filter((p) => p === w.pane).length;
+    const n0 = reads();
+    await s.status();
+    expect(reads(), "the first status reads the pane").toBe(n0 + 1);
+    s.w.clock += 1_000;
+    await s.status();
+    expect(reads(), "within 2 s: no read").toBe(n0 + 1);
+    s.w.clock += 1_000;
+    await s.status();
+    expect(reads(), "2 s after the first: a read").toBe(n0 + 2);
+    // A reconcile's pane read between two status calls does not reset the status clock.
+    s.w.clock += 1_000;
+    await s.p.daemon.checkLaunches();
+    const afterReconcile = reads();
+    expect(afterReconcile).toBeGreaterThan(n0 + 2);
+    s.w.clock += 1_000;
+    await s.status();
+    expect(reads(), "2 s after the last status read, 1 s after the reconcile: a read").toBe(afterReconcile + 1);
+  });
+
+  it("RL-54 AC-7 the CLI keeps the REQ-TS-7 start line; the trust question on screen at the start prints the waiting reason", async () => {
+    s = await As.start();
+    const st = await mesh(s.p, ["aide", "start"]);
+    expect(st.code, st.err).toBe(0);
+    expect(st.out).toBe(REQ_TS_7);
+    // The status of the started aide has the new reason, and the CLI still prints the REQ-TS-7 line.
+    const w = s.windows[0] as As["windows"][number];
+    expect((await s.status()).reason).toBe(STARTING(w.pane));
+    await s.stop();
+    s = await As.start();
+    const rs = await mesh(s.p, ["aide", "restart"]);
+    expect(rs.code, rs.err).toBe(0);
+    expect(rs.out).toBe(REQ_TS_7);
+    await s.stop();
+    s = await As.start();
+    const pane = s.nextPane();
+    s.screens.set(pane, TRUST_SCREEN);
+    const tr = await mesh(s.p, ["aide", "start"]);
+    expect(tr.code, tr.err).toBe(0);
+    expect(s.windows[0]?.pane).toBe(pane);
+    expect(tr.out).toBe(`aide starting: ${WAITING(pane)}`);
+  });
+});
+
+describe("RL-54 AC-9 the CA names go to the aide window", { timeout: 60_000 }, () => {
+  it("RL-54 AC-9 NODE_EXTRA_CA_CERTS of the daemon is in the window argv; the log names it, not its value", async () => {
+    const CA = "/etc/rl54-test/ca-bundle.pem";
+    vi.stubEnv("NODE_EXTRA_CA_CERTS", CA);
+    vi.stubEnv("SSL_CERT_FILE", "");
+    vi.stubEnv("SSL_CERT_DIR", "");
+    s = await As.start();
+    await s.asked("what is on me");
+    const w = s.windows[0] as As["windows"][number];
+    expect(w.argv).toContain(`NODE_EXTRA_CA_CERTS=${CA}`);
+    expect(w.argv.indexOf(`NODE_EXTRA_CA_CERTS=${CA}`)).toBeLessThan(w.argv.indexOf(s.claudePath()));
+    expect(s.p.logs).toContain("aide: the window gets NODE_EXTRA_CA_CERTS from the daemon");
+    expect(s.p.logs.filter((l) => l.includes(CA))).toStrictEqual([]);
+  });
+});
+
+describe("RL-54 AC-12 the sessionId of GET /local/aide", { timeout: 60_000 }, () => {
+  it("RL-54 AC-12 no launch: no sessionId; starting and bound: the launch id", async () => {
+    s = await As.start();
+    const none = await s.status();
+    expect(none.sessionId).toBeUndefined();
+    await s.asked("what is on me");
+    const w = s.windows[0] as As["windows"][number];
+    const uuid = As.uuidOf(w);
+    expect(await s.status()).toMatchObject({ state: "starting", sessionId: uuid });
+    const a = await s.bind(30721);
+    expect(a.uuid).toBe(uuid);
+    expect((await s.status()).sessionId).toBe(uuid);
+    const j = await mesh(s.p, ["aide", "status", "--json"]);
+    expect(j.code, j.err).toBe(0);
+    expect(JSON.parse(j.out).sessionId).toBe(uuid);
+  });
+});

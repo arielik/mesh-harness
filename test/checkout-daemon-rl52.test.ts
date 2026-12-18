@@ -370,3 +370,60 @@ describe("RL-52 AC-18 the chooser scans at each offer", { timeout: 60_000 }, () 
     rmSync(join(o2.origin, ".."), { recursive: true, force: true });
   });
 });
+
+// =============================================================================================
+// RL-54 AC-11 (docs/specs/RL-54.md, REQ-FU-6): a retried headless offer logs the checkout lines
+// once; a refusal logs at each try. The kit of RL-52 AC-9 (`realCheckouts`). Written from the spec
+// only. The hub refuses a call with 503 (`failOnce`); the daemon handles the offer again at the
+// next pull.
+// =============================================================================================
+
+describe("RL-54 AC-11 the checkout lines of a retried offer", { timeout: 60_000 }, () => {
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const tries = (k: K, id: string, what: "accept" | "decline") => k.ann.sent.filter((x) => x.method === "POST" && x.path === `/v1/steps/${id}/${what}`).length;
+
+  it("RL-54 AC-11 the accept refused with 503 three times: one checkout line, one behind line, one start line after the fourth try", async () => {
+    const k = await kit();
+    behindBy(k.main, 250);
+    const id = await step(k, { id: "h", mode: "headless" });
+    const accept = new RegExp(`^/v1/steps/${esc(id)}/accept$`);
+    for (let i = 0; i < 3; i++) k.ann.failOnce(accept, 503);
+    await k.r.autoOffer(k.ann, id, k.self);
+    for (let i = 0; i < 4 && tries(k, id, "accept") < 4; i++) {
+      k.r.w.clock += 11_000;
+      await k.r.pull(k.ann);
+      await k.ann.daemon.link?.flush({ probeNow: true });
+    }
+    expect(tries(k, id, "accept"), "the accept was tried four times").toBe(4);
+    const { file } = await runFile(k, id);
+    expect(file.checkout).toBe(k.main);
+    expect(k.ann.logs.filter((l) => l.startsWith("checkout of svc: ")), JSON.stringify(k.ann.logs)).toHaveLength(1);
+    expect(k.ann.logs.filter((l) => l.startsWith(`checkout ${k.main} is 250 commits behind`))).toHaveLength(1);
+    expect(await until(() => k.ann.logs.some((l) => startLine(id, k.main).test(l)), 10_000)).toBe(true);
+    expect(k.ann.logs.filter((l) => startLine(id, k.main).test(l))).toHaveLength(1);
+  });
+
+  it("RL-54 AC-11 refuse with the decline refused with 503 twice: three refused lines; a second offer within the hour logs its refused line", async () => {
+    const k = await kit({ config: { staleCheckout: STALE_REFUSE } });
+    behindBy(k.main, 250);
+    const refusedLines = () => k.ann.logs.filter((l) => l.startsWith(`checkout ${k.main} is 250 commits behind origin/main`) && l.endsWith("; refused"));
+    const id = await step(k, { id: "h", mode: "headless" });
+    const decline = new RegExp(`^/v1/steps/${esc(id)}/decline$`);
+    for (let i = 0; i < 2; i++) k.ann.failOnce(decline, 503);
+    await k.r.autoOffer(k.ann, id, k.self);
+    for (let i = 0; i < 3 && tries(k, id, "decline") < 3; i++) {
+      k.r.w.clock += 11_000;
+      await k.r.pull(k.ann);
+      await k.ann.daemon.link?.flush({ probeNow: true });
+    }
+    expect(tries(k, id, "decline"), "the decline was tried three times").toBe(3);
+    expect(await until(async () => (await k.r.stepOf(id)).offer?.state === "declined", 10_000)).toBe(true);
+    expect(refusedLines()).toHaveLength(3);
+    // The choice line of the three tries is logged once.
+    expect(k.ann.logs.filter((l) => l.startsWith("checkout of svc: "))).toHaveLength(1);
+    const id2 = await step(k, { id: "h2", mode: "headless" });
+    await offer(k, id2);
+    expect(await until(async () => (await k.r.stepOf(id2)).offer?.state === "declined", 10_000)).toBe(true);
+    expect(refusedLines()).toHaveLength(4);
+  });
+});
