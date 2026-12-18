@@ -147,6 +147,11 @@ export const DaemonConfig = z.object({
    */
   updateCheck: z.boolean().default(true),
   /**
+   * RL-56: `mesh` (the TUI) opened outside tmux puts itself in tmux session `mesh` and attaches.
+   * Local only. `mesh setup --tui-tmux on|off`; `MESH_TMUX=off` or `mesh --no-tmux` also turn it off.
+   */
+  tuiTmux: z.boolean().default(true),
+  /**
    * RL-44: the aide (C-1). Optional. A value that is not valid parses as no key, so every other key
    * and every worker tool keep working; `aideConfigReason` of the raw value gives the reason.
    */
