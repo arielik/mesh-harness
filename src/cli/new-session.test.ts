@@ -23,10 +23,16 @@ const ok = (stdout = ""): RunResult => ({ code: 0, stdout, stderr: "" });
 const fail = (stderr = "no"): RunResult => ({ code: 1, stdout: "", stderr });
 
 /** A fake tmux: `taken` session names exist; new-session answers `pane`. Records every call. */
-function fakeTmux(o: { taken?: string[]; pane?: string; newSessionFails?: boolean; switchFails?: boolean } = {}) {
+function fakeTmux(o: { taken?: string[]; pane?: string; newSessionFails?: boolean; switchFails?: boolean; help?: string } = {}) {
   const calls: string[][] = [];
+  /** RL-57: the claude --help runs (not tmux calls). */
+  const probes: string[][] = [];
   const taken = new Set(o.taken ?? []);
   const runner: Runner = async (cmd, args) => {
+    if (cmd !== "tmux" && args[0] === "--help") {
+      probes.push([cmd, ...args]);
+      return ok(o.help ?? "Usage: claude [options]\n");
+    }
     expect(cmd).toBe("tmux");
     calls.push([...args]);
     const sub = args[0] === "-L" || args[0] === "-S" ? args[2] : args[0];
@@ -37,7 +43,7 @@ function fakeTmux(o: { taken?: string[]; pane?: string; newSessionFails?: boolea
     return ok();
   };
   const sub = (name: string) => calls.filter((c) => c.includes(name));
-  return { calls, runner, sub };
+  return { calls, probes, runner, sub };
 }
 
 /** rand that answers each item of `seq` in turn, then the last one. */
@@ -110,6 +116,7 @@ describe("startFolderSession", () => {
     server: { socketName: "meshtest-fake" },
     env: {} as Record<string, string | undefined>,
     claudeBin: "claude",
+    config: {},
     ...extra,
   });
 
@@ -295,5 +302,84 @@ describe("mesh new (plan §4.3)", () => {
     expect(await z.cmd.run(["-x"])).toBe(2);
     expect(z.err.at(-1)).toContain("unknown option -x");
     expect(t.calls).toHaveLength(0);
+  });
+});
+
+// RL-57 D7 (REQ-RC-2): mesh new and the N picker (one code path) start Claude with Remote Control on.
+const RC_HELP = "Usage: claude [options] [command] [prompt]\n\nOptions:\n  -n, --name <name>  Session name\n  --remote-control [name]  Start with Remote Control on\n  --resume [id]  Resume a conversation\n";
+
+describe("RL-57 Remote Control on new sessions", () => {
+  const base = (dir: string, extra: Partial<Parameters<typeof startFolderSession>[0]> = {}) => ({
+    dir,
+    server: { socketName: "meshtest-fake" },
+    env: {} as Record<string, string | undefined>,
+    claudeBin: "/opt/claude",
+    rand: () => "ab12",
+    config: {},
+    ...extra,
+  });
+  const argvOf = (t: ReturnType<typeof fakeTmux>) => {
+    const a = t.sub("new-session")[0] as string[];
+    return a.slice(a.indexOf("#{pane_id}") + 1);
+  };
+
+  it("test_RL57_new_session_rc_argv: startFolderSession adds --remote-control <name> after -n <name> when Claude has it (REQ-RC-2)", async () => {
+    const root = tmp();
+    const dir = join(root, "my proj");
+    mkdirSync(dir);
+    const t = fakeTmux({ help: RC_HELP });
+    await startFolderSession(base(dir, { runner: t.runner }));
+    expect(argvOf(t)).toEqual(["/opt/claude", "-n", "my proj", "--remote-control", "my proj"]);
+    expect(t.probes).toEqual([["/opt/claude", "--help"]]);
+  });
+
+  it("test_RL57_new_session_rc_off: config off or MESH_REMOTE_CONTROL=off: no flag and no claude --help (REQ-RC-1, REQ-RC-2)", async () => {
+    const dir = tmp();
+    const t = fakeTmux({ help: RC_HELP });
+    await startFolderSession(base(dir, { runner: t.runner, config: { claudeRemoteControl: false } }));
+    await startFolderSession(base(dir, { runner: t.runner, env: { MESH_REMOTE_CONTROL: "off" } }));
+    for (const a of t.sub("new-session")) expect(a).not.toContain("--remote-control");
+    expect(t.probes).toEqual([]);
+  });
+
+  it("test_RL57_new_session_rc_unsupported: omitted when claude --help does not list it or claude fails (REQ-RC-4)", async () => {
+    const dir = tmp();
+    const t = fakeTmux({ help: "Usage: claude [options]\n  --resume [id]\n  --remote-controls-not-this\n" });
+    await startFolderSession(base(dir, { runner: t.runner }));
+    expect(argvOf(t)).toEqual(["/opt/claude", "-n", dir.split("/").pop()]);
+    const failing: Runner = async (cmd, args) => (cmd === "tmux" ? t.runner(cmd, args) : { code: 127, stdout: "", stderr: "not found" });
+    await startFolderSession(base(dir, { runner: failing }));
+    expect(t.sub("new-session")[1]).not.toContain("--remote-control");
+  });
+
+  it("test_RL57_new_session_rc_installed: a given installed answer is used without asking claude", async () => {
+    const dir = tmp();
+    const t = fakeTmux({ help: "" });
+    await startFolderSession(base(dir, { runner: t.runner, installed: { remoteControl: true } }));
+    expect(argvOf(t).slice(-2)).toEqual(["--remote-control", dir.split("/").pop()]);
+    expect(t.probes).toEqual([]);
+  });
+
+  it("test_RL57_new_session_rc_config_from_env: without a config it reads daemon.json of the env's paths", async () => {
+    const root = tmp();
+    mkdirSync(join(root, "cfg"));
+    writeFileSync(join(root, "cfg", "daemon.json"), JSON.stringify({ port: 31998, key: "k".repeat(32), claudeRemoteControl: false }));
+    const t = fakeTmux({ help: RC_HELP });
+    const { config: _, ...noConfig } = base(root, { runner: t.runner, env: { MESH_CONFIG_DIR: join(root, "cfg"), MESH_STATE_DIR: join(root, "state"), HOME: root } });
+    await startFolderSession(noConfig);
+    expect(t.sub("new-session")[0]).not.toContain("--remote-control");
+    expect(t.probes).toEqual([]);
+  });
+
+  it("test_RL57_mesh_new_rc: mesh new starts with --remote-control by default and not with MESH_REMOTE_CONTROL=off", async () => {
+    const root = tmp();
+    const t = fakeTmux({ pane: "%3", help: RC_HELP });
+    const paths = resolvePaths({ MESH_CONFIG_DIR: join(root, "cfg"), MESH_STATE_DIR: join(root, "state"), CLAUDE_CONFIG_DIR: join(root, "claude") }, root);
+    const mk = (env: Record<string, string | undefined>): CliEnv => ({ io: { out: () => undefined, err: () => undefined }, paths, env: { HOME: root, MESH_CLAUDE_BIN: "/opt/claude", ...env }, cwd: root, self: ["mesh"], version: "0.0.0", runner: t.runner });
+    const name = root.split("/").pop() as string;
+    expect(await newCommand(mk({})).run([])).toBe(0);
+    expect((t.sub("new-session")[0] as string[]).slice(-5)).toEqual(["/opt/claude", "-n", name, "--remote-control", name]);
+    expect(await newCommand(mk({ MESH_REMOTE_CONTROL: "off" })).run([])).toBe(0);
+    expect((t.sub("new-session")[1] as string[]).slice(-3)).toEqual(["/opt/claude", "-n", name]);
   });
 });

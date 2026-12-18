@@ -158,6 +158,16 @@ export const Session = z.object({
    * a hook or a sync never sets it. The hub's suggest ranking skips such a session.
    */
   role: z.enum(["aide"]).optional(),
+  /**
+   * RL-57 D1: the Claude Code version this session's process runs (`/proc/<pid>/exe`, else the
+   * transcript's last `version`); absent when unknown. Local to the daemon: never synced to the hub.
+   */
+  claudeVersion: z.string().optional(),
+  /**
+   * RL-57 D3: `claudeVersion` is older than the installed Claude Code. Absent or false when the
+   * running version or the installed one is unknown. Local to the daemon: never synced to the hub.
+   */
+  claudeOutdated: z.boolean().optional(),
 });
 export type Session = z.infer<typeof Session>;
 

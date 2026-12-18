@@ -30,6 +30,7 @@ mesh doctor         # checks claude, curl, tmux, hooks, daemon
 mesh run payments-api payments-web   # tmux session "mesh": window 0 = list, one claude per repo
 mesh                # the list: ⏎ jump · N new · s say · r refresh · q quit (prefix + m comes back)
 mesh new ~/src/notes # claude in that folder, in a new tmux session "notes-k3x9"
+mesh restart --outdated   # resume sessions on an older Claude Code on the installed one (U in the list)
 mesh ls             # same list, plain text (--json)
 mesh say <session> "continue with the tests"
 mesh jump <session>
@@ -39,6 +40,10 @@ mesh setup --uninstall   # removes the hooks, restoring your settings file byte 
 **From any terminal** (0.1.76 and later). `mesh` started outside tmux puts itself in tmux: it makes (or reuses) the tmux session `mesh`, runs the list in its window `mesh` and attaches your terminal, so jump and `prefix + m` work at once. `prefix + d` detaches; `mesh` again comes back to the same list. Inside tmux nothing changes. Turn it off with `mesh --no-tmux`, `MESH_TMUX=off`, or `mesh setup --tui-tmux off` (the `daemon.json` key `tuiTmux`). Without tmux installed the list runs in place and says so.
 
 **New sessions.** In the list, `N` opens a folder picker at the folder you started `mesh` in: type to filter, → opens a folder, ← goes up, ⏎ starts Claude Code there in a new tmux session named `<folder>-<random>` and switches to it; the list shows it at once and `prefix + m` comes back. `mesh new [folder] [--no-switch]` does the same from a shell.
+
+**Claude Code versions** (0.1.77 and later). A running Claude session keeps the build it started with after Claude Code updates itself. The list's `claude` column shows each session's build (`2.1.347↑` when it is older than the installed one) and a line above the key hints counts them. `U` on a session (or `mesh restart <session>`, `mesh restart --outdated`) types `/exit` and resumes the same conversation by its id, with its name, model and permission mode. It restarts only an idle session with an empty prompt box (a draft would be sent), never the aide, a headless run or an OpenCode session. Other flags a session was started with (`--settings`, `--mcp-config`, `--plugin-dir`, `--add-dir`, `--append-system-prompt`, …) are not carried over, except a `mesh run` step window's `--settings` deny rules and `--add-dir` folders.
+
+**Remote Control** (0.1.77 and later). Sessions mesh starts (`mesh new`, `N`, `mesh run` windows, a restart) get `--remote-control <name>` when your Claude Code has it, so they show on claude.ai and in the Claude app under their mesh name. Not the aide, headless runs or `--bg`. Turn it off with `MESH_REMOTE_CONTROL=off` or `mesh setup --remote-control off` (the `daemon.json` key `claudeRemoteControl`).
 
 Sessions you start yourself with `claude` show up too. With the hooks, mesh knows their tmux pane, so jump and say work; without them they still appear (from `claude agents --json`) but mesh can't type into them.
 

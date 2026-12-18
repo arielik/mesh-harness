@@ -114,7 +114,8 @@ const SYNC_SESSIONS_MAX = 200;
  */
 export function syncedSessions(all: readonly Session[], share: ShareLevel): Session[] {
   // RL-14: state time stays on the machine; it is sent per (sid, step) in `stateTime`.
-  const steps = all.filter((s) => s.step !== undefined).map(({ stateTime: _local, ...s }) => s);
+  // RL-57 D4: the Claude version fields are local too.
+  const steps = all.filter((s) => s.step !== undefined).map(({ stateTime: _local, claudeVersion: _v, claudeOutdated: _o, ...s }) => s);
   if (share === "steps") return steps.slice(0, SYNC_SESSIONS_MAX);
   const rest = all
     .filter((s) => s.step === undefined)

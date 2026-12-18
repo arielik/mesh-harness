@@ -146,7 +146,8 @@ describe("M3: mesh run --design (real tmux, fake claude)", () => {
       const bin = join(root, "bin");
       mkdirSync(bin);
       const record = join(root, "calls.txt");
-      writeFileSync(join(bin, "claude"), `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a" >> '${record}'; done\nprintf -- '--env %s\\n' "$MESH_STEP" >> '${record}'\nexec sleep 30\n`);
+      // RL-57: this claude's --help lists no --remote-control, so the argv stays as before (REQ-RC-4).
+      writeFileSync(join(bin, "claude"), `#!/bin/sh\nif [ "$1" = --help ]; then exit 0; fi\nfor a in "$@"; do printf '%s\\n' "$a" >> '${record}'; done\nprintf -- '--env %s\\n' "$MESH_STEP" >> '${record}'\nexec sleep 30\n`);
       chmodSync(join(bin, "claude"), 0o755);
       process.env.PATH = `${bin}:${oldPath}`;
       const paths = resolvePaths({ MESH_CONFIG_DIR: join(root, "cfg"), MESH_STATE_DIR: join(root, "st"), CLAUDE_CONFIG_DIR: join(root, "cl") }, root);

@@ -79,6 +79,25 @@ none. When the terminal is narrow, columns drop from the right; NAME, STATUS and
   session named `<folder>-<random>` (`payments-api-k3x9`) that runs `claude` in that folder, lists it at
   once and switches you to it; `prefix + m` comes back. When Claude will ask whether you trust the
   folder, the status line says so. Outside tmux it does not switch and prints `tmux attach -t <name>`.
+- **U** (shift-u, 0.1.77 and later) restarts the selected session on the Claude Code that is installed
+  now. Claude Code updates itself on disk, but a running session keeps its old build until it exits;
+  mesh shows the build of each session in the `claude` column (`2.1.347↑` when an older build than the
+  installed one runs; `c` or `-o name,claude,status` shows it), and when one is older a line above the
+  key hints says `▲ 3 sessions run an older Claude Code (2.1.352 is installed): U restarts the selected
+  one`. `U` asks `restart <name> on Claude 2.1.352? y/n`; `y` types `/exit` into its pane, waits for
+  Claude to end and resumes the same conversation by its id (`claude --resume <id> --name <name>`,
+  with the session's current model, permission mode and Remote Control). mesh restarts only an idle
+  session whose prompt box is empty: a half-written message would be sent, so it refuses and says
+  `<name> has text in its prompt; send or clear it first`, and it never restarts a working session, the
+  aide (`mesh aide restart`), a headless run or an OpenCode session. It also refuses a pane that is
+  scrolled back (copy mode: press `q` in it first), whose prompt is in vim NORMAL mode (press `i`
+  first) or that shows a turn running. Only the name, model,
+  permission mode, folder and environment come back: other flags the session was started with
+  (`--settings`, `--mcp-config`, `--plugin-dir`, `--add-dir`, `--append-system-prompt`, …) are not
+  carried over, so restart such a session by hand. The one exception is a `mesh run` step window: it
+  keeps its step's `--settings` deny rules and a design step's `--add-dir` folders (when mesh cannot
+  read them it refuses). If Claude asks "Resume from summary",
+  answer it in its pane; the session shows under NEEDS YOU until you do.
 - **x** kills a suspended session's Claude after you press `y` (any other key cancels). Its
   conversation stays: `claude --resume <id>` brings it back.
 - **s** sends a message. It is typed into an idle session, or handed over when the session's turn ends.
@@ -99,6 +118,8 @@ mesh say payments-web "yes, keep v1 until March"
 mesh jump payments-api
 mesh new ~/src/payments-api                    # claude there, in a new tmux session payments-api-k3x9
 mesh new . --no-switch                         # start it, stay here (prints: Attach with: tmux attach -t …)
+mesh restart payments-api                      # resume it on the installed Claude Code (asks y/n; --yes does not)
+mesh restart --outdated --yes                  # every idle session on an older Claude Code, one after another
 mesh kill                                      # the suspended (Ctrl+Z) sessions
 mesh watch G17.api                             # follow a headless run's activity (read-only)
 mesh kill twin-9b                              # kill one, after a y (--yes: no question)
@@ -131,6 +152,19 @@ mesh --session work            # use the tmux session "work" instead of "mesh"
 Without tmux installed the list runs in place and its first status line says that jump and `N` need
 tmux. If tmux fails to start, `mesh` prints `mesh: could not start tmux (…); running without it` and
 opens the list in place.
+
+**Remote Control** (0.1.77 and later). Claude sessions mesh starts (`mesh new`, `N`, `mesh run` windows and
+a restart by `U` or `mesh restart`) start with `--remote-control <name>`, named as in the list, so you
+can follow and answer them on claude.ai and in the Claude app. mesh adds it only when your Claude Code
+lists `--remote-control` in `claude --help`. The aide, headless runs and `mesh run --bg` never get it.
+Sessions you start yourself with `claude` are as you start them. To turn it off:
+
+```bash
+MESH_REMOTE_CONTROL=off mesh new .     # this environment only
+mesh setup --remote-control off        # always (daemon.json: "claudeRemoteControl": false); on turns it back on
+```
+
+`mesh status` prints `remote control: off (…)` while it is off, with the reason.
 
 **When a new mesh is out** (0.1.51 and later), a green line appears above the key hints, on every panel:
 

@@ -1,0 +1,6 @@
+  some answer text
+
+────────────────────────────────────────
+[38;5;248m❯ [39min the past i wasnt facing this "[Pasted text #1 +9 lines]" how can i properly fix this ?
+────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

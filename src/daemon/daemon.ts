@@ -95,6 +95,8 @@ import {
   type RunActivityView,
   PROPOSED_BY_HEADER,
   AideConfig,
+  RESTART_OUTCOMES,
+  RESTART_REFUSALS,
 } from "../protocol/index.ts";
 import type { DaemonStore } from "../store/index.ts";
 import { MESSAGE_TTL_MS, planDelivery } from "./delivery.ts";
@@ -147,6 +149,7 @@ import { AideHost, NOT_FOR_AIDE } from "./aide.ts";
 import { AideSupervisor, inSession } from "./aide-supervisor.ts";
 import { AidePinClient } from "./aide-pin.ts";
 import { HttpError } from "./http-error.ts";
+import { isOutdated, readRunningVersion, type InstalledClaudeCache, type VersionFs } from "./claude-versions.ts";
 import { AideProposals, NextReadError, OfflineBeforeSend } from "./aide-proposals.ts";
 import { AideDigests } from "./aide-digest.ts";
 
@@ -170,6 +173,13 @@ export interface DaemonDeps {
   /** Provenance of a session's work (M4): harness hash, Claude Code version. */
   harness?(cwd: string, meshVersion: string): Harness | undefined;
   claudeVersion?(): Promise<string | undefined>;
+  /**
+   * RL-57 D1: file access for the Claude Code version each session runs (`/proc/<pid>/exe`, the
+   * transcript's end). Without it the daemon reads no versions (src/up.ts gives the real one).
+   */
+  versionFs?: VersionFs;
+  /** RL-57 D2: the installed Claude Code, cached (src/up.ts: `MESH_CLAUDE_BIN`, else `claude`, on the daemon's PATH). */
+  installedClaude?: Pick<InstalledClaudeCache, "current" | "due" | "refresh" | "noteRunning">;
   /** Claude Code's own records of a subagent, and of workflow runs since a time (backfill). */
   readAgent?(transcriptPath: string, agentId: string): ReturnType<typeof readAgentFiles>;
   scanRuns?(since: number): AgentRun[];
@@ -2288,6 +2298,17 @@ export class Daemon {
     return this.update(s.sid, { autopilot: level }) as Session;
   }
 
+  /** RL-57 §4.3: a CLI or TUI restart reports its outcome; the log line holds the sid and code only. */
+  claudeRestartLog(body: unknown): { ok: true } {
+    const b = (body ?? {}) as { sid?: unknown; code?: unknown };
+    const codes: readonly string[] = [...RESTART_REFUSALS, ...RESTART_OUTCOMES];
+    if (typeof b.sid !== "string" || !/^[\w.-]{1,80}$/.test(b.sid) || typeof b.code !== "string" || !codes.includes(b.code)) {
+      throw new HttpError(400, "expected {sid, code} with a restart code");
+    }
+    this.deps.log(`restart ${b.sid} ${b.code}`);
+    return { ok: true };
+  }
+
   status(): {
     /** RL-33: this daemon's version, process id and Node, and a newer release when one is known. */
     version: string;
@@ -2314,12 +2335,16 @@ export class Daemon {
     oldPlugin: number;
     /** RL-24: the fleet pause the hub's last sync reply carried. */
     fleetPaused?: FleetPause | undefined;
+    /** RL-57 D2: the installed Claude Code as the daemon last read it (absent before the first read). */
+    claude?: { version: string; remoteControl: boolean } | undefined;
   } {
     const oldHooks = this.sessions.filter((x) => x.state !== "ended" && x.hooksVersion !== undefined && x.hooksVersion < HOOKS_VERSION).length;
     const oldPlugin = this.sessions.filter((x) => x.state !== "ended" && x.pluginVersion !== undefined && x.pluginVersion < OPENCODE_PLUGIN_VERSION).length;
     const update = this.updates.info();
     const updateOff = this.updates.enabled ? undefined : this.updates.offReason().reason;
-    const self = { version: this.version, pid: process.pid, node: process.version, bootId: this.bootId, ...(updateOff ? { updateOff } : {}), ...(update ? { update } : {}) };
+    const installed = this.deps.installedClaude?.current();
+    const claude = installed ? { claude: { version: installed.version, remoteControl: installed.remoteControl } } : {};
+    const self = { version: this.version, pid: process.pid, node: process.version, bootId: this.bootId, ...(updateOff ? { updateOff } : {}), ...(update ? { update } : {}), ...claude };
     if (!this.link) return { ...self, hub: "not-logged-in", mode: "none", outbox: 0, queued: 0, oldHooks, oldPlugin };
     const c = this.link.credentials();
     return {
@@ -2576,6 +2601,8 @@ export class Daemon {
       const pids = entries.flatMap((e) => (e.pid !== undefined ? [e.pid] : []));
       this.commit(applyObservation(this.sessions, entries, this.ctx(), this.shellsOf(pids), this.stoppedOf(pids)));
       await this.checkLaunches();
+      // RL-57 §4.1: the Claude Code version each session runs, against the installed one.
+      this.checkClaudeVersions();
     }
     // RL-1: queue, budgets and ends of headless runs. An ended run waiting for the hub gets a
     // flush first, so a mesh_done queued while offline is replayed before its end is handled.
@@ -2626,6 +2653,93 @@ export class Daemon {
       const text = read ? this.deps.tail?.(path, TRANSCRIPT_TAIL_BYTES) : undefined;
       this.commit(applyTranscriptMtime(this.sessions, s.sid, m, text === undefined ? undefined : { tokens: contextTokens(text) }));
     }
+  }
+
+  /** RL-57: what each session's version was read from (pid, transcript); read again when it changes. */
+  private readonly versionReadKey = new Map<string, string>();
+  private installedRead: Promise<void> | undefined;
+
+  /**
+   * RL-57 §4.1, D1–D3: set `claudeVersion` on each live Claude Code session (read again when its pid
+   * changes; while unknown or read from the transcript, also when its transcript changes) and `claudeOutdated` against the
+   * installed Claude (D2 cache, read again when due or when a session runs a newer one).
+   */
+  checkClaudeVersions(): void {
+    const fs = this.deps.versionFs;
+    if (!fs) return;
+    const inst = this.deps.installedClaude;
+    let newer = false;
+    const installed = inst?.current()?.version;
+    const patches = new Map<string, Partial<Session>>();
+    for (const s of this.sessions) {
+      if (s.state === "ended" || s.agent === "opencode") {
+        this.versionReadKey.delete(s.sid);
+        continue;
+      }
+      const path = s.transcriptPath ?? transcriptGuess(s);
+      // An exe version holds for the pid (keyed on pid and path); an unknown one or one read from the
+      // transcript is read again when the transcript changes too: after a restart the first read can
+      // see the old process's last line (review r2 M2).
+      const base = `${s.pid ?? "-"}|${path ?? ""}`;
+      const withMtime = `${base}|${s.transcriptMtime ?? ""}`;
+      const seen = this.versionReadKey.get(s.sid);
+      let version = s.claudeVersion;
+      if (seen !== base && seen !== withMtime) {
+        const read = readRunningVersion(s.pid, path, fs);
+        version = read?.version;
+        // Only a fresh read asks for a new read of the installed one (a newer build on another PATH would ask every pass).
+        if (version !== undefined && inst?.noteRunning(version)) newer = true;
+        this.versionReadKey.set(s.sid, read?.from === "exe" ? base : withMtime);
+      }
+      const patch = this.versionPatch(s, version, installed);
+      if (patch) patches.set(s.sid, patch);
+    }
+    this.applyVersionPatches(patches);
+    if (inst && (newer || inst.due(this.deps.now()))) void this.refreshClaude().catch((e) => this.deps.log(`claude version: ${String(e)}`));
+  }
+
+  /** RL-57 D2: read the installed Claude Code again, then the outdated marks. Calls meanwhile share the read. */
+  refreshClaude(): Promise<void> {
+    const inst = this.deps.installedClaude;
+    if (!inst) return Promise.resolve();
+    this.installedRead ??= (async () => {
+      const before = inst.current();
+      const now = await inst.refresh().catch(() => undefined);
+      if (now && (now.version !== before?.version || now.remoteControl !== before?.remoteControl)) {
+        this.deps.log(`claude ${now.version} installed (remote control: ${now.remoteControl ? "yes" : "no"})`);
+      }
+      const installed = inst.current()?.version;
+      const patches = new Map<string, Partial<Session>>();
+      for (const s of this.sessions) {
+        if (s.state === "ended" || s.agent === "opencode") continue;
+        const patch = this.versionPatch(s, s.claudeVersion, installed);
+        if (patch) patches.set(s.sid, patch);
+      }
+      this.applyVersionPatches(patches);
+    })().finally(() => {
+      this.installedRead = undefined;
+    });
+    return this.installedRead;
+  }
+
+  /** The version fields `s` should have, when they differ from what it has (D3: false is stored as absent). */
+  private versionPatch(s: Session, version: string | undefined, installed: string | undefined): Partial<Session> | undefined {
+    const outdated = isOutdated(version, installed);
+    if (version === s.claudeVersion && outdated === (s.claudeOutdated === true)) return undefined;
+    return { claudeVersion: version, claudeOutdated: outdated ? true : undefined };
+  }
+
+  private applyVersionPatches(patches: ReadonlyMap<string, Partial<Session>>): void {
+    if (patches.size === 0) return;
+    const sessions = this.sessions.map((x) => {
+      const p = patches.get(x.sid);
+      if (!p) return x;
+      const s: Session = { ...x, ...p };
+      if (s.claudeVersion === undefined) delete s.claudeVersion;
+      if (s.claudeOutdated === undefined) delete s.claudeOutdated;
+      return s;
+    });
+    this.commit({ sessions, changed: [...patches.keys()] });
   }
 
   tick(): void {
@@ -2845,6 +2959,7 @@ export class Daemon {
         return send(res, 200, await this.updates.checkNow());
       }
       if (req.method === "POST" && path === "/local/restart") return this.restartRoute(req, res);
+      if (req.method === "POST" && path === "/local/claude-restart") return send(res, 200, this.claudeRestartLog(await readJson(req)));
       if (req.method === "GET" && path === "/local/goals") {
         if (!this.link?.credentials()) throw new HttpError(409, "not logged in to a hub; run: mesh login");
         const live = await this.link.rpc<{ goals: unknown[] }>("GET", "/v1/live");

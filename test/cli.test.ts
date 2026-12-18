@@ -478,7 +478,8 @@ describe.skipIf(!haveTmux)("mesh run (real tmux, fake claude)", () => {
     mkdirSync(bin);
     const record = join(root, "calls.txt");
     const fake = join(bin, "claude");
-    writeFileSync(fake, `#!/bin/sh\necho "$PWD|$*" >> '${record}'\nexec sleep 30\n`);
+    // RL-57: `claude --help` lists --remote-control, so each window gets it (REQ-RC-3).
+    writeFileSync(fake, `#!/bin/sh\nif [ "$1" = --help ]; then echo '  --remote-control [name]  Remote Control'; exit 0; fi\necho "$PWD|$*" >> '${record}'\nexec sleep 30\n`);
     chmodSync(fake, 0o755);
     for (const p of ["frr", "agent"]) mkdirSync(join(root, "ws", p, ".git"), { recursive: true });
     const socket = `meshrun-${process.pid}`;
@@ -495,8 +496,8 @@ describe.skipIf(!haveTmux)("mesh run (real tmux, fake claude)", () => {
         await new Promise((r) => setTimeout(r, 100));
       }
       const calls = readFileSync(record, "utf8").trim().split("\n").sort();
-      expect(calls).toContain(`${join(root, "ws", "frr")}|-n frr --model haiku`);
-      expect(calls).toContain(`${join(root, "ws", "agent")}|-n agent --model haiku`);
+      expect(calls).toContain(`${join(root, "ws", "frr")}|-n frr --model haiku --remote-control frr`);
+      expect(calls).toContain(`${join(root, "ws", "agent")}|-n agent --model haiku --remote-control agent`);
       expect(t.out.join("\n")).toContain('Started in tmux session "mesh"');
     } finally {
       process.env.PATH = oldPath;
