@@ -54,6 +54,7 @@ import { jump, runTui } from "./tui/tui.ts";
 import { install, installInfo, installKindLabel, installText, processUpgradeDeps, restartOnly, upgradeCommand } from "./upgrade.ts";
 import { reexec, selfArgv } from "./reexec.ts";
 import { killCommand } from "./kill-command.ts";
+import { newCommand } from "./new-session.ts";
 import { watchCommand } from "./watch-command.ts";
 
 
@@ -1048,6 +1049,7 @@ export function meshCommands(c: CliEnv): Command[] {
     killCommand(c),
     watchCommand(c),
     runCommand(c),
+    newCommand(c),
     tuiCommand(c),
     upgradeCommand(c),
     ledgerCommand(c),
