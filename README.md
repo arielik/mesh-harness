@@ -28,12 +28,17 @@ mesh status         # team, Solo, or "hub offline, working locally"
 mesh doctor         # checks claude, curl, tmux, hooks, daemon
 
 mesh run payments-api payments-web   # tmux session "mesh": window 0 = list, one claude per repo
-mesh                # the list: ⏎ jump · s say · r refresh · q quit (prefix + m comes back)
+mesh                # the list: ⏎ jump · N new · s say · r refresh · q quit (prefix + m comes back)
+mesh new ~/src/notes # claude in that folder, in a new tmux session "notes-k3x9"
 mesh ls             # same list, plain text (--json)
 mesh say <session> "continue with the tests"
 mesh jump <session>
 mesh setup --uninstall   # removes the hooks, restoring your settings file byte for byte
 ```
+
+**From any terminal** (0.1.76 and later). `mesh` started outside tmux puts itself in tmux: it makes (or reuses) the tmux session `mesh`, runs the list in its window `mesh` and attaches your terminal, so jump and `prefix + m` work at once. `prefix + d` detaches; `mesh` again comes back to the same list. Inside tmux nothing changes. Turn it off with `mesh --no-tmux`, `MESH_TMUX=off`, or `mesh setup --tui-tmux off` (the `daemon.json` key `tuiTmux`). Without tmux installed the list runs in place and says so.
+
+**New sessions.** In the list, `N` opens a folder picker at the folder you started `mesh` in: type to filter, → opens a folder, ← goes up, ⏎ starts Claude Code there in a new tmux session named `<folder>-<random>` and switches to it; the list shows it at once and `prefix + m` comes back. `mesh new [folder] [--no-switch]` does the same from a shell.
 
 Sessions you start yourself with `claude` show up too. With the hooks, mesh knows their tmux pane, so jump and say work; without them they still appear (from `claude agents --json`) but mesh can't type into them.
 

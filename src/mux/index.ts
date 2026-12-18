@@ -2,12 +2,14 @@
 export { run, spawnDetached, type Runner } from "./exec.ts";
 export { desktopNotify, osc9, processTty, terminalNotify, tmuxPassthrough, type TerminalTarget } from "./notify.ts";
 export {
+  attachArgv,
   bindReturnKey,
   capturePane,
   hasSession,
   jumpToPane,
   killPane,
   killServer,
+  listWindows,
   moveClientsBack,
   newSession,
   newWindow,

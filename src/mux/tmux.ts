@@ -94,9 +94,27 @@ export async function newWindow(session: string, w: WindowSpec, o: TmuxOpts = {}
   return r.stdout.trim();
 }
 
-/** Bind `prefix + key` to go back to the mesh window. Affects the whole tmux server. */
-export async function bindReturnKey(session: string, key: string, o: TmuxOpts = {}): Promise<void> {
-  await tmux(o, ["bind-key", key, "switch-client", "-t", `=${session}:0`]);
+/** RL-56: window names of a session (`list-windows -t =<session>: -F #{window_name}`); [] when it fails. */
+export async function listWindows(session: string, o: TmuxOpts = {}): Promise<string[]> {
+  const r = await tmux(o, ["list-windows", "-t", `=${session}:`, "-F", "#{window_name}"]);
+  if (r.code !== 0) return [];
+  return r.stdout
+    .split("\n")
+    .map((l) => l.replace(/\r$/, ""))
+    .filter((l) => l !== "");
+}
+
+/**
+ * RL-56: argv to attach this terminal to a session's window:
+ * `["tmux", ...base(o), "attach-session", "-t", "=<session>:<window>"]`. Nothing is run.
+ */
+export function attachArgv(session: string, window: string, o: TmuxServer = {}): string[] {
+  return ["tmux", ...base(o), "attach-session", "-t", `=${session}:${window}`];
+}
+
+/** Bind `prefix + key` to go back to the mesh window (window index or name, default 0). Affects the whole tmux server. */
+export async function bindReturnKey(session: string, key: string, o: TmuxOpts = {}, window = "0"): Promise<void> {
+  await tmux(o, ["bind-key", key, "switch-client", "-t", `=${session}:${window}`]);
 }
 
 /** The text a pane shows, or undefined when it no longer exists. */

@@ -65,7 +65,7 @@ claude --continue
 ## E. Watch your sessions
 
 ```bash
-mesh            # the live list; the sessions that need you come first
+mesh            # the live list, inside tmux session "mesh"; the sessions that need you come first
 mesh status
 ```
 
@@ -88,10 +88,19 @@ Work normally for a while and check that:
 - notifications reach you (step C);
 - `mesh doctor` doesn't warn about sessions with old hooks.
 
-In the list, `⏎` jumps to a session that runs in tmux. You stay in tmux, so come back with the tmux
-prefix (`Ctrl+b` by default) and `L` (the last session), or `s` to pick from all sessions. Don't
+Started from a plain terminal, `mesh` puts itself in tmux: it opens the list in the tmux session
+`mesh` and attaches to it, so you need no tmux command (`prefix + d` leaves it, `mesh` comes back;
+`mesh --no-tmux` or `MESH_TMUX=off` keeps the list in place, `mesh setup --tui-tmux off` always, the `daemon.json` key `tuiTmux`).
+
+In the list, `⏎` jumps to a session that runs in tmux. Come back with the tmux prefix (`Ctrl+b` by
+default) and `m`, or `L` (the last session), or `s` to pick from all sessions. Don't
 type `/exit` in the session to get back: that ends Claude, not the jump. Sessions in other
 terminals (your own tabs, for example) are listed too, but mesh can't switch to them.
+
+To start a new Claude Code session, press `N`: pick a folder under the one you started `mesh` in
+(type to filter, → opens a folder, ← goes up) and press ⏎. mesh starts `claude` there in a new tmux
+session named after the folder (`mesh-try-k3x9`), lists it and switches to it; prefix + `m` comes
+back. From a shell: `mesh new <folder>`.
 
 ## F. A goal from design to done
 

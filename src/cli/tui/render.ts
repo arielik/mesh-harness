@@ -1,8 +1,10 @@
 // Pure rendering of the session list (plan §9). No I/O, so it can be snapshot-tested.
 
+import { basename, dirname } from "node:path";
 import { activityLine, age, confirmLine, messageStage, needsLabel, offerLine, renderFleet, SESSION_STAGES, sessionStage, type SessionStage } from "../../core/index.ts";
 import { cell, COLUMNS, cpWidth, DEFAULT_COLUMNS, fitColumns, headerCells, PICKER_FOOTER, statusWidth, textWidth, type ColumnKey, type Picker } from "./columns.ts";
 import type { AideInstruction, AideNotes, AideProposal, AideTurn, AideView } from "../client.ts";
+import type { FolderEntry } from "../new-session.ts";
 import { compareSemver, stripUnsafe, type DebriefSummary, type DecidedView, type FleetView, type Message, type OfferView, type PulseView, type Session, type UpdateInfo } from "../../protocol/index.ts";
 
 /**
@@ -210,7 +212,7 @@ export function render(v: View): string[] {
   if (v.input) footer.push(paint(C.bold, promptLine(v.input.label, v.input.value, v.width)));
   else if (v.confirm) footer.push(paint(C.bold, fit(v.confirm, v.width)));
   // Cut to the width: a wrapped hint line scrolls the title off the screen.
-  else footer.push(paint(C.dim, fit(`${v.killKey ? "x kill · " : ""}⏎ jump · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · ${v.loginKey ? `${LOGIN_KEY} log in · ` : ""}${v.aideKeys ? "t ask aide · T aide · " : ""}q quit`, v.width).trimEnd()));
+  else footer.push(paint(C.dim, fit(`${v.killKey ? "x kill · " : ""}⏎ jump · N new · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · ${v.loginKey ? `${LOGIN_KEY} log in · ` : ""}${v.aideKeys ? "t ask aide · T aide · " : ""}q quit`, v.width).trimEnd()));
   if (failedDeliveries.length) footer.push(paint(C.red, fit(`${failedDeliveries.length} message(s) could not be delivered: ${failedDeliveries.map((m) => m.error ?? "?").slice(0, 2).join("; ")}`, v.width)));
   if (v.status) footer.push(fit(v.status, v.width));
   const slot = noticeSlot(v);
@@ -978,4 +980,84 @@ export function proposedNotice(n: number): string {
 /** REQ-TU-3: the aide panel (`T`). Exactly `height` lines. */
 export function renderAide(v: AideFrame): string[] {
   return aideLayout(v).lines;
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// RL-56 F2: the new-session panel (`N`), a folder picker
+
+/** RL-56: the state of the `N` panel. `hidden`: `entries` were listed with dot-folders. */
+export interface NewPanelState {
+  root: string;
+  dir: string;
+  entries: FolderEntry[];
+  filter: string;
+  cursor: number;
+  error?: string | undefined;
+  hidden?: boolean | undefined;
+}
+
+/** RL-56: a row of the `N` panel: start here (`.`), the parent (`..`), or a subfolder. */
+export type NewPanelRow = { kind: "here"; label: string; path: string } | { kind: "up"; label: ".."; path: string } | { kind: "folder"; label: string; path: string; git: boolean };
+
+export const NEW_FOOTER = "⏎ start · → open · ← up · type to filter · N or Esc back";
+
+/**
+ * RL-56 REQ-NS-2: the rows of the `N` panel. `.` first, `..` unless at `/`, then the entries whose
+ * name contains the filter (case-insensitive); dot-folders only when the filter starts with `.`. Pure.
+ */
+export function newPanelRows(s: Pick<NewPanelState, "dir" | "entries" | "filter">): NewPanelRow[] {
+  const rows: NewPanelRow[] = [{ kind: "here", label: `.  start here (${basename(s.dir) || "/"})`, path: s.dir }];
+  if (s.dir !== "/") rows.push({ kind: "up", label: "..", path: dirname(s.dir) });
+  const f = s.filter.toLowerCase();
+  const hidden = s.filter.startsWith(".");
+  for (const e of s.entries) {
+    if (!hidden && e.name.startsWith(".")) continue;
+    if (f && !e.name.toLowerCase().includes(f)) continue;
+    rows.push({ kind: "folder", label: e.name, path: e.path, git: e.git });
+  }
+  return rows;
+}
+
+/** RL-56: the index of the first folder row (after `.` and `..`), or 0 when there is none. */
+export function firstFolderRow(rows: readonly NewPanelRow[]): number {
+  const i = rows.findIndex((r) => r.kind === "folder");
+  return i < 0 ? 0 : i;
+}
+
+/** A path with the home folder shown as `~`. */
+export function tildePath(p: string, home: string | undefined): string {
+  if (!home || home === "/") return p;
+  if (p === home) return "~";
+  return p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p;
+}
+
+/**
+ * RL-56 F2: the new-session panel of the TUI (`N`): the folder, the filter, the rows (scrolled to keep
+ * the cursor in view). Exactly `height` lines; the footer is the last line, a status the one above it.
+ */
+export function renderNewSession(
+  p: NewPanelState,
+  v: { width: number; height: number; header: string; color: boolean; home?: string | undefined; status?: string | undefined; notice?: string | undefined; login?: string | undefined; aideNotice?: string | undefined; confirm?: string | undefined },
+): string[] {
+  const paint = (code: string, t: string) => (v.color ? `${code}${t}${C.reset}` : t);
+  const head = [v.header, "", clip(`New Claude session in: ${tildePath(p.dir, v.home)}`, v.width), clip(`filter: ${p.filter}▏`, v.width)];
+  const footer = panelFooter(v, NEW_FOOTER);
+  const room = Math.max(0, v.height - footer.length);
+  const rows = newPanelRows(p);
+  const cursor = Math.min(Math.max(0, p.cursor), Math.max(0, rows.length - 1));
+  const rowsRoom = Math.max(1, room - head.length);
+  const first = Math.min(Math.max(0, cursor - rowsRoom + 1), Math.max(0, rows.length - rowsRoom));
+  const nameW = Math.min(40, Math.max(0, ...rows.filter((r) => r.kind === "folder").map((r) => textWidth(r.label))));
+  const shown = rows.slice(first, first + rowsRoom).map((r, j) => {
+    const mark = first + j === cursor ? "› " : "  ";
+    const git = r.kind === "folder" && r.git;
+    const text = git ? `${mark}${r.label.padEnd(nameW)}  ` : `${mark}${r.label}`;
+    const line = clip(text, v.width);
+    const row = git && textWidth(line) + 3 <= v.width ? `${line}${paint(C.dim, "git")}` : line.trimEnd();
+    return first + j === cursor ? paint(C.bold, row) : row;
+  });
+  const body = [...head, ...shown].slice(0, room).map((l, i) => (i < head.length ? clip(l, v.width) : l));
+  while (body.length < room) body.push("");
+  return [...body, ...footer].slice(-Math.max(0, v.height));
 }
