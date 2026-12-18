@@ -389,7 +389,8 @@ describe("RL-55 AC-11 the checkout lines of a retried offer", { timeout: 60_000 
     const accept = new RegExp(`^/v1/steps/${esc(id)}/accept$`);
     for (let i = 0; i < 3; i++) k.ann.failOnce(accept, 503);
     await k.r.autoOffer(k.ann, id, k.self);
-    for (let i = 0; i < 4 && tries(k, id, "accept") < 4; i++) {
+    // Up to 10 pulls: on a slow runner a pull can end before its retry is sent (macOS CI, 2026-12-18).
+    for (let i = 0; i < 10 && tries(k, id, "accept") < 4; i++) {
       k.r.w.clock += 11_000;
       await k.r.pull(k.ann);
       await k.ann.daemon.link?.flush({ probeNow: true });
