@@ -478,4 +478,9 @@ export interface DaemonStatus {
   updateOff?: UpdateCheckOffReason;
   /** RL-33: a release newer than the daemon, when one is known. */
   update?: UpdateInfo;
+  /**
+   * RL-57 D2: the Claude Code installed on the daemon's PATH, as the daemon last read it, and whether
+   * its `--help` lists `--remote-control` (missing from older daemons and before the first read).
+   */
+  claude?: { version: string; remoteControl: boolean };
 }

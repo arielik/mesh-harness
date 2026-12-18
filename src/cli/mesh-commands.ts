@@ -461,9 +461,12 @@ export function doctorCommand(c: CliEnv): Command {
       let v: string | undefined;
       if (claudeWanted) {
         v = await claudeVersion(runner);
+        // RL-57 D7: whether the Claude the daemon finds lists --remote-control (absent: the daemon does not answer or has not read it yet).
+        const dc = config ? await Promise.resolve(config).then((cf) => new DaemonClient(cf).status()).then((s) => s.claude, () => undefined) : undefined;
         if (!v) bad("claude not found on PATH");
         else if (compareVersions(v, MIN_CLAUDE_VERSION) < 0) bad(`claude ${v} is older than ${MIN_CLAUDE_VERSION}; run: claude update`);
-        else ok(`claude ${v}`);
+        else ok(`claude ${v}${dc ? ` (remote control: ${dc.remoteControl ? "yes" : "no"})` : ""}`);
+        if (dc && !dc.remoteControl) warn(`claude ${dc.version} has no --remote-control option: mesh starts sessions without Remote Control; run: claude update`);
         if ((await runner("curl", ["--version"], { timeoutMs: 5_000 })).code === 0) ok("curl");
         else bad("curl not found (the hooks use it)");
         // RL-44 REQ-AD-16: the aide's lines (a `!` line does not fail doctor).
@@ -530,6 +533,9 @@ export function doctorCommand(c: CliEnv): Command {
           const ds = await d.status();
           const old = ds.oldHooks ?? 0;
           if (old > 0) warn(`${old} open session${old === 1 ? "" : "s"} started before the hooks were updated; restart ${old === 1 ? "it" : "them"} (exit, then claude --continue) to pick up the new hooks`);
+          // RL-57 §4.4: sessions on an older Claude Code than the installed one.
+          const outdated = (await d.sessions().catch(() => undefined))?.sessions.filter((s) => s.state !== "ended" && s.claudeOutdated === true).length ?? 0;
+          if (outdated > 0) warn(`${outdated} session${outdated === 1 ? " runs" : "s run"} an older Claude Code: mesh restart --outdated`);
           const oldPlugin = ds.oldPlugin ?? 0;
           // RL-33: a daemon behind this mesh, and a release newer than this mesh.
           if (ds.version === undefined) warn("the daemon is older than 0.1.51; restart it with: mesh upgrade --restart");

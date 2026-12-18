@@ -3,5 +3,6 @@ export { Daemon, DEFAULT_INTERVALS, defaultDeps, type DaemonDeps, type Intervals
 export { MESSAGE_TTL_MS, planDelivery, type DeliveryPlan } from "./delivery.ts";
 export { blobSha, commonDir, findGitDir, findRepoRoot, headCommit, parseRemotes, repoForCwd } from "./git.ts";
 export { writePending, writeTrail } from "./trail.ts";
+export { InstalledClaudeCache, INSTALLED_REFRESH_MS, isOutdated, nodeVersionFs, runningVersion, versionFromExe, versionFromTranscriptTail, type VersionFs } from "./claude-versions.ts";
 export { readCache, UpdateChecker, type UpdateCache, type UpdateOptions } from "./update-check.ts";
 export { AGENT_REPORT_MAX, scanAgents } from "./roster.ts";

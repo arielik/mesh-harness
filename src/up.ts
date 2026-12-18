@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { claudeVersion, listAgents, processRunner, run, stopBackground, stoppedPids, toolShells, wakeBackground, type Runner } from "./claude/index.ts";
 import { installService, loadConfig, parseArgs, pidAlive, reexec as realReexec, upgradeHeld, upgradeLockPath, webRootFor, type Command, type Io } from "./cli/index.ts";
 import { releaseBase } from "./core/index.ts";
-import { Daemon, defaultDeps, type DaemonDeps, type UpdateOptions } from "./daemon/index.ts";
+import { Daemon, defaultDeps, InstalledClaudeCache, nodeVersionFs, type DaemonDeps, type UpdateOptions } from "./daemon/index.ts";
 import { buildHubConfig, startHub, type RunningHub } from "./hub/index.ts";
 import {
   desktopNotify,
@@ -179,6 +179,9 @@ export function upCommand(deps: UpDeps): Command {
           readAideConfig: () => rawAide(p.daemonConfig),
           // RL-45 REQ-AS-2: the Claude the supervised aide runs (`MESH_CLAUDE_BIN`, else `claude`).
           claudeVersion: () => claudeVersion(run, env.MESH_CLAUDE_BIN || "claude"),
+          // RL-57 §4.1: the Claude Code version each session runs and the one installed (same binary).
+          versionFs: nodeVersionFs(),
+          installedClaude: new InstalledClaudeCache({ runner: run, bin: env.MESH_CLAUDE_BIN || "claude" }),
           // RL-45 REQ-AS-11: the supervised aide's tmux window, on the daemon's default tmux server.
           ...aideTmuxDeps(run),
           aideEndGraceMs: 5_000,
