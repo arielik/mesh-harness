@@ -72,6 +72,12 @@ export interface BoxOptions {
   noCredentials?: boolean;
   /** `aidePinWaitMs` (default: the daemon's own, 3 000 ms). */
   pinWaitMs?: number;
+  /**
+   * `hubTimeoutMs`: the real-time limit of one hub call (default: the World's, 500 ms). A test that
+   * holds a hub call (`p.hold`) across several steps sets it longer than the test: else, on a slow
+   * runner, the call times out before the test frees it and the hub never answers it.
+   */
+  hubTimeoutMs?: number;
 }
 
 export class Pk {
@@ -136,6 +142,7 @@ export class Pk {
       aideEndGraceMs: 0,
       shells: (pids: readonly number[]) => new Map(pids.flatMap((p) => (box.shells.has(p) ? [[p, box.shells.get(p) as number] as const] : []))),
       ...(o.pinWaitMs !== undefined ? { aidePinWaitMs: o.pinWaitMs } : {}),
+      ...(o.hubTimeoutMs !== undefined ? { hubTimeoutMs: o.hubTimeoutMs } : {}),
     };
     box.p = await this.w.person("ann", "svc", {
       hostname,

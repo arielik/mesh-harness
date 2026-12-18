@@ -321,7 +321,9 @@ describe("RL-48 AC-4 daemon: the local rule", { timeout: 30_000 }, () => {
 
   it("test_AC4_claim_held_past_aidePinWaitMs_goes_on_and_a_late_409_ends_it_as_a_move", async () => {
     k = await Pk.start();
-    const A = await k.box("desk", { pinWaitMs: 200 });
+    // The claim is held over the bind and the turn below. Only free() ends the hold: the hub call
+    // limit is longer than the test, so a slow runner cannot time the claim out first.
+    const A = await k.box("desk", { pinWaitMs: 200, hubTimeoutMs: 60_000 });
     const B = await k.box("lap");
     let free!: () => void;
     const held = new Promise<void>((ok) => {
@@ -337,6 +339,7 @@ describe("RL-48 AC-4 daemon: the local rule", { timeout: 30_000 }, () => {
     await k.bind(A, 4204);
     await k.until(() => A.p.pastes.some((x) => x.text.includes("what runs?")), "the ask pasted");
     await k.stopHook(A, 4204);
+    await k.until(async () => (await (k as Pk).state(A)).state === "idle", "the aide idle");
     // Meanwhile the second machine claims; then the held claim reaches the hub: 409.
     expect((await k.hubClaim(B)).status).toBe(200);
     A.p.hold = undefined;
