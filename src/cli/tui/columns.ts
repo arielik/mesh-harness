@@ -27,6 +27,7 @@ export const COLUMN_KEYS = [
   "shells",
   "kind",
   "agent",
+  "claude",
   "pid",
   "sid",
 ] as const;
@@ -115,9 +116,17 @@ export const COLUMNS: Readonly<Record<ColumnKey, Column>> = {
   shells: { key: "shells", header: "SH", width: 2, right: true, about: "Bash commands that run now", cell: (s) => (s.shells ? String(s.shells) : "") },
   kind: { key: "kind", header: "KIND", width: 11, about: "interactive, background, print", cell: (s) => (s.bgId ? `bg ${s.bgId}` : s.kind) },
   agent: { key: "agent", header: "AGENT", width: 8, about: "claude or opencode", cell: (s) => s.agent ?? "claude" },
+  // RL-57 REQ-V-6: the Claude Code build the session runs; `↑` when a newer one is installed.
+  claude: { key: "claude", header: "CLAUDE", width: 9, about: "the Claude Code version it runs (↑: a newer one is installed)", cell: (s) => claudeCell(s) },
   pid: { key: "pid", header: "PID", width: 7, right: true, about: "the process id", cell: (s) => n0(s.pid) },
   sid: { key: "sid", header: "SID", width: 8, about: "the mesh session id (start)", cell: (s) => s.sid.slice(0, 8) },
 };
+
+/** RL-57 REQ-V-6: the CLAUDE cell: the running version, `↑` when outdated, `—` when unknown. */
+export function claudeCell(s: Pick<Session, "claudeVersion" | "claudeOutdated">): string {
+  if (!s.claudeVersion) return "—";
+  return s.claudeOutdated ? `${s.claudeVersion}↑` : s.claudeVersion;
+}
 
 /** Terminal columns of one code point: 0 for combining marks and joiners, 2 for wide and emoji, else 1. */
 export function cpWidth(cp: number): number {
