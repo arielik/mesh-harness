@@ -1,5 +1,5 @@
 // The columns of the session list: fixed widths, chosen like `ps -o` (`mesh --columns`, the `c`
-// picker, ~/.config/mesh/tui.json). STATUS is the one column that takes the free width.
+// picker, ~/.config/mesh/tui.json). STATUS takes the free width; NAME grows into it on wide rows (columnWidths).
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -249,15 +249,55 @@ export function fitColumns(keys: readonly ColumnKey[], width: number, indent: nu
   return cols;
 }
 
-/** The width STATUS gets in a row of `width` characters. */
-export function statusWidth(keys: readonly ColumnKey[], width: number, indent: number): number {
-  const fixed = keys.reduce((n, k) => n + (k === "status" ? 0 : COLUMNS[k].width), 0);
-  return Math.max(0, width - indent - fixed - 2 * (keys.length - 1));
+/** RL-59 NAME width: the widest NAME gets when the row has spare width (its minimum is COLUMNS.name.width). */
+export const NAME_MAX = 28;
+/** RL-59 NAME width: NAME takes width from STATUS only while STATUS keeps at least this many columns. */
+export const NAME_STATUS_KEEP = 60;
+
+/** The width of each column of a row. */
+export type ColumnWidths = Readonly<Partial<Record<ColumnKey, number>>>;
+
+/**
+ * The widths of the columns `keys` in a row of `rowWidth` characters (row indent included): every column its
+ * fixed width, STATUS the rest. RL-59: NAME grows from its minimum up to NAME_MAX, never wider than
+ * `longestName` (the widest NAME cell to show), taking width from STATUS only while STATUS keeps
+ * NAME_STATUS_KEEP columns. Narrow rows and short names get exactly the fixed widths.
+ */
+export function columnWidths(keys: readonly ColumnKey[], rowWidth: number, indent: number, longestName = 0): Record<ColumnKey, number> {
+  const out = {} as Record<ColumnKey, number>;
+  let fixed = 0;
+  for (const k of keys) {
+    if (k === "status") continue;
+    out[k] = COLUMNS[k].width;
+    fixed += COLUMNS[k].width;
+  }
+  let status = Math.max(0, rowWidth - indent - fixed - 2 * (keys.length - 1));
+  if (keys.includes("name") && keys.includes("status")) {
+    const min = COLUMNS.name.width;
+    const grow = Math.max(0, Math.min(NAME_MAX - min, longestName - min, status - NAME_STATUS_KEEP));
+    out.name = min + grow;
+    status -= grow;
+  }
+  out.status = status;
+  return out;
 }
 
-/** The header line of the list (no indent). */
-export function headerCells(keys: readonly ColumnKey[], statusW: number): string {
-  return keys.map((k) => (k === "status" ? cell(COLUMNS[k].header, statusW) : cell(COLUMNS[k].header, COLUMNS[k].width, COLUMNS[k].right))).join("  ");
+/** RL-59: the widest NAME cell of `sessions` (REPO shown or not changes what NAME shows). */
+export function longestName(sessions: readonly Session[], repoShown: boolean): number {
+  let w = 0;
+  for (const s of sessions) w = Math.max(w, textWidth(COLUMNS.name.cell(s, { now: 0, pending: 0, detail: "", repoShown })));
+  return w;
+}
+
+/** The width STATUS gets in a row of `width` characters (NAME grown to `longest` where there is room). */
+export function statusWidth(keys: readonly ColumnKey[], width: number, indent: number, longest = 0): number {
+  return columnWidths(keys, width, indent, longest).status ?? 0;
+}
+
+/** The header line of the list (no indent); `widths`: the STATUS width, or every column's width (columnWidths). */
+export function headerCells(keys: readonly ColumnKey[], widths: number | ColumnWidths): string {
+  const w = (k: ColumnKey) => (typeof widths === "number" ? (k === "status" ? widths : COLUMNS[k].width) : (widths[k] ?? COLUMNS[k].width));
+  return keys.map((k) => cell(COLUMNS[k].header, w(k), k === "status" ? false : COLUMNS[k].right)).join("  ");
 }
 
 // ---------------------------------------------------------------------------------------------

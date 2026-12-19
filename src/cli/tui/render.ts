@@ -2,7 +2,7 @@
 
 import { basename, dirname } from "node:path";
 import { activityLine, age, confirmLine, messageStage, needsLabel, offerLine, renderFleet, SESSION_STAGES, sessionLabel, sessionStage, type SessionStage } from "../../core/index.ts";
-import { cell, COLUMNS, cpWidth, ctxPercent, DEFAULT_COLUMNS, fitColumns, headerCells, PICKER_FOOTER, statusWidth, textWidth, type ColumnKey, type Picker } from "./columns.ts";
+import { cell, columnWidths, COLUMNS, cpWidth, ctxPercent, DEFAULT_COLUMNS, fitColumns, headerCells, longestName, PICKER_FOOTER, textWidth, type ColumnKey, type ColumnWidths, type Picker } from "./columns.ts";
 import { createTheme, type IconName, type Theme } from "./theme.ts";
 import type { AideInstruction, AideNotes, AideProposal, AideTurn, AideView } from "../client.ts";
 import type { FolderEntry } from "../new-session.ts";
@@ -194,21 +194,32 @@ export function forYouView(r: ForYouRow): { icon: IconName; name: string; text: 
   return { icon: r.icon ?? (r.kind !== undefined ? KIND_ICON[r.kind] : undefined) ?? "decision", name: r.name ?? r.key, text: r.text ?? r.label ?? r.key };
 }
 
-/** The column where AGE ends in the list (the FOR YOU rows put their age there), else the width. */
-function ageEnd(v: View): number {
+/**
+ * The columns of the list at the view's width and the width of each (RL-59: NAME grows to the longest name of
+ * the sessions, all of them so a find does not move the columns; STATUS gets the rest). The FOR YOU rows use the
+ * same NAME width, so their columns line up with the sessions'.
+ */
+export function listColumns(v: Pick<View, "columns" | "width" | "sessions">): { keys: ColumnKey[]; widths: Record<ColumnKey, number> } {
   const keys = fitColumns(v.columns ?? DEFAULT_COLUMNS, v.width, INDENT);
-  const head = headerCells(keys, statusWidth(keys, v.width, INDENT));
+  return { keys, widths: columnWidths(keys, v.width, INDENT, longestName(v.sessions, keys.includes("repo"))) };
+}
+
+/** The column where AGE ends in the list (the FOR YOU rows put their age there), else the width. */
+function ageEnd(keys: readonly ColumnKey[], widths: ColumnWidths, width: number): number {
+  const head = headerCells(keys, widths);
   const i = head.indexOf("AGE");
-  return i < 0 ? v.width : INDENT + i + 3;
+  return i < 0 ? width : INDENT + i + 3;
 }
 
 /** One FOR YOU row: cursor mark, icon, NAME, the text, the age at the AGE column. Exactly `width` columns. */
 export function forYouLine(row: ForYouRow, selected: boolean, v: View, th: Theme): string {
   const r = { ...row, ...forYouView(row) };
-  const end = Math.min(v.width, ageEnd(v));
+  const { keys, widths } = listColumns(v);
+  const nameW = widths.name ?? COLUMNS.name.width;
+  const end = Math.min(v.width, ageEnd(keys, widths, v.width));
   const ago = r.at === undefined ? "" : age(Math.max(0, v.now - r.at));
-  const textW = Math.max(0, end - 4 - 12 - 6);
-  const plain = `${selected ? th.glyph("cursor") : " "} ${th.glyph(r.icon)} ${cell(r.name, 10)}  ${cell(cleanLine(r.text), textW)}${cell(ago, 6, true)}`;
+  const textW = Math.max(0, end - 4 - (nameW + 2) - 6);
+  const plain = `${selected ? th.glyph("cursor") : " "} ${th.glyph(r.icon)} ${cell(r.name, nameW)}  ${cell(cleanLine(r.text), textW)}${cell(ago, 6, true)}`;
   const line = cell(plain, v.width);
   if (selected) return th.selected(line, v.width);
   const g = th.glyph(r.icon);
@@ -239,7 +250,7 @@ export function rowCells(
   s: Session,
   keys: readonly ColumnKey[],
   statusW: number,
-  o: { now: number; pending: number; home?: string | undefined; ctx?: "percent" | "tokens" | undefined; ctxWindow?: Readonly<Record<string, number>> | undefined },
+  o: { now: number; pending: number; home?: string | undefined; ctx?: "percent" | "tokens" | undefined; ctxWindow?: Readonly<Record<string, number>> | undefined; widths?: ColumnWidths | undefined },
 ): string[] {
   // What a hidden column would show goes at the start of STATUS, so nothing is lost.
   const marks = [
@@ -252,8 +263,9 @@ export function rowCells(
   return keys.map((k) => {
     const col = COLUMNS[k];
     if (k === "status") return statusW === Infinity ? col.cell(s, input) : cell(col.cell(s, input), statusW);
-    if (k === "age") return cell(age(since(s, o.now)), col.width, true);
-    return cell(col.cell(s, input), col.width, col.right, k === "dir");
+    const w = o.widths?.[k] ?? col.width;
+    if (k === "age") return cell(age(since(s, o.now)), w, true);
+    return cell(col.cell(s, input), w, col.right, k === "dir");
   });
 }
 
@@ -449,9 +461,9 @@ export function renderList(v: View): ListFrame {
   const fy = v.forYou ? findForYou(v.forYou, v.find) : [];
   if (all.length === 0) lines.push("  No Claude Code sessions yet. Start one with `claude` or `mesh run <repo>`.");
   else if (list.length === 0) lines.push(fit(`  No session matches "${v.find ?? ""}" (name, repo, step, label).`, v.width).trimEnd());
-  const keys = fitColumns(v.columns ?? DEFAULT_COLUMNS, v.width, INDENT);
-  const statusW = statusWidth(keys, v.width, INDENT);
-  if (list.length) lines.push(th.dim(fit(`${" ".repeat(INDENT)}${headerCells(keys, statusW)}`, v.width).trimEnd()));
+  const { keys, widths } = listColumns(v);
+  const statusW = widths.status ?? 0;
+  if (list.length) lines.push(th.dim(fit(`${" ".repeat(INDENT)}${headerCells(keys, widths)}`, v.width).trimEnd()));
 
   // The items of the scrolled part: group heads, rows, a gap between groups. Cheap: no cell is built here.
   const items: Item[] = [];
@@ -498,7 +510,7 @@ export function renderList(v: View): ListFrame {
     lines.push(th.dim(`  ↑ ${vp.above} more ${vp.above === 1 ? "line" : "lines"}`));
     sidAt.push(undefined);
   }
-  const rowOpts = { now: v.now, home: v.home, ctx: v.ctx ?? "percent", ctxWindow: v.ctxWindow };
+  const rowOpts = { now: v.now, home: v.home, ctx: v.ctx ?? "percent", ctxWindow: v.ctxWindow, widths };
   for (let i = vp.top; i < vp.top + vp.shown; i++) {
     const it = items[i] as Item;
     if (it.k === "gap") lines.push("");
@@ -555,7 +567,7 @@ function sessionRow(
   selected: boolean,
   keys: readonly ColumnKey[],
   statusW: number,
-  o: { now: number; pending: number; home?: string | undefined; ctx: "percent" | "tokens"; ctxWindow?: Readonly<Record<string, number>> | undefined; unread?: boolean },
+  o: { now: number; pending: number; home?: string | undefined; ctx: "percent" | "tokens"; ctxWindow?: Readonly<Record<string, number>> | undefined; unread?: boolean; widths?: ColumnWidths | undefined },
   width: number,
   th: Theme,
 ): string {
