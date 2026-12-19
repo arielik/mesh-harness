@@ -128,6 +128,8 @@ export const MESH_ENV_RESERVED = [
   // RL-57 D7: turns Remote Control off for the sessions mesh starts.
   "MESH_REMOTE_CONTROL",
   "MESH_TUI_TMUX",
+  // RL-58 WP5: the tmux key for mesh jump --next (off: none).
+  "MESH_NEXT_KEY",
 ] as const;
 const ENV_RESERVED_PREFIXES = ["MESH_HUB_", "CLAUDE_", "ANTHROPIC_", "GIT_", "LD_", "DYLD_"] as const;
 const ENV_RESERVED = new Set<string>([

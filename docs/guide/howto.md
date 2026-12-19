@@ -70,6 +70,12 @@ none. When the terminal is narrow, columns drop from the right; NAME, STATUS and
 - **⏎** jumps to the session's tmux pane. Inside tmux, `prefix + m` brings you back to the list.
   A headless run of this machine has no pane: ⏎ opens its read-only watch view (`q` goes back;
   `mesh watch <step>` from a shell, see [watch a headless run](concepts.md#watch-a-headless-run)).
+- **`prefix + J`** (or `mesh jump --next` from a shell) goes to the pane of the next session that
+  waits on you (permission, question, input), the one that has waited longest first; from that pane
+  it goes on to the next and wraps around. When `mesh` or `mesh run` sets up the tmux session `mesh`,
+  it binds `J` on that tmux server only when `J` is free there (it never replaces your binding and
+  refreshes only its own). `MESH_NEXT_KEY=K` picks another key, `MESH_NEXT_KEY=off` none; to bind it
+  yourself: `bind-key J run-shell -b "mesh jump --next --from '#{pane_id}' --client '#{client_name}'"`.
   A Claude stopped with Ctrl+Z shows as `suspended (Ctrl+Z) in %N`: its pane shows whatever runs in
   that shell now, so ⏎ tells you to run `fg` there instead of jumping, and mesh types nothing into it.
 - **N** (shift-n; `n` still looks for a next step) starts a new Claude Code session. A picker opens at

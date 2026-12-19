@@ -1,0 +1,70 @@
+// RL-58 WP5: `mesh jump --next`: go to the pane of the next session that waits on you
+// (docs/analysis/2026-12-19-tui-redesign-v2.md, N1). The order is core/waiting.ts; the tmux key
+// (`prefix + J` in the mesh tmux session, see tui-tmux.ts) runs it with --from and --client.
+
+import { needsLabel } from "../core/session-state.ts";
+import { nextWaiting, waitingOrder, type WaitingEntry } from "../core/waiting.ts";
+import { displayMessage, jumpToPane, serverFromEnv, type TmuxOpts } from "../mux/index.ts";
+import type { Session } from "../protocol/index.ts";
+import { DaemonClient } from "./client.ts";
+import { type CliEnv, loadConfig, parseArgs } from "./context.ts";
+import { whoOf } from "./tui/render.ts";
+import { jump } from "./tui/tui.ts";
+
+export const JUMP_USAGE = "usage: mesh jump <session> | mesh jump --next [--from PANE] [--client NAME]";
+
+/** What `mesh jump --next` says when nothing waits on you. */
+export const NOTHING_WAITS = "nothing waits on you";
+
+/** "name (waits for permission)" style text for an entry. */
+export function entryText(e: WaitingEntry): string {
+  if (e.tier === "foryou") return e.item.label ?? e.key;
+  const what = e.tier === "needs" ? needsLabel(e.session) : "finished";
+  return `${whoOf(e.session)}: ${what}`;
+}
+
+export interface JumpNextDeps {
+  /** The live sessions (default: the daemon's /local/sessions). */
+  sessions?: () => Promise<readonly Session[]>;
+}
+
+/**
+ * `mesh jump --next`. --from PANE: the pane you are in (default $TMUX_PANE); the next entry after the
+ * session in that pane is chosen, so pressing the key again cycles. --client NAME: the tmux client to
+ * switch (the key passes #{client_name}); lines then go to that client's status line, and the exit
+ * code is 0 so tmux shows no "returned 1" pane.
+ */
+export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNextDeps = {}): Promise<number> {
+  const a = parseArgs(args, ["from", "client"]);
+  const from = a.str("from") ?? c.env.TMUX_PANE;
+  const tmuxClient = a.str("client");
+  const server = serverFromEnv(c.env.TMUX);
+  const t: TmuxOpts = { ...(server ?? {}), ...(c.runner ? { runner: c.runner } : {}) };
+  const say = async (ok: boolean, text: string): Promise<number> => {
+    if (tmuxClient && (await displayMessage(tmuxClient, `mesh: ${text}`, t))) return 0;
+    (ok ? c.io.out : c.io.err)(text);
+    return tmuxClient ? 0 : ok ? 0 : 1;
+  };
+  let sessions: readonly Session[];
+  try {
+    sessions = deps.sessions ? await deps.sessions() : (await new DaemonClient(loadConfig(c.paths)).sessions()).sessions;
+  } catch (e) {
+    return say(false, `could not read the sessions: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  // Only sessions on this tmux server (or of unknown server) can be jumped to from here.
+  const reachable = sessions.filter((s) => s.state !== "ended" && !(server?.socketPath && s.tmuxSocket && s.tmuxSocket !== server.socketPath));
+  // The unread tier needs the seen file of RL-58 T2; until then --next walks the sessions that need you.
+  const list = waitingOrder({ sessions: reachable });
+  const here = from ? reachable.find((s) => s.pane === from)?.sid : undefined;
+  const target = nextWaiting(list, here);
+  if (!target || target.tier === "foryou") return say(true, NOTHING_WAITS);
+  const more = list.length - 1;
+  if (target.key === here) return say(true, `only this session waits on you (${entryText(target)})`);
+  const s = target.session;
+  const r =
+    tmuxClient && s.pane && s.kind !== "background"
+      ? await jumpToPane(s.pane, t, tmuxClient).then((x) => (x.ok ? { ok: true, message: "" } : { ok: false, message: `could not switch to ${s.pane} (tmux: ${x.error})` }))
+      : await jump(s, c.env, undefined, undefined, c.runner);
+  if (!r.ok) return say(false, r.message || `could not jump to ${whoOf(s)}`);
+  return say(true, `${entryText(target)}${more > 0 ? ` · ${more} more wait` : ""}`);
+}
