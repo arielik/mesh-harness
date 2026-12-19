@@ -181,6 +181,7 @@ export function upCommand(deps: UpDeps): Command {
           claudeVersion: () => claudeVersion(run, env.MESH_CLAUDE_BIN || "claude"),
           // RL-57 §4.1: the Claude Code version each session runs and the one installed (same binary).
           versionFs: nodeVersionFs(),
+          claudeSessionsDir: join(p.claudeConfigDir, "sessions"),
           installedClaude: new InstalledClaudeCache({ runner: run, bin: env.MESH_CLAUDE_BIN || "claude" }),
           // RL-45 REQ-AS-11: the supervised aide's tmux window, on the daemon's default tmux server.
           ...aideTmuxDeps(run),

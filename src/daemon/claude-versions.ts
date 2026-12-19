@@ -1,8 +1,8 @@
 // RL-57: the Claude Code version each session runs and the one installed (plan
 // docs/plans/2026-12-18-claude-restart-rc.md §3 D1–D3, §4.1). Pure where possible: file access goes
 // through `VersionFs`, the `--version`/`--help` calls through a `Runner`.
-import { closeSync, fstatSync, openSync, readlinkSync, readSync } from "node:fs";
-import { basename } from "node:path";
+import { closeSync, fstatSync, openSync, readFileSync, readlinkSync, readSync } from "node:fs";
+import { basename, join } from "node:path";
 import { claudeVersion, compareVersions, helpListsRemoteControl, type Runner } from "../claude/index.ts";
 import type { InstalledClaude } from "../protocol/index.ts";
 
@@ -20,6 +20,8 @@ export interface VersionFs {
   readlink(path: string): string | undefined;
   /** The last `bytes` of a file as UTF-8, or undefined when it cannot be read. */
   tail(path: string, bytes: number): string | undefined;
+  /** A whole small file as UTF-8, or undefined when it cannot be read (Remote Control: `sessions/<pid>.json`). */
+  read?(path: string): string | undefined;
 }
 
 /** The real file access (node:fs; `tail` like daemon.ts `readTail`). */
@@ -28,6 +30,13 @@ export function nodeVersionFs(): VersionFs {
     readlink(path) {
       try {
         return readlinkSync(path);
+      } catch {
+        return undefined;
+      }
+    },
+    read(path) {
+      try {
+        return readFileSync(path, "utf8");
       } catch {
         return undefined;
       }
@@ -97,6 +106,29 @@ export function readRunningVersion(pid: number | undefined, transcriptPath: stri
   const text = fs.tail(transcriptPath, TRANSCRIPT_TAIL_BYTES);
   const v = text === undefined ? undefined : versionFromTranscriptTail(text);
   return v === undefined ? undefined : { version: v, from: "transcript" };
+}
+
+/**
+ * Remote Control of a running Claude Code: `<claude config dir>/sessions/<pid>.json` (Claude Code's own
+ * file per process) has a `bridgeSessionId` while Remote Control is connected; `/remote-control` →
+ * Disconnect removes it (checked on 2.1.353). Undefined when the file is missing or does not parse
+ * (an older Claude Code, another config folder, a gone pid). It is Claude Code's internal file, not a
+ * documented interface: unknown is shown as unknown, never as off.
+ */
+export function remoteControlOf(pid: number | undefined, sessionsDir: string | undefined, fs: Pick<VersionFs, "read">): boolean | undefined {
+  if (pid === undefined || pid <= 0 || !sessionsDir || !fs.read) return undefined;
+  const text = fs.read(join(sessionsDir, `${pid}.json`));
+  if (text === undefined) return undefined;
+  let j: unknown;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof j !== "object" || j === null) return undefined;
+  const o = j as { pid?: unknown; bridgeSessionId?: unknown };
+  if (o.pid !== undefined && o.pid !== pid) return undefined;
+  return typeof o.bridgeSessionId === "string" && o.bridgeSessionId !== "";
 }
 
 /** D3: a known running version older than a known installed one. Unknown is never outdated. */

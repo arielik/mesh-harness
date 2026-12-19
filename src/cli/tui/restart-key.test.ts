@@ -160,7 +160,7 @@ describe("RL-57 REQ-V-6 the CLAUDE column", () => {
     expect(COLUMN_KEYS).toContain("claude");
     expect(COLUMNS.claude.header).toBe("CLAUDE");
     expect(COLUMNS.claude.width).toBeGreaterThanOrEqual("2.1.352↑".length);
-    expect(DEFAULT_COLUMNS).not.toContain("claude");
+    expect(DEFAULT_COLUMNS).toContain("claude");
     expect(parseColumns("name,claude")).toEqual(["name", "claude", "status"]);
     expect(openPicker(DEFAULT_COLUMNS).order).toContain("claude");
   });

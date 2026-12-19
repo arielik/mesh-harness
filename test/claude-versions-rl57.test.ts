@@ -13,6 +13,7 @@ import {
   InstalledClaudeCache,
   isOutdated,
   nodeVersionFs,
+  remoteControlOf,
   runningVersion,
   versionFromExe,
   versionFromTranscriptTail,
@@ -221,7 +222,7 @@ function fakeInstalled(first: InstalledClaude | undefined) {
   return { s, handle };
 }
 
-async function daemonWith(o: { config?: DaemonConfig; fs: VersionFs; installed: NonNullable<DaemonDeps["installedClaude"]> | undefined; agents: () => AgentEntry[]; log?: string[] }) {
+async function daemonWith(o: { config?: DaemonConfig; fs: VersionFs; sessionsDir?: string; installed: NonNullable<DaemonDeps["installedClaude"]> | undefined; agents: () => AgentEntry[]; log?: string[] }) {
   const store = await DaemonStore.open(":memory:");
   const config = o.config ?? ({ port: 0, key: "k".repeat(32), notify: false, workspaceRoots: [], autopilot: "off", shareSessions: "steps", accept: ["self"], assignments: "deliver", remoteStop: false, teamOffers: false, updateCheck: false, tuiTmux: true, claudeRemoteControl: true } as DaemonConfig);
   const daemon = new Daemon({
@@ -239,6 +240,7 @@ async function daemonWith(o: { config?: DaemonConfig; fs: VersionFs; installed: 
       mtime: () => undefined,
       tail: () => undefined,
       versionFs: o.fs,
+      ...(o.sessionsDir ? { claudeSessionsDir: o.sessionsDir } : {}),
       ...(o.installed ? { installedClaude: o.installed } : {}),
     }),
     intervals: { reconcileMs: 0, transcriptMs: 0, tickMs: 0, deliveryMs: 0 },
@@ -460,5 +462,59 @@ describe("RL-57 restart log route (plan §4.3)", () => {
     await expect(client.restartLog("s-aaaa1111", "nonsense" as never)).rejects.toThrow();
     await expect(client.restartLog("s 1; rm", "ok")).rejects.toThrow();
     expect(log.filter((l) => l.startsWith("restart "))).toHaveLength(2);
+  });
+});
+
+// ---------- Remote Control per session (the RC column) ----------
+
+describe("Remote Control per session", () => {
+  const DIR = "/home/u/.claude/sessions";
+  const rec = (pid: number, extra: Record<string, unknown> = {}) => JSON.stringify({ pid, sessionId: "x", kind: "interactive", ...extra });
+
+  it("test_RC_reads_bridgeSessionId_from_the_sessions_file", () => {
+    const files: Record<string, string> = {
+      [`${DIR}/11.json`]: rec(11, { bridgeSessionId: "session_01abc" }),
+      [`${DIR}/12.json`]: rec(12),
+      [`${DIR}/13.json`]: "{not json",
+      [`${DIR}/14.json`]: rec(99, { bridgeSessionId: "session_01abc" }),
+      [`${DIR}/15.json`]: rec(15, { bridgeSessionId: "" }),
+    };
+    const fs = { read: (p: string) => files[p] };
+    expect(remoteControlOf(11, DIR, fs)).toBe(true);
+    expect(remoteControlOf(12, DIR, fs)).toBe(false);
+    expect(remoteControlOf(15, DIR, fs)).toBe(false);
+    // Unknown, never off: a missing or broken file, a record of another pid, no pid, no folder.
+    expect(remoteControlOf(13, DIR, fs)).toBeUndefined();
+    expect(remoteControlOf(14, DIR, fs)).toBeUndefined();
+    expect(remoteControlOf(16, DIR, fs)).toBeUndefined();
+    expect(remoteControlOf(undefined, DIR, fs)).toBeUndefined();
+    expect(remoteControlOf(11, undefined, fs)).toBeUndefined();
+    expect(remoteControlOf(11, DIR, {})).toBeUndefined();
+  });
+
+  it("test_RC_daemon_follows_remote_control_on_and_off", async () => {
+    const files: Record<string, string> = { [`${DIR}/501.json`]: rec(501, { bridgeSessionId: "session_01abc" }) };
+    const fs = { ...fakeFs({ "/proc/501/exe": "/v/versions/2.1.352", "/proc/502/exe": "/v/versions/2.1.352" }), read: (p: string) => files[p] };
+    const inst = fakeInstalled({ version: "2.1.352", remoteControl: true, checkedAt: 1 });
+    const d = await daemonWith({ fs, sessionsDir: DIR, installed: inst.handle, agents: () => [entry(501, SID), entry(502, SID2)] });
+    await d.reconcile();
+    expect(bySid(d).get(SID)?.remoteControl).toBe(true);
+    // No file for 502: unknown.
+    expect(bySid(d).get(SID2)).not.toHaveProperty("remoteControl");
+    // /remote-control → Disconnect: the field goes from the file, the session shows off.
+    files[`${DIR}/501.json`] = rec(501);
+    await d.reconcile();
+    expect(bySid(d).get(SID)?.remoteControl).toBe(false);
+    // And on again.
+    files[`${DIR}/501.json`] = rec(501, { bridgeSessionId: "session_01def" });
+    await d.reconcile();
+    expect(bySid(d).get(SID)?.remoteControl).toBe(true);
+  });
+
+  it("test_RC_unknown_without_the_sessions_folder", async () => {
+    const fs = { ...fakeFs({ "/proc/601/exe": "/v/versions/2.1.352" }), read: () => rec(601, { bridgeSessionId: "s" }) };
+    const d = await daemonWith({ fs, installed: undefined, agents: () => [entry(601, SID)] });
+    await d.reconcile();
+    expect(bySid(d).get(SID)).not.toHaveProperty("remoteControl");
   });
 });

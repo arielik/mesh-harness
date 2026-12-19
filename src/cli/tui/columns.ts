@@ -28,13 +28,14 @@ export const COLUMN_KEYS = [
   "kind",
   "agent",
   "claude",
+  "rc",
   "pid",
   "sid",
 ] as const;
 export type ColumnKey = (typeof COLUMN_KEYS)[number];
 
 /** The columns of a plain `mesh`. */
-export const DEFAULT_COLUMNS: readonly ColumnKey[] = ["name", "repo", "status", "ctx", "age"];
+export const DEFAULT_COLUMNS: readonly ColumnKey[] = ["name", "repo", "status", "ctx", "claude", "age"];
 
 /** Columns that stay when the terminal is too narrow for all of them. */
 const KEEP: ReadonlySet<ColumnKey> = new Set(["name", "status", "age"]);
@@ -118,6 +119,7 @@ export const COLUMNS: Readonly<Record<ColumnKey, Column>> = {
   agent: { key: "agent", header: "AGENT", width: 8, about: "claude or opencode", cell: (s) => s.agent ?? "claude" },
   // RL-57 REQ-V-6: the Claude Code build the session runs; `↑` when a newer one is installed.
   claude: { key: "claude", header: "CLAUDE", width: 9, about: "the Claude Code version it runs (↑: a newer one is installed)", cell: (s) => claudeCell(s) },
+  rc: { key: "rc", header: "RC", width: 3, about: "Remote Control: on, off, or — when unknown", cell: (s) => rcCell(s) },
   pid: { key: "pid", header: "PID", width: 7, right: true, about: "the process id", cell: (s) => n0(s.pid) },
   sid: { key: "sid", header: "SID", width: 8, about: "the mesh session id (start)", cell: (s) => s.sid.slice(0, 8) },
 };
@@ -126,6 +128,12 @@ export const COLUMNS: Readonly<Record<ColumnKey, Column>> = {
 export function claudeCell(s: Pick<Session, "claudeVersion" | "claudeOutdated">): string {
   if (!s.claudeVersion) return "—";
   return s.claudeOutdated ? `${s.claudeVersion}↑` : s.claudeVersion;
+}
+
+/** The RC cell: `on` while Remote Control is connected, `off` when Claude Code says it is not, `—` when unknown or ended. */
+export function rcCell(s: Pick<Session, "remoteControl" | "state">): string {
+  if (s.state === "ended" || s.remoteControl === undefined) return "—";
+  return s.remoteControl ? "on" : "off";
 }
 
 /** Terminal columns of one code point: 0 for combining marks and joiners, 2 for wide and emoji, else 1. */

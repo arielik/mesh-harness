@@ -168,6 +168,12 @@ export const Session = z.object({
    * running version or the installed one is unknown. Local to the daemon: never synced to the hub.
    */
   claudeOutdated: z.boolean().optional(),
+  /**
+   * Remote Control is connected on this session (Claude Code's `sessions/<pid>.json` has a
+   * `bridgeSessionId`); false when that file says it is not; absent when unknown. Local to the daemon:
+   * never synced to the hub.
+   */
+  remoteControl: z.boolean().optional(),
 });
 export type Session = z.infer<typeof Session>;
 

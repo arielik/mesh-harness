@@ -149,7 +149,7 @@ import { AideHost, NOT_FOR_AIDE } from "./aide.ts";
 import { AideSupervisor, inSession } from "./aide-supervisor.ts";
 import { AidePinClient } from "./aide-pin.ts";
 import { HttpError } from "./http-error.ts";
-import { isOutdated, readRunningVersion, type InstalledClaudeCache, type VersionFs } from "./claude-versions.ts";
+import { isOutdated, readRunningVersion, remoteControlOf, type InstalledClaudeCache, type VersionFs } from "./claude-versions.ts";
 import { AideProposals, NextReadError, OfflineBeforeSend } from "./aide-proposals.ts";
 import { AideDigests } from "./aide-digest.ts";
 
@@ -178,6 +178,11 @@ export interface DaemonDeps {
    * transcript's end). Without it the daemon reads no versions (src/up.ts gives the real one).
    */
   versionFs?: VersionFs;
+  /**
+   * Claude Code's `sessions` folder (`<claude config dir>/sessions`): the RC column reads
+   * `<pid>.json` there through `versionFs.read`. Without it Remote Control is unknown.
+   */
+  claudeSessionsDir?: string;
   /** RL-57 D2: the installed Claude Code, cached (src/up.ts: `MESH_CLAUDE_BIN`, else `claude`, on the daemon's PATH). */
   installedClaude?: Pick<InstalledClaudeCache, "current" | "due" | "refresh" | "noteRunning">;
   /** Claude Code's own records of a subagent, and of workflow runs since a time (backfill). */
@@ -2692,7 +2697,9 @@ export class Daemon {
         this.versionReadKey.set(s.sid, read?.from === "exe" ? base : withMtime);
       }
       const patch = this.versionPatch(s, version, installed);
-      if (patch) patches.set(s.sid, patch);
+      // Remote Control can be turned on or off at any time (`/remote-control`): read each pass.
+      const rc = remoteControlOf(s.pid, this.deps.claudeSessionsDir, fs);
+      if (patch || rc !== s.remoteControl) patches.set(s.sid, { ...(patch ?? {}), remoteControl: rc });
     }
     this.applyVersionPatches(patches);
     if (inst && (newer || inst.due(this.deps.now()))) void this.refreshClaude().catch((e) => this.deps.log(`claude version: ${String(e)}`));
@@ -2737,6 +2744,7 @@ export class Daemon {
       const s: Session = { ...x, ...p };
       if (s.claudeVersion === undefined) delete s.claudeVersion;
       if (s.claudeOutdated === undefined) delete s.claudeOutdated;
+      if (s.remoteControl === undefined) delete s.remoteControl;
       return s;
     });
     this.commit({ sessions, changed: [...patches.keys()] });

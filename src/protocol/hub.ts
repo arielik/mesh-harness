@@ -79,7 +79,7 @@ export const SyncRequest = z.object({
    * when the machine shares them (`shareSessions` `me` or `all`); otherwise those stay private (Q5).
    */
   // RL-57 D4: the Claude version fields are local to the daemon; the hub drops them (no hub schema change).
-  sessions: z.array(Session.omit({ claudeVersion: true, claudeOutdated: true })).max(200).default([]),
+  sessions: z.array(Session.omit({ claudeVersion: true, claudeOutdated: true, remoteControl: true })).max(200).default([]),
   /** Session counts by state for the whole machine. */
   counts: z.record(z.string(), z.number().int()).default({}),
   /**
