@@ -15,7 +15,9 @@ import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, 
 import { createKeyQueue, createKeyReader, isPaste, PASTE_OFF, PASTE_ON, pasteText } from "./keys.ts";
 import { isMouse, MOUSE_OFF, MOUSE_ON, parseMouse, type MouseEvent } from "./mouse.ts";
 import { renderKeys, renderSettings } from "./overlays.ts";
-import { Screen, statsEnabled, visibleWidth } from "./screen.ts";
+import { AIDE_TYPING_HINTS, AideLineTurns, aideLineState, renderAideLine, renderAidePrompt } from "./aideline.ts";
+import { ActivityPoller, composeLayout, drawnLayout, nextLayout, PreviewPoller, previewVersion, type ForYouRow } from "./layouts.ts";
+import { Screen, statsEnabled, visibleWidth, type Region } from "./screen.ts";
 import { DEFAULT_SETTINGS, settingsKey, type Layout, type SavedSetting, type SettingsPanel, type TuiSettings } from "./settings.ts";
 import { createTheme } from "./theme.ts";
 import {
@@ -52,7 +54,6 @@ import {
   proposedNotice,
   READ_TO_THE_END,
   findFilter,
-  renderList,
   renderGoals,
   renderLoading,
   renderMachines,
@@ -413,6 +414,16 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   /** RL-58 T1: the list viewport's first item and the session on each screen line (mouse). */
   let listTop = 0;
   let sidAt: (string | undefined)[] = [];
+  /**
+   * RL-58 T4: the aide line's turns and draft, the FOR YOU rows of the band and the detail panel (RL-58 T3 fills
+   * `forYouRows`; the cursor is on an item when `selected` is its key), and the Detail layout's pollers.
+   */
+  const aideTurns = new AideLineTurns(async (id) => (await client.aideTurn(id)).turn);
+  let aideDraft = "";
+  let lastAsked: string | undefined;
+  const forYouRows: ForYouRow[] = [];
+  const previewPoll = new PreviewPoller((sid, n) => client.preview(sid, n), () => draw());
+  const activityPoll = new ActivityPoller(() => client.activityFeed(), () => draw());
   /** RL-58 T1: the screen layer (line diff, one write per frame, mode 2026), the theme, the stats corner. */
   const screen = new Screen(out);
   const theme = createTheme(opts.env);
@@ -447,6 +458,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
 
   const draw = () => {
     if (paused || stopped) return;
+    // RL-58 T4: the activity feed and the preview are read only while the list shows them.
+    if (watch || keysHelp || picker || settingsPanel || newPanel || aideOpen || offersOpen || pulsesOpen || machines || goals) {
+      activityPoll.show(false);
+      previewPoll.stop();
+    }
     const width = out.columns ?? 100;
     const notice = opts.version === undefined ? undefined : updateNotice(noticeInput(), width, color);
     const login = daemonStatus ? loginNotice(loginInput(daemonStatus), width, color, opts.login !== undefined) : undefined;
@@ -469,8 +485,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     if (keysHelp) return paintLines(renderKeys({ width, height, header: opts.header + hubTag, color, theme, status, top: keysHelp.top }), t0);
     if (picker) return paintLines(renderPicker(picker, { width, height, header: opts.header + hubTag, color, status }), t0);
     if (settingsPanel) {
-      const layoutNote = layout === "list" ? undefined : `this version draws the list in every layout (now ${layout}${layout === settings.layout ? "" : `, saved ${settings.layout}`})`;
-      return paintLines(renderSettings(settingsPanel, { ...settings, columns: columns ?? settings.columns }, { width, height, header: opts.header + hubTag, color, theme, status, layoutNote }), t0);
+      const layoutNote = layout === settings.layout ? undefined : `now ${layout} for this run (w), saved ${settings.layout} · ⏎ on Layout saves ${layout}`;
+      return paintLines(renderSettings(settingsPanel, { ...settings, layout, columns: columns ?? settings.columns }, { width, height, header: opts.header + hubTag, color, theme, status, layoutNote }), t0);
     }
     if (newPanel) {
       return write(renderNewSession(newPanel, { width, height: out.rows ?? 30, header, color, home: opts.home ?? opts.env.HOME, status, ...extra }));
@@ -524,7 +540,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     }
     // RL-57 REQ-V-7: the older-Claude notice, on the session list only (U acts there).
     const outdatedNotice = claudeNotice(outdatedCount(data.sessions), installedOf(daemonStatus)?.version, width, color);
-    const frame = renderList({
+    // RL-58 T4: the aide line (setting `aide: line`); `t` turns it into the prompt.
+    const aideLineOn = settings.aide === "line" && aide !== undefined && aideShown();
+    const inLine = aideLineOn && prompt?.kind === "aide";
+    const aideLine = !aide || !aideLineOn ? undefined : inLine && prompt ? renderAidePrompt(prompt.value, width, theme) : renderAideLine(aideLineState(aide, aideTurns, now), width, theme);
+    const frame = composeLayout({ layout: drawnLayout(layout, width), forYou: forYouRows, activity: activityPoll.state, preview: previewPoll.state, installed: installedOf(daemonStatus)?.version, view: {
       sessions: data.sessions,
       messages: data.messages,
       selected,
@@ -533,7 +553,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       height: out.rows ?? 30,
       header: opts.header + hubTag,
       status,
-      input: prompt ? { label: prompt.label, value: prompt.value } : undefined,
+      input: prompt && !inLine ? { label: prompt.label, value: prompt.value } : undefined,
       color,
       offers: offers.length + debriefs.length,
       loginKey: opts.login !== undefined && currentLogin() !== undefined,
@@ -550,10 +570,32 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       ctxWindow: settings.ctxWindow,
       top: listTop,
       find,
-    });
+      aideLine,
+      hints: inLine ? AIDE_TYPING_HINTS : undefined,
+      aideNotice: aideLineOn && aideNoticeText === AIDE_NOTICE ? undefined : aideNotice,
+    } });
     listTop = frame.top;
     sidAt = frame.sidAt;
-    paintLines(frame.lines, t0);
+    activityPoll.show(frame.shows.activity);
+    const shown = frame.shows.preview ? data.sessions.find((s) => s.sid === selected) : undefined;
+    previewPoll.show(shown?.sid, shown ? previewVersion(shown, now) : "", frame.shows.preview);
+    paintFrame(frame.regions, t0);
+  };
+
+  /** RL-58 T4: paint a layout's regions; one "main" region is a frame of lines (the stats corner on line 2). */
+  const paintFrame = (regions: Region[], t0: number) => {
+    const main = regions.length === 1 ? regions[0] : undefined;
+    if (main?.name === "main") return paintLines([...main.lines], t0);
+    buildMs = performance.now() - t0;
+    const head = regions.find((r) => r.name === "head");
+    if (stats && head) {
+      const s = screen.stats;
+      const text = ` build ${buildMs.toFixed(2)} ms · paint ${s.lastMs.toFixed(2)} ms · ${s.lastBytes} B/frame · ${s.writes}/${s.frames} writes `;
+      const line = head.lines[0] ?? "";
+      const pad = (out.columns ?? 100) - visibleWidth(line) - visibleWidth(text);
+      if (pad >= 0) regions = regions.map((r) => (r === head ? { ...r, lines: [`${line}${" ".repeat(pad)}${theme.dim(text)}`] } : r));
+    }
+    screen.paint({ regions });
   };
 
   /** RL-58 T1: the sessions the cursor moves through: display order, after the find. */
@@ -615,6 +657,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   };
   const leave = () => {
     paused = true;
+    activityPoll.show(false);
+    previewPoll.stop();
     out.write(mouseOn() ? MOUSE_OFF + ALT_OFF : ALT_OFF);
     input.setRawMode(false);
   };
@@ -758,6 +802,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       }
       proposalBase = open;
       aide = a;
+      // RL-58 T4: the aide line reads the turns it names (once each).
+      if (settings.aide === "line") void aideTurns.sync(a).then((changed) => (changed ? draw() : undefined));
       return undefined;
     } catch (e) {
       // A daemon without the route (404 with no code) has no aide; any other failure shows no aide part.
@@ -1451,6 +1497,19 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         return draw();
       }
       if (prompt) {
+        // RL-58 T4: the aide line as the prompt: Esc or ← go back (the draft waits for the next t); ↑ your last question.
+        if (prompt.kind === "aide" && settings.aide === "line") {
+          if (key === "\x1b" || key === "\x1b[D" || key === "\x1bOD") {
+            aideDraft = prompt.value;
+            prompt = undefined;
+            return draw();
+          }
+          if (key === "\x1b[A" || key === "\x1bOA") {
+            const q = lastAsked ?? aideTurns.last?.question ?? aideTurns.running?.question;
+            if (q) prompt.value = [...q].slice(0, ASK_MAX).join("");
+            return draw();
+          }
+        }
         if (key === "\r") {
           const p = prompt;
           prompt = undefined;
@@ -1470,7 +1529,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           } else if (p.kind === "aide") {
             // RL-45 REQ-TU-2: an empty value sends nothing.
             const text = p.value.trim();
+            aideDraft = "";
             if (text) {
+              lastAsked = text;
               try {
                 const r = await client.aideAsk(text, "tui");
                 status = r.queued ? "asked the aide (queued)" : "asked the aide";
@@ -1529,7 +1590,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         return draw();
       }
       if (settingsPanel) {
-        const a = settingsKey(settingsPanel, { ...settings, columns: columns ?? settings.columns }, key);
+        const a = settingsKey(settingsPanel, { ...settings, layout, columns: columns ?? settings.columns }, key);
         if (a.kind === "close") {
           settingsPanel = undefined;
           status = undefined;
@@ -1540,7 +1601,10 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           status = undefined;
         } else if (a.kind === "set") {
           settings = { ...settings, ...a.change };
-          if (a.change.layout) layout = a.change.layout;
+          if (a.change.layout) {
+            layout = a.change.layout;
+            screen.invalidate();
+          }
           const [name, value] = Object.entries(a.change)[0] as [string, string];
           try {
             opts.saveSettings?.(a.change);
@@ -1584,7 +1648,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
             status = AIDE_OFF_TEXT;
             return draw();
           }
-          prompt = { kind: "aide", label: "ask aide: ", value: "", target: "aide" };
+          prompt = { kind: "aide", label: "ask aide: ", value: settings.aide === "line" ? aideDraft : "", target: "aide" };
           return draw();
         }
         if (aideOpen) {
@@ -1725,6 +1789,13 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       if (key === "r") {
         status = "refreshing…";
         return void refresh(true);
+      }
+      if (key === "w") {
+        // RL-58 T4: the next layout for this run (list → band → detail); `c` saves it.
+        layout = nextLayout(layout, out.columns ?? 100);
+        status = `layout: ${layout} for this run · c saves it`;
+        screen.invalidate();
+        return draw();
       }
       if (key === "c") {
         // RL-58 T1: the settings panel (Columns opens the column picker).

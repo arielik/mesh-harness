@@ -1,0 +1,629 @@
+/**
+ * RL-58 T4: the layouts of the session list (docs/analysis/2026-12-19-tui-redesign-v2.md section 2: Option 1 List,
+ * Option 2 Band, Option 3 Detail; S7: no side panel under 180 columns; S8/S9: activity polled only while shown),
+ * drawn as screen regions (screen.ts) so that a part whose key did not change costs nothing.
+ *
+ * - `list`: today's screen, one region.
+ * - `band`: FOR YOU pinned under the header, at most a third of the height; one rule line when nothing waits.
+ * - `detail`: a read-only panel that follows the cursor: at the right from 180 columns (activity feed under it),
+ *   at the bottom below. It shows the row in full, and a live preview of the selected session's pane.
+ * - `auto`: detail at 180 columns and more, else list.
+ *
+ * Pure, except the two pollers at the end (preview, activity), which call the functions they are given.
+ */
+import type { ActivityFeedView, ActivityItem, PreviewView } from "../../protocol/views.ts";
+import { messageStage } from "../../core/index.ts";
+import type { Message, Session } from "../../protocol/index.ts";
+import { cell, claudeCell, ctxPercent, ctxWindowOf, DEFAULT_COLUMNS, fitColumns, headerCells, statusWidth, textWidth, tokens } from "./columns.ts";
+import { age, cleanLine, detail, groupOf, listChrome, listHeadLine, renderList, since, themeOf, tildePath, wrapText, type ListFrame, type View } from "./render.ts";
+import type { Region } from "./screen.ts";
+import type { Layout } from "./settings.ts";
+import type { IconName, Theme } from "./theme.ts";
+
+/** The width from which Detail puts its panel at the right (S7: never a side panel under it). */
+export const DETAIL_SIDE_MIN = 180;
+/** The layouts `w` cycles through, in order. */
+export const DRAWN_LAYOUTS = ["list", "band", "detail"] as const;
+export type DrawnLayout = (typeof DRAWN_LAYOUTS)[number];
+
+/** The layout drawn at a width: `auto` is detail at DETAIL_SIDE_MIN columns and more, else list. */
+export function drawnLayout(l: Layout, width: number): DrawnLayout {
+  return l === "auto" ? (width >= DETAIL_SIDE_MIN ? "detail" : "list") : l;
+}
+
+/** `w`: the layout after the one drawn now (list → band → detail → list). */
+export function nextLayout(l: Layout, width: number): DrawnLayout {
+  const i = DRAWN_LAYOUTS.indexOf(drawnLayout(l, width));
+  return DRAWN_LAYOUTS[(i + 1) % DRAWN_LAYOUTS.length] as DrawnLayout;
+}
+
+/**
+ * One FOR YOU row (v2 M6: plan approvals, gates, questions, offers, failed steps, aide proposals, undelivered
+ * messages; never a session). RL-58 T3 builds them; T4 draws them in the band and in the detail panel.
+ */
+export interface ForYouRow {
+  /** Stable key of the item (for example `plan:G14`); `View.selected` names it when the cursor is on the row. */
+  key: string;
+  /** decision ◇, question ?, offer →, aide ◆, failed ✗. */
+  icon: IconName;
+  /** The NAME cell: `G14`, `#7 @bob`. */
+  name: string;
+  /** One line: what waits on you. */
+  text: string;
+  /** When it started to wait (ms), for the AGE cell. */
+  at?: number | undefined;
+  /** The detail panel's title (default: `name · text`). */
+  title?: string | undefined;
+  /** The detail panel's text, one entry per paragraph (default: `text`); wrapped by the panel. */
+  body?: readonly string[] | undefined;
+}
+
+/** What the activity part shows. */
+export interface ActivityState {
+  feed?: ActivityFeedView | undefined;
+  error?: string | undefined;
+}
+
+/** What the preview part shows: the pane of `sid`, or why not. */
+export interface PreviewState {
+  sid: string;
+  lines: readonly string[];
+  pane?: string | undefined;
+  at?: number | undefined;
+  error?: string | undefined;
+}
+
+export interface LayoutInput {
+  /** The list as drawn today (width and height of the whole screen, the chrome's inputs). */
+  view: View;
+  layout: DrawnLayout;
+  /** FOR YOU rows, in order (empty until T3 lands them). */
+  forYou: readonly ForYouRow[];
+  activity?: ActivityState | undefined;
+  preview?: PreviewState | undefined;
+  /** The installed Claude Code version, for the detail's CLAUDE line. */
+  installed?: string | undefined;
+}
+
+export interface LayoutFrame extends ListFrame {
+  regions: Region[];
+  layout: DrawnLayout;
+  /** Where the detail panel is (undefined: none). */
+  panel?: "right" | "bottom" | undefined;
+  /** What this frame shows, so the TUI reads activity and the preview only while they are on screen. */
+  shows: { activity: boolean; preview: number };
+}
+
+/** The panel's label column. */
+const LABEL_W = 15;
+
+/** A rule line of exactly `width` columns: `─ left ───── right ─`. */
+export function ruleLine(left: string, right: string, width: number, th: Theme): string {
+  const r = th.glyph("rule");
+  const l = left ? `${r} ${left} ` : "";
+  const rt = right ? ` ${right} ${r}` : "";
+  const lw = textWidth(l);
+  const rw = textWidth(rt);
+  if (lw + rw + 1 > width) {
+    // The right part goes first, then the left is cut.
+    if (lw + 1 > width) return th.fg("rule", cell(l, width));
+    const fill = width - lw;
+    return `${th.fg("rule", r)}${th.bold(l.slice(r.length))}${th.fg("rule", r.repeat(Math.max(0, fill)))}`;
+  }
+  const fill = width - lw - rw;
+  return `${l ? th.fg("rule", r) + th.bold(l.slice(r.length)) : ""}${th.fg("rule", r.repeat(fill))}${rt ? th.dim(rt.slice(0, -r.length)) + th.fg("rule", r) : ""}`;
+}
+
+/** The column where AGE ends in the list (the FOR YOU rows put their age there), else the width. */
+function ageEnd(v: View): number {
+  const keys = fitColumns(v.columns ?? DEFAULT_COLUMNS, v.width, 4);
+  const head = headerCells(keys, statusWidth(keys, v.width, 4));
+  const i = head.indexOf("AGE");
+  return i < 0 ? v.width : 4 + i + 3;
+}
+
+/** One FOR YOU row: cursor mark, icon, NAME, the text, the age at the AGE column. Exactly `width` columns. */
+export function forYouLine(r: ForYouRow, selected: boolean, v: View, th: Theme): string {
+  const end = Math.min(v.width, ageEnd(v));
+  const ago = r.at === undefined ? "" : age(Math.max(0, v.now - r.at));
+  const textW = Math.max(0, end - 4 - 12 - 6);
+  const plain = `${selected ? th.glyph("cursor") : " "} ${th.glyph(r.icon)} ${cell(r.name, 10)}  ${cell(cleanLine(r.text), textW)}${cell(ago, 6, true)}`;
+  const line = cell(plain, v.width);
+  if (selected) return th.selected(line, v.width);
+  const g = th.glyph(r.icon);
+  const at = line.indexOf(g);
+  return at < 0 ? line : line.slice(0, at) + th.icon(r.icon) + line.slice(at + g.length);
+}
+
+/** RL-58 T4: the band (v2 Option 2): FOR YOU, at most a third of the height, then the SESSIONS rule. */
+export function bandLines(v: View, rows: readonly ForYouRow[], sessions: number, th: Theme): string[] {
+  const cap = Math.max(1, Math.floor(v.height / 3));
+  const out: string[] = [];
+  if (rows.length === 0) out.push(ruleLine("FOR YOU · nothing waits on you", "", v.width, th));
+  else {
+    out.push(ruleLine(`FOR YOU ${rows.length} · pinned`, "⏎ opens · decide inside", v.width, th));
+    const room = cap - 1;
+    const shown = rows.length > room ? Math.max(0, room - 1) : rows.length;
+    // The selected row stays in the band when the band is cut.
+    const sel = rows.findIndex((r) => r.key === v.selected);
+    const first = sel >= shown ? sel - shown + 1 : 0;
+    for (const r of rows.slice(first, first + shown)) out.push(forYouLine(r, r.key === v.selected, v, th));
+    if (rows.length > shown && room > 0) out.push(th.dim(cell(`  … ${rows.length - shown} more`, v.width).trimEnd()));
+  }
+  out.push(ruleLine(`SESSIONS ${sessions}`, "", v.width, th));
+  return out;
+}
+
+/** `hh:mm` in UTC, as the aide panel shows times. */
+function hhmm(ms: number): string {
+  return new Date(ms).toISOString().slice(11, 16);
+}
+
+const ACTIVITY_ICON: Record<ActivityItem["kind"], IconName | undefined> = {
+  turn: "unread",
+  needs: "needsYou",
+  done: "unread",
+  failed: "failed",
+  plan: "decision",
+  offer: "offer",
+  question: "question",
+  aide: "aide",
+  info: undefined,
+};
+
+/** One activity item: `12:41 ✓ ratelimit finished turn 6`. */
+function activityText(it: ActivityItem, th: Theme): { plain: string; icon: IconName | undefined } {
+  const icon = ACTIVITY_ICON[it.kind];
+  return { plain: `${hhmm(it.at)} ${icon ? th.glyph(icon) : th.glyph("dot")} ${cleanLine(it.text)}`, icon };
+}
+
+function colourIcon(line: string, icon: IconName | undefined, th: Theme): string {
+  if (!icon) return line;
+  const g = th.glyph(icon);
+  const at = line.indexOf(g, 6);
+  return at < 0 ? line : line.slice(0, at) + th.icon(icon) + line.slice(at + g.length);
+}
+
+/** The note when the feed has no hub part, or failed. */
+function activityNote(a: ActivityState | undefined): string | undefined {
+  if (!a) return "reading…";
+  if (a.error) return a.error;
+  if (!a.feed) return "reading…";
+  if (a.feed.hub === "offline") return "hub offline: this machine's events only";
+  if (a.feed.hub === "error") return `hub not read${a.feed.hubError ? `: ${cleanLine(a.feed.hubError)}` : ""}: this machine's events only`;
+  if (a.feed.items.length === 0) return "nothing yet";
+  return undefined;
+}
+
+/** The activity section at the right: a rule, then the newest items; exactly `height` lines. */
+export function activityLines(a: ActivityState | undefined, width: number, height: number, th: Theme): string[] {
+  const out = [ruleLine("ACTIVITY · mine · every 30 s", "", width, th)];
+  const note = activityNote(a);
+  for (const it of a?.feed?.items ?? []) {
+    if (out.length >= height - (note && a?.feed?.items.length ? 1 : 0)) break;
+    const t = activityText(it, th);
+    out.push(colourIcon(cell(`  ${t.plain}`, width).trimEnd(), t.icon, th));
+  }
+  if (note && out.length < height) out.push(th.dim(cell(`  ${note}`, width).trimEnd()));
+  return out.slice(0, height);
+}
+
+/** The one ACTIVITY line of the bottom panel. */
+function activityOneLine(a: ActivityState | undefined, width: number, th: Theme): string {
+  const items = (a?.feed?.items ?? []).slice(0, 4).map((it) => activityText(it, th).plain);
+  const text = items.length ? items.join(" · ") : (activityNote(a) ?? "");
+  return `  ${th.dim(cell("ACTIVITY", LABEL_W))}${cell(text, Math.max(0, width - 2 - LABEL_W)).trimEnd()}`;
+}
+
+/** The selected session's panel title: `auth-fix` and `api-server · ~/src/api-server`. */
+function sessionTitle(s: Session, home: string | undefined): { left: string; right: string } {
+  return { left: s.name ?? s.repo?.name ?? s.sid.slice(0, 8), right: [s.repo?.name, tildePath(s.cwd, home)].filter(Boolean).join(" · ") };
+}
+
+/** The messages to a session, newest first: `✉ waits 12:12 "use the staging creds"`. */
+function messageParts(sid: string, messages: readonly Message[]): string[] {
+  return messages
+    .filter((m) => m.sid === sid)
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, 3)
+    .map((m) => {
+      const st = messageStage(m);
+      const mark = st === "waiting" ? "✉ waits" : st === "failed delivery" ? `✗ not delivered${m.error ? ` (${cleanLine(m.error)})` : ""}` : "✓";
+      return `${mark} ${hhmm(m.createdAt)} "${cleanLine(m.text)}"`;
+    });
+}
+
+export interface DetailContext {
+  now: number;
+  messages: readonly Message[];
+  installed?: string | undefined;
+  home?: string | undefined;
+  ctxWindow?: Readonly<Record<string, number>> | undefined;
+}
+
+/** The labelled facts of a session (label, text): what it waits for, its last message, step, goal, messages, context, run, Claude. */
+export function sessionFacts(s: Session, c: DetailContext, short = false): [string, string][] {
+  const g = groupOf(s);
+  const out: [string, string][] = [[`${g === "STALLED / QUIET" ? "QUIET" : g} ${age(since(s, c.now))}`, detail(s, c.now)]];
+  if (s.lastMessage) out.push(["LAST", `"${cleanLine(s.lastMessage)}"`]);
+  if (s.step) {
+    out.push(["STEP", `${s.step}${s.asked ? " · asked a question (mesh_ask)" : ""}${s.escalated ? " · escalated to you" : ""}`]);
+    const goal = s.step.includes(".") ? s.step.slice(0, s.step.indexOf(".")) : undefined;
+    // The bottom panel (short) keeps the goal on the step's line, like the v2 mockup.
+    if (goal && short) (out.at(-1) as [string, string])[1] += ` · goal ${goal}`;
+    else if (goal) out.push(["GOAL", `${goal} · g lists your goals`]);
+  }
+  if (s.labels?.length) out.push(["LABELS", s.labels.join(", ")]);
+  const msgs = messageParts(s.sid, c.messages);
+  out.push(["MESSAGES", msgs.length ? msgs.join(" · ") : "none"]);
+  const pct = ctxPercent(s, c.ctxWindow);
+  const context = pct === undefined ? "not read yet" : `${tokens(s.ctxTokens)} of ${tokens(ctxWindowOf(s, c.ctxWindow))} · ${Math.round(pct)}%`;
+  if (!short) out.push(["CONTEXT", context]);
+  const run = [s.model?.replace(/^claude-/, ""), s.effort && `effort ${s.effort}`, s.permissionMode && `mode ${s.permissionMode}`, `${s.turns} turns`, `up ${age(c.now - s.startedAt)}`, short && `context ${context}`].filter(Boolean);
+  out.push(["RUN", run.join(" · ")]);
+  const version = s.claudeVersion ? (s.claudeOutdated ? `${claudeCell(s)} (${c.installed ?? "a newer one"} installed: U restarts it)` : `${s.claudeVersion}${c.installed && c.installed === s.claudeVersion ? " (latest)" : ""}`) : "version unknown";
+  const rc = s.state === "ended" || s.remoteControl === undefined ? "unknown" : s.remoteControl ? "on" : "off";
+  out.push(["CLAUDE", `${version} · Remote Control ${rc} · autopilot ${s.autopilot ?? "nudge"}, ${s.nudges ?? 0} sent`]);
+  return out;
+}
+
+/** The keys that act on the selected session (the panel takes none: it names them). */
+function sessionKeys(s: Session): string {
+  return ["⏎ jump", "s say", "a autopilot", "L labels", "n next step", s.suspended ? "x kill" : "", s.claudeOutdated ? "U restart" : ""].filter(Boolean).join(" · ");
+}
+
+/** A labelled fact as lines at a width: the label dim, the text wrapped under itself (at most `max` lines). */
+function factLines(label: string, text: string, width: number, max: number, th: Theme, pct?: number): string[] {
+  const textW = Math.max(8, width - 2 - LABEL_W);
+  const parts = wrapText(text, textW);
+  const shown = parts.length > max ? [...parts.slice(0, max - 1), cell(parts.slice(max - 1).join(" "), textW).trimEnd()] : parts;
+  return shown.map((p, i) => {
+    const body = cell(p, textW).trimEnd();
+    return `  ${i === 0 ? th.dim(cell(label, LABEL_W)) : " ".repeat(LABEL_W)}${pct !== undefined && i === 0 ? th.ctx(pct, body) : body}`;
+  });
+}
+
+/** The panel lines of the row under the cursor (a session, a FOR YOU item, or nothing). */
+export function detailBody(v: View, item: ForYouRow | undefined, s: Session | undefined, c: DetailContext, width: number, bottom: boolean, th: Theme): string[] {
+  if (item) {
+    const paras = item.body ?? [item.text];
+    const lines = paras.flatMap((p) => wrapText(cleanLine(p), Math.max(8, width - 4)).map((l) => `  ${l}`));
+    if (item.at !== undefined) lines.push(th.dim(`  waiting ${age(Math.max(0, c.now - item.at))} · ⏎ opens it`));
+    return lines;
+  }
+  if (!s) return [th.dim(v.sessions.length ? "  no row selected" : "  no session yet")];
+  const out: string[] = [];
+  for (const [label, text] of sessionFacts(s, c, bottom)) {
+    const pct = label === "CONTEXT" ? ctxPercent(s, c.ctxWindow) : undefined;
+    out.push(...factLines(label, text, width, label === "LAST" ? (bottom ? 2 : 4) : label === "MESSAGES" && !bottom ? 3 : bottom ? 1 : 2, th, pct));
+  }
+  if (!bottom) out.push(...factLines("KEYS", sessionKeys(s), width, 2, th));
+  return out;
+}
+
+/** The preview part: a rule (right) or a label (bottom), then the pane's last lines, as plain text. */
+function previewLines(p: PreviewState | undefined, s: Session, width: number, height: number, bottom: boolean, th: Theme): string[] {
+  if (height <= 0) return [];
+  const mine = p && p.sid === s.sid ? p : undefined;
+  const where = mine?.pane ? ` · ${mine.pane}` : "";
+  const head = bottom ? `  ${th.dim(cell("PREVIEW", LABEL_W))}${th.dim(`live${where}, read-only`)}` : ruleLine(`PREVIEW${where} · live`, "", width, th);
+  const room = height - 1;
+  let body: string[];
+  if (!mine) body = [th.dim("  reading…")];
+  else if (mine.error) body = [th.dim(cell(`  ${mine.error}`, width).trimEnd())];
+  else {
+    // eslint-disable-next-line no-control-regex -- SGR codes: the preview is drawn as plain text
+    const plain = mine.lines.map((l) => cleanLine(l.replace(/\x1b\[[0-9;:]*m/g, "")).trimEnd());
+    while (plain.length && plain[plain.length - 1] === "") plain.pop();
+    body = plain.slice(-room).map((l) => cell(`  ${l}`, width).trimEnd());
+  }
+  return [head, ...body].slice(0, height);
+}
+
+/** Exactly `height` lines (cut or padded with empty lines). */
+function sized(lines: readonly string[], height: number): string[] {
+  const out = lines.slice(0, Math.max(0, height));
+  while (out.length < height) out.push("");
+  return out;
+}
+
+/** A region whose key is its content: an unchanged part is skipped without comparing its lines. */
+function keyed(name: string, row: number, col: number, width: number, lines: string[]): Region {
+  return { name, row, col, width, height: lines.length, lines, key: `${width}|${lines.join("\n")}` };
+}
+
+/** Screen rows of a list frame's sidAt, from `row`, in a frame of `height` rows. */
+function placeSids(sidAt: readonly (string | undefined)[], row: number, height: number): (string | undefined)[] {
+  const out: (string | undefined)[] = new Array<string | undefined>(height).fill(undefined);
+  sidAt.forEach((sid, i) => {
+    if (row + i < height) out[row + i] = sid;
+  });
+  return out;
+}
+
+/**
+ * RL-58 T4: the frame of a layout as screen regions. Every line is at most its region's width; the regions cover
+ * the screen exactly once. Band and Detail fall back to List when the terminal is too small for them.
+ */
+export function composeLayout(inp: LayoutInput): LayoutFrame {
+  const v = inp.view;
+  const th = themeOf(v);
+  const W = v.width;
+  const H = v.height;
+  const none = { activity: false, preview: 0 };
+  const asList = (): LayoutFrame => {
+    const f = renderList(v);
+    return { ...f, regions: [{ name: "main", row: 0, height: H, lines: f.lines }], layout: "list", shows: none };
+  };
+  if (inp.layout === "list" || H < 8) return asList();
+  const chrome = listChrome(v);
+  const head = listHeadLine(v);
+  const chromeRow = H - chrome.length;
+  const chromeRegion: Region = { name: "chrome", row: chromeRow, height: chrome.length, lines: chrome };
+  const headRegion: Region = { name: "head", row: 0, height: 1, lines: [head] };
+
+  if (inp.layout === "band") {
+    const band = bandLines(v, inp.forYou, v.sessions.length, th);
+    const listRow = 1 + band.length;
+    const listH = chromeRow - listRow;
+    if (listH < 3) return asList();
+    const f = renderList({ ...v, bare: true, height: listH });
+    return {
+      ...f,
+      sidAt: placeSids(f.sidAt, listRow, H),
+      layout: "band",
+      regions: [headRegion, keyed("band", 1, 0, W, band), { name: "list", row: listRow, height: listH, lines: f.lines }, chromeRegion],
+      shows: none,
+    };
+  }
+
+  // Detail: the row under the cursor in full.
+  const item = inp.forYou.find((r) => r.key === v.selected);
+  const s = item ? undefined : v.sessions.find((x) => x.sid === v.selected);
+  const c: DetailContext = { now: v.now, messages: v.messages, installed: inp.installed, home: v.home, ctxWindow: v.ctxWindow };
+  const title = item ? { left: item.title ?? `${item.name} · ${cleanLine(item.text)}`, right: "" } : s ? sessionTitle(s, v.home) : { left: "DETAIL", right: "" };
+
+  if (W >= DETAIL_SIDE_MIN) {
+    const P = Math.min(100, Math.max(60, Math.floor(W * 0.4)));
+    const L = W - P;
+    const pw = P - 1;
+    const midRow = 2;
+    const bottomRow = chromeRow - 1;
+    const midH = bottomRow - midRow;
+    if (midH < 6) return asList();
+    const f = renderList({ ...v, bare: true, width: L, height: midH });
+    const r = th.glyph("rule");
+    const top = th.fg("rule", r.repeat(L) + (th.ascii ? "+" : "┬")) + ruleLine(title.left, title.right, pw, th);
+    const bottom = th.fg("rule", r.repeat(L) + (th.ascii ? "+" : "┴") + r.repeat(pw));
+    const actH = Math.min(16, Math.max(4, Math.floor(midH / 3)));
+    const prevH = s ? Math.min(16, Math.max(0, midH - actH - 14)) : 0;
+    const previewH = prevH >= 4 ? prevH : 0;
+    const detailH = midH - actH - previewH;
+    const body = sized(detailBody(v, item, s, c, pw, false, th), detailH);
+    const regions: Region[] = [
+      headRegion,
+      { name: "top", row: 1, height: 1, lines: [top] },
+      { name: "list", row: midRow, col: 0, width: L, height: midH, lines: f.lines },
+      { name: "divider", row: midRow, col: L, width: 1, height: midH, lines: new Array<string>(midH).fill(th.fg("rule", th.glyph("divider"))), key: `divider|${midH}|${th.depth}` },
+      keyed("detail", midRow, L + 1, pw, body),
+    ];
+    if (s && previewH) regions.push(keyed("preview", midRow + detailH, L + 1, pw, sized(previewLines(inp.preview, s, pw, previewH, false, th), previewH)));
+    regions.push(keyed("activity", midRow + detailH + previewH, L + 1, pw, sized(activityLines(inp.activity, pw, actH, th), actH)));
+    regions.push({ name: "bottom", row: bottomRow, height: 1, lines: [bottom] }, chromeRegion);
+    return { ...f, sidAt: placeSids(f.sidAt, midRow, H), layout: "detail", panel: "right", regions, shows: { activity: true, preview: s && previewH ? previewH - 1 : 0 } };
+  }
+
+  // Below 180 columns: the panel at the bottom, full width (S7).
+  const panelH = Math.min(14, Math.max(5, Math.floor(H / 3)));
+  const panelRow = chromeRow - panelH;
+  const listH = panelRow - 1;
+  if (listH < 4) return asList();
+  const f = renderList({ ...v, bare: true, height: listH });
+  const content = detailBody(v, item, s, c, W, true, th);
+  const room = panelH - 1;
+  const lines = content.slice(0, room);
+  let activity = false;
+  let preview = 0;
+  if (lines.length < room) {
+    lines.push(activityOneLine(inp.activity, W, th));
+    activity = true;
+  }
+  if (s && room - lines.length >= 3) {
+    preview = room - lines.length - 1;
+    lines.push(...previewLines(inp.preview, s, W, room - lines.length, true, th));
+  }
+  const panel = sized([ruleLine(`${title.left}${title.right ? ` · ${title.right}` : ""}`, "read-only, follows the cursor", W, th), ...lines], panelH);
+  return {
+    ...f,
+    sidAt: placeSids(f.sidAt, 1, H),
+    layout: "detail",
+    panel: "bottom",
+    regions: [headRegion, { name: "list", row: 1, height: listH, lines: f.lines }, keyed("panel", panelRow, 0, W, panel), chromeRegion],
+    shows: { activity, preview },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The pollers: the preview of the selected session and the activity feed, read only while they show.
+
+/** Timers and clock, so tests can drive the pollers. */
+export interface PollClock {
+  now(): number;
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(h: unknown): void;
+  setInterval(fn: () => void, ms: number): unknown;
+  clearInterval(h: unknown): void;
+}
+
+const realClock: PollClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout),
+  setInterval: (fn, ms) => setInterval(fn, ms),
+  clearInterval: (h) => clearInterval(h as NodeJS.Timeout),
+};
+
+/** The HTTP status and error code of a daemon error (DaemonHttpError), without importing the client. */
+function httpError(e: unknown): { status: number | undefined; code: unknown; message: string } {
+  const o = e as { status?: unknown; body?: { code?: unknown }; message?: unknown } | undefined;
+  return { status: typeof o?.status === "number" ? o.status : undefined, code: o?.body?.code, message: typeof o?.message === "string" ? o.message : String(e) };
+}
+
+/**
+ * What makes the preview read again: the session's last event, state and transcript; each second while it works
+ * (its pane changes without a hook). With PREVIEW_MIN_MS that is at most 2 reads a second.
+ */
+export function previewVersion(s: Session, now: number): string {
+  return `${s.lastEventAt}:${s.state}:${s.transcriptMtime ?? 0}${s.state === "working" ? `:${Math.floor(now / 1000)}` : ""}`;
+}
+
+/** At most this many preview reads a second (v2 / perf plan step 7: at most 2/s). */
+export const PREVIEW_MIN_MS = 500;
+/** The wait after a 429 from the daemon. */
+export const PREVIEW_RETRY_MS = 2_000;
+export const NO_PREVIEW_ROUTE = "this daemon has no preview; mesh upgrade --restart adds it";
+export const NO_PANE = "no pane to preview (a headless run, or not in tmux)";
+
+/**
+ * The preview of the selected session's pane. `show(sid, version)` on every draw: it reads when the session or its
+ * version (its last event, state, transcript) changed, at most once per PREVIEW_MIN_MS; `show(undefined)` stops.
+ */
+export class PreviewPoller {
+  state: PreviewState | undefined;
+  /** The daemon has no preview route (404 with no code): never asked again. */
+  missing = false;
+  /** Reads started (tests). */
+  reads = 0;
+  private want: { sid: string; version: string } | undefined;
+  private got: { sid: string; version: string } | undefined;
+  private inflight = false;
+  private last = Number.NEGATIVE_INFINITY;
+  private timer: unknown;
+  private readonly fetch: (sid: string, lines: number) => Promise<PreviewView>;
+  private readonly onChange: () => void;
+  private readonly clock: PollClock;
+  private lines = 20;
+
+  constructor(fetch: (sid: string, lines: number) => Promise<PreviewView>, onChange: () => void, clock: PollClock = realClock) {
+    this.fetch = fetch;
+    this.onChange = onChange;
+    this.clock = clock;
+  }
+
+  show(sid: string | undefined, version = "", lines = 20): void {
+    if (sid === undefined) return this.stop();
+    this.lines = Math.max(1, Math.min(200, lines));
+    this.want = { sid, version };
+    this.kick();
+  }
+
+  stop(): void {
+    this.want = undefined;
+    if (this.timer !== undefined) this.clock.clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  private kick(): void {
+    const w = this.want;
+    if (this.missing || !w || this.inflight || this.timer !== undefined) return;
+    if (this.got && this.got.sid === w.sid && this.got.version === w.version) return;
+    const wait = this.last + PREVIEW_MIN_MS - this.clock.now();
+    if (wait > 0) {
+      this.timer = this.clock.setTimeout(() => {
+        this.timer = undefined;
+        this.kick();
+      }, wait);
+      return;
+    }
+    void this.run(w);
+  }
+
+  private async run(w: { sid: string; version: string }): Promise<void> {
+    this.inflight = true;
+    this.last = this.clock.now();
+    this.reads++;
+    try {
+      const r = await this.fetch(w.sid, this.lines);
+      this.state = { sid: w.sid, lines: r.lines, pane: r.pane, at: r.at };
+      this.got = w;
+    } catch (e) {
+      const h = httpError(e);
+      if (h.status === 429) {
+        // Rate-limited: keep what shows, try again later.
+        this.last = this.clock.now() + PREVIEW_RETRY_MS - PREVIEW_MIN_MS;
+      } else if (h.status === 404 && h.code === undefined) {
+        this.missing = true;
+        this.state = { sid: w.sid, lines: [], error: NO_PREVIEW_ROUTE };
+      } else {
+        this.state = { sid: w.sid, lines: [], error: h.status === 409 ? NO_PANE : `preview: ${h.message}` };
+        this.got = w;
+      }
+    } finally {
+      this.inflight = false;
+    }
+    this.onChange();
+    this.kick();
+  }
+}
+
+/** The activity feed's period (S9). */
+export const ACTIVITY_MS = 30_000;
+export const NO_ACTIVITY_ROUTE = "this daemon has no activity view; mesh upgrade --restart adds it";
+
+/** The activity feed, read every ACTIVITY_MS only while `show(true)`. */
+export class ActivityPoller {
+  state: ActivityState = {};
+  reads = 0;
+  private shown = false;
+  private timer: unknown;
+  private last = Number.NEGATIVE_INFINITY;
+  private inflight = false;
+  private missing = false;
+  private readonly fetch: () => Promise<ActivityFeedView>;
+  private readonly onChange: () => void;
+  private readonly clock: PollClock;
+
+  constructor(fetch: () => Promise<ActivityFeedView>, onChange: () => void, clock: PollClock = realClock) {
+    this.fetch = fetch;
+    this.onChange = onChange;
+    this.clock = clock;
+  }
+
+  get polling(): boolean {
+    return this.timer !== undefined;
+  }
+
+  show(on: boolean): void {
+    if (on === this.shown) return;
+    this.shown = on;
+    if (!on) {
+      if (this.timer !== undefined) this.clock.clearInterval(this.timer);
+      this.timer = undefined;
+      return;
+    }
+    if (this.missing) return;
+    if (this.clock.now() - this.last >= ACTIVITY_MS) void this.run();
+    this.timer = this.clock.setInterval(() => void this.run(), ACTIVITY_MS);
+  }
+
+  private async run(): Promise<void> {
+    if (this.inflight || !this.shown || this.missing) return;
+    this.inflight = true;
+    this.last = this.clock.now();
+    this.reads++;
+    try {
+      this.state = { feed: await this.fetch() };
+    } catch (e) {
+      const h = httpError(e);
+      if (h.status === 404 && h.code === undefined) {
+        this.missing = true;
+        if (this.timer !== undefined) this.clock.clearInterval(this.timer);
+        this.timer = undefined;
+        this.state = { error: NO_ACTIVITY_ROUTE };
+      } else this.state = { feed: this.state.feed, error: `activity: ${h.message}` };
+    } finally {
+      this.inflight = false;
+    }
+    this.onChange();
+  }
+}

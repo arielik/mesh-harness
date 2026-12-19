@@ -275,7 +275,7 @@ describe("AC-17 labels in the TUI", () => {
 describe("AC-31 offers in the TUI", () => {
   // RL-56 REQ-NS-10: the hints gain `N new` right after `⏎ jump`.
   // RL-58 T1: `c settings`, `/ find`, `j k` and `? keys`; `? keys · q quit` are never dropped.
-  const SESSIONS_FOOTER = "⏎ jump · N new · s say · a autopilot · L labels · n next step · c settings · / find · o offers · g goals · p pulses · m machines · r refresh · ↑↓ j k move · ? keys · q quit";
+  const SESSIONS_FOOTER = "⏎ jump · N new · s say · a autopilot · L labels · n next step · c settings · / find · o offers · g goals · p pulses · m machines · r refresh · w layout · ↑↓ j k move · ? keys · q quit";
   // RL-4 (Compatibility): the footer gains `u revert`.
   const OFFERS_FOOTER = "⏎ accept · d decline · u revert · o back to sessions · details: mesh offers";
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- new exports, read loosely

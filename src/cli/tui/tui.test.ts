@@ -154,9 +154,12 @@ function fakeClient(o: { debriefs?: () => Promise<unknown>; revert?: (step: stri
 }
 
 /** Start the TUI on a fake terminal; returns the term and a stop function (q, then wait). */
-async function start(f: Fake): Promise<{ t: Term; stop: () => Promise<void> }> {
+/** RL-58 T4: the RL-45 prompt and notice on the hint line, as with the `aide` setting `off` (the aide line has its own tests in layouts.test.ts). */
+const LEGACY_AIDE: Partial<TuiOptions> = { settings: { aide: "off" } };
+
+async function start(f: Fake, extra: Partial<TuiOptions> = {}): Promise<{ t: Term; stop: () => Promise<void> }> {
   const t = fakeTerminal();
-  const done = runTui(f.client, { header: "mesh test", env: {} });
+  const done = runTui(f.client, { header: "mesh test", env: {}, ...extra });
   done.catch(() => undefined);
   await sleep(120);
   return {
@@ -1141,7 +1144,7 @@ describe("RL-45 AC-8 t asks the aide", () => {
 
   it("t opens 'ask aide: '; Enter posts the trimmed text with source tui", async () => {
     const f = aideFake();
-    const { t, stop } = await start(f);
+    const { t, stop } = await start(f, LEGACY_AIDE);
     t.mark();
     await t.press("t");
     const opened = t.since();
@@ -1173,7 +1176,7 @@ describe("RL-45 AC-8 t asks the aide", () => {
 
   it("Esc and Ctrl+C cancel; an empty value makes no call; a delivered ask says so", async () => {
     const f = aideFake({ ask: async () => ({ turn: 3, origin: "person", queued: false }) });
-    const { t, stop } = await start(f);
+    const { t, stop } = await start(f, LEGACY_AIDE);
     await t.press("t", "abc", ESC, "t", "abc", "\x03", "t", "   ", ENTER);
     await sleep(60);
     expect(count(f, "aideAsk")).toBe(0);
@@ -1540,7 +1543,7 @@ describe("RL-45 AC-10 header and notice", () => {
   it("the notice shows when lastTurn turns answered with the panel closed, for 10 s; not at the baseline; not with the panel open", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
     const f = aideFake({ view: { enabled: true, state: "idle", turnsToday: 1, packs: [], openProposals: 0, lastTurn: { id: 1, state: "answered", endedAt: NOW } } });
-    const { t, stop } = await start(f);
+    const { t, stop } = await start(f, LEGACY_AIDE);
     await sleep(80);
     const baseline = t.since();
     // Closed panel: read every 5 s.
@@ -1631,7 +1634,7 @@ describe("RL-45 AC-11 AC-13 AC-14 the AIDE row, keys that do nothing, an older d
   it("AC-13: t and T do nothing while a prompt, the picker or a confirm line is open", async () => {
     const stale = { ...aideRow, sid: "s1", name: "twin", suspended: true } as Session;
     const f = aideFake({ sessions: [stale] });
-    const { t, stop } = await start(f);
+    const { t, stop } = await start(f, LEGACY_AIDE);
     // The say prompt takes t and T as text, each typed as its own key.
     t.mark();
     await t.press("s", "t", "T");
@@ -1701,7 +1704,7 @@ describe("RL-47 AC-18 the notice and a digest turn", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
     const base = { enabled: true, state: "idle", turnsToday: 1, packs: [], openProposals: 0, wakes: { hour: 4, day: 24, usedHour: 1, usedDay: 1 }, digest: { every: 15, skip: 0, pending: false } };
     const f = aideFake({ view: { ...base, lastTurn: { id: 1, state: "answered", endedAt: NOW, origin: "person" } } });
-    const { t, stop } = await start(f);
+    const { t, stop } = await start(f, LEGACY_AIDE);
     await sleep(80);
     f.view = { ...base, lastTurn: { id: 2, state: "answered", endedAt: NOW, origin: "digest" } };
     t.mark();

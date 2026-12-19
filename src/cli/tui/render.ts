@@ -49,7 +49,7 @@ export function ordered(sessions: readonly Session[]): Session[] {
 
 export { age };
 
-function detail(s: Session, now: number): string {
+export function detail(s: Session, now: number): string {
   // RL-37: stopped by Ctrl+Z; its pane (if any) shows the program in the shell's foreground now.
   if (s.suspended && s.state !== "ended") return `suspended (Ctrl+Z)${s.pane ? ` in ${s.pane}` : ""}: fg in its shell to resume`;
   // RL-45: an AIDE row gets the text of its stage.
@@ -147,6 +147,12 @@ export interface View {
   top?: number | undefined;
   /** RL-58 T1: the find text; only the sessions it matches show. Undefined: no find. */
   find?: string | undefined;
+  /** RL-58 T4: the aide line (aideline.ts), always the line above the hints; undefined: none. */
+  aideLine?: string | undefined;
+  /** RL-58 T4: a hint line in place of the list's hints (the aide line is the prompt). */
+  hints?: string | undefined;
+  /** RL-58 T4: only the scrolled part (column header and rows; the find line when a find is on): a layout draws the header and the bottom lines itself. */
+  bare?: boolean | undefined;
 }
 
 /** The cells of one session's row; STATUS is `statusW` wide (Infinity: not cut). */
@@ -200,7 +206,7 @@ export function themeOf(v: { theme?: Theme | undefined; color: boolean }): Theme
 }
 
 /** RL-58 T1: the state icon of each group (theme.ts). */
-const GROUP_ICON: Record<Group, IconName | undefined> = { AIDE: "aide", "NEEDS YOU": "needsYou", WORKING: "working", "STALLED / QUIET": "stalled", IDLE: "idle", ENDED: undefined };
+export const GROUP_ICON: Record<Group, IconName | undefined> = { AIDE: "aide", "NEEDS YOU": "needsYou", WORKING: "working", "STALLED / QUIET": "stalled", IDLE: "idle", ENDED: undefined };
 
 /** RL-58 T1: columns drawn dim (metadata); NAME, STATUS and the counters keep the text colour, CTX its own. */
 const PLAIN_COLUMNS: ReadonlySet<ColumnKey> = new Set(["name", "status", "ctx", "msg", "shells"]);
@@ -316,6 +322,7 @@ export function listHints(v: Pick<View, "killKey" | "upgradeKey" | "loginKey" | 
     { t: "p pulses", p: 13 },
     { t: "m machines", p: 14 },
     { t: "r refresh", p: 15 },
+    { t: "w layout", p: 16 },
     { t: "↑↓ j k move", p: 3 },
     v.loginKey && { t: `${LOGIN_KEY} log in`, p: 2 },
     v.aideKeys && { t: "t ask aide", p: 5 },
@@ -349,16 +356,13 @@ export function renderList(v: View): ListFrame {
   const th = themeOf(v);
   const lines: string[] = [];
   const sidAt: (string | undefined)[] = [];
-  const needs = v.sessions.filter((s) => s.state === "needs_you").length;
-  lines.push(headLine(`${v.header}${needs ? `  ·  ${needs} need you` : ""}${v.offers ? `  ·  ${v.offers} offered to you` : ""}`, v.aide, v.width, v.color));
+  if (!v.bare) lines.push(listHeadLine(v));
 
   const pendingBySid = new Map<string, number>();
   for (const m of v.messages) if (messageStage(m) === "waiting") pendingBySid.set(m.sid, (pendingBySid.get(m.sid) ?? 0) + 1);
-  const failedDeliveries = v.messages.filter((m) => messageStage(m) === "failed delivery");
-
   const all = ordered(v.sessions);
   const list = v.find !== undefined ? all.filter((s) => findMatch(s, v.find ?? "")) : all;
-  lines.push(v.find !== undefined ? th.fg("accent", fit(`  / ${v.find} · ${list.length} of ${all.length} · Esc or ← clears`, v.width).trimEnd()) : "");
+  if (!v.bare || v.find !== undefined) lines.push(v.find !== undefined ? th.fg("accent", fit(`  / ${v.find} · ${list.length} of ${all.length} · Esc or ← clears`, v.width).trimEnd()) : "");
   if (all.length === 0) lines.push("  No Claude Code sessions yet. Start one with `claude` or `mesh run <repo>`.");
   else if (list.length === 0) lines.push(fit(`  No session matches "${v.find ?? ""}" (name, repo, step, label).`, v.width).trimEnd());
   const keys = fitColumns(v.columns ?? DEFAULT_COLUMNS, v.width, INDENT);
@@ -383,15 +387,9 @@ export function renderList(v: View): ListFrame {
     items.push({ k: "row", s, g });
   });
 
-  const footer: string[] = [];
-  if (v.input) footer.push(th.bold(promptLine(v.input.label, v.input.value, v.width)));
-  else if (v.confirm) footer.push(th.bold(fit(v.confirm, v.width)));
-  // Cut to the width: a wrapped hint line scrolls the title off the screen.
-  else footer.push(th.dim(hintLine(listHints(v), v.width)));
-  if (failedDeliveries.length) footer.push(th.fg("bad", fit(`${failedDeliveries.length} message(s) could not be delivered: ${failedDeliveries.map((m) => m.error ?? "?").slice(0, 2).join("; ")}`, v.width)));
-  if (v.status) footer.push(fit(v.status, v.width));
-  const slot = noticeSlot(v);
-  const room = Math.max(0, v.height - footer.length - slot.length - lines.length);
+  // RL-58 T4: the bottom lines (notices, aide line, hints) in listChrome; none in a bare list.
+  const chrome = v.bare ? [] : listChrome(v);
+  const room = Math.max(0, v.height - chrome.length - lines.length);
   const lead = cursor > 0 && items[cursor - 1]?.k === "head" ? 1 : 0;
   const vp = viewport(items.length, cursor, room, v.top ?? 0, lead);
   for (let i = 0; i < lines.length; i++) sidAt.push(undefined);
@@ -413,10 +411,33 @@ export function renderList(v: View): ListFrame {
     lines.push(th.dim(`  ↓ ${vp.below} more ${vp.below === 1 ? "line" : "lines"} (j / ↓ scrolls)`));
     sidAt.push(undefined);
   }
-  const bodyRoom = v.height - footer.length - slot.length;
+  const bodyRoom = v.height - chrome.length;
   const body = lines.slice(0, Math.max(0, bodyRoom));
   while (body.length < bodyRoom) body.push("");
-  return { lines: [...body, ...slot, ...footer].slice(0, Math.max(0, v.height)), top: vp.top, sidAt: sidAt.slice(0, body.length), order: list };
+  return { lines: [...body, ...chrome].slice(0, Math.max(0, v.height)), top: vp.top, sidAt: sidAt.slice(0, body.length), order: list };
+}
+
+/** RL-58 T4: the list's header line (the title, who needs you, offers, the aide part). */
+export function listHeadLine(v: View): string {
+  const needs = v.sessions.filter((s) => s.state === "needs_you").length;
+  return headLine(`${v.header}${needs ? `  ·  ${needs} need you` : ""}${v.offers ? `  ·  ${v.offers} offered to you` : ""}`, v.aide, v.width, v.color);
+}
+
+/**
+ * RL-58 T4: the bottom lines of the session list in every layout: the notices (or one empty line), the aide line,
+ * then the hints (or the prompt, or a confirm), failed deliveries and the status.
+ */
+export function listChrome(v: View): string[] {
+  const th = themeOf(v);
+  const footer: string[] = [];
+  if (v.input) footer.push(th.bold(promptLine(v.input.label, v.input.value, v.width)));
+  else if (v.confirm) footer.push(th.bold(fit(v.confirm, v.width)));
+  // Cut to the width: a wrapped hint line scrolls the title off the screen.
+  else footer.push(th.dim(v.hints !== undefined ? fit(v.hints, v.width).trimEnd() : hintLine(listHints(v), v.width)));
+  const failedDeliveries = v.messages.filter((m) => messageStage(m) === "failed delivery");
+  if (failedDeliveries.length) footer.push(th.fg("bad", fit(`${failedDeliveries.length} message(s) could not be delivered: ${failedDeliveries.map((m) => m.error ?? "?").slice(0, 2).join("; ")}`, v.width)));
+  if (v.status) footer.push(fit(v.status, v.width));
+  return [...noticeSlot(v), ...(v.aideLine !== undefined ? [v.aideLine] : []), ...footer];
 }
 
 /** RL-58 T1: one session row: cursor mark, state icon, cells; metadata dim, CTX coloured; the selected row tinted. */
