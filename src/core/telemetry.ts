@@ -210,19 +210,22 @@ export function renderTail(stream: string, stderr: string, exit: RunExit): strin
 /**
  * RL-58 REQ-NY-3, REQ-NY-4: the cause of a run whose last result is a Claude API error mesh can name:
  * the usage limit (with its reset time, from the last `rate_limit_info.resetsAt` in the stream) or an
- * expired login on `machine`; else undefined.
+ * expired login on `machine`; else undefined. A run of more than one turn (`num_turns` of the result, else
+ * its non-synthetic assistant messages) stopped mid-work and says so.
  */
 export function runApiFailure(stream: string, machine: string): string | undefined {
   const evs = events(stream);
   const last = evs.filter((e) => e.type === "result").at(-1);
   if (!last || last.is_error !== true) return undefined;
+  const turns = typeof last.num_turns === "number" ? last.num_turns : evs.filter((e) => e.type === "assistant" && isObj(e.message) && e.message.model !== "<synthetic>").length;
+  const after = turns > 1 ? ` after ${turns} turns; the run stopped mid-work` : "";
   if (last.api_error === "usage_limit_reached") {
     const resets = evs
       .map((e) => (isObj(e.api_error_params) && isObj(e.api_error_params.rate_limit_info) ? e.api_error_params.rate_limit_info.resetsAt : undefined))
       .filter((v): v is number => typeof v === "number" && Number.isFinite(v))
       .at(-1);
-    return `Claude usage limit reached${resets !== undefined ? ` (resets ${new Date(resets * 1000).toISOString()})` : ""}; the run did not start work`;
+    return `Claude usage limit reached${resets !== undefined ? ` (resets ${new Date(resets * 1000).toISOString()})` : ""}${after || "; the run did not start work"}`;
   }
-  if (typeof last.result === "string" && last.result.startsWith("Failed to authenticate")) return `Claude login expired on ${machine}; run claude auth login there`;
+  if (typeof last.result === "string" && last.result.startsWith("Failed to authenticate")) return `Claude login expired on ${machine}${after}; run claude auth login there`;
   return undefined;
 }

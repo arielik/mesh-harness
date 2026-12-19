@@ -5,6 +5,7 @@
 import { hostname } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
 import { Relay } from "./helpers/relay-kit.ts";
+import { runApiFailure } from "../src/core/telemetry.ts";
 
 let r: Relay;
 afterEach(async () => {
@@ -49,6 +50,15 @@ describe("RL-58 the cause of a failed run", { timeout: 40_000 }, () => {
     expect(step.state).toBe("failed");
     expect(step.rounds.at(-1).summary).toBe(`Claude usage limit reached (resets ${new Date(RESETS * 1000).toISOString()}); the run did not start work`);
     expect(run.exit).toBe("success");
+  });
+
+  it("RL-58 AC-16 a run that hit the limit after working says it stopped mid-work", async () => {
+    const work = JSON.stringify({ type: "assistant", message: { model: "fake-model", id: "w1", role: "assistant", content: [{ type: "text", text: "edited src/a.ts" }], usage: { input_tokens: 3, output_tokens: 2 } } });
+    const result = JSON.stringify({ ...(JSON.parse(LIMIT_RESULT) as Record<string, unknown>), num_turns: 6 });
+    const { step } = await failedRun([work, LIMIT_SAY, result]);
+    expect(step.rounds.at(-1).summary).toBe(`Claude usage limit reached (resets ${new Date(RESETS * 1000).toISOString()}) after 6 turns; the run stopped mid-work`);
+    const auth = JSON.stringify({ ...(JSON.parse(AUTH_RESULT) as Record<string, unknown>), num_turns: 4 });
+    expect(runApiFailure([AUTH_SAY, auth].join("\n"), "box")).toBe("Claude login expired on box after 4 turns; the run stopped mid-work; run claude auth login there");
   });
 
   it("RL-58 AC-6 a run whose login expired fails with the login summary", async () => {
