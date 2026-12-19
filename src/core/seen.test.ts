@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Session } from "../protocol/index.ts";
-import { markSeenFile, mergeSeen, promptedSince, pruneSeen, readSeen, SeenStore, unreadSids, writeSeen } from "./seen.ts";
+import { markSeenFile, mergeSeen, promptedSince, pruneSeen, readSeen, readSeenFile, SeenStore, unreadSids, writeSeen } from "./seen.ts";
 import { isUnread, waitingOrder } from "./waiting.ts";
 
 function s(sid: string, o: Partial<Session> = {}): Session {
@@ -107,7 +107,7 @@ describe("RL-58 T2 seen file", () => {
     expect(mergeSeen({ a: 1, b: 9 }, { a: 3, c: 1 })).toEqual({ a: 3, b: 9, c: 1 });
   });
 
-  it("test_RL58_T2_seen_baseline: the first data with no file marks every current stop seen; with a file it does not", () => {
+  it("test_RL58_T2_seen_baseline: the first data with no file marks every current stop seen; with a based file it does not", () => {
     const store = new SeenStore({});
     store.update([s("a", { lastStopAt: 10 }), s("b")], 100);
     expect(unreadSids([s("a", { lastStopAt: 10 })], store.map).size).toBe(0);
@@ -139,5 +139,32 @@ describe("RL-58 T2 seen file", () => {
     const list = [s("n", { state: "needs_you", stateSince: 5 }), s("u", { lastStopAt: 20 })];
     expect(waitingOrder({ sessions: list }).map((e) => e.key)).toEqual(["n"]);
     expect(waitingOrder({ sessions: list, seen: { u: 10 } }).map((e) => `${e.tier}:${e.key}`)).toEqual(["needs:n", "unread:u"]);
+  });
+});
+
+describe("RL-58 F1 N6 the baseline flag", () => {
+  it("test_RL58_F1_N6_jump_wrote_the_file_first: the TUI still sets its baseline once and records it", () => {
+    const d = temp();
+    // `mesh jump` ran before any TUI: the file exists, with no baseline.
+    markSeenFile(d, ["a"], 10);
+    expect(readSeenFile(d)).toEqual({ map: { a: 10 }, based: false });
+    expect(JSON.parse(readFileSync(join(d, "tui-seen.json"), "utf8"))).toEqual({ $based: 0, a: 10 });
+    const t = manualTimers();
+    const st = new SeenStore({ stateDir: d, setTimer: t.setTimer, clearTimer: t.clearTimer });
+    const list = [s("a", { lastStopAt: 50 }), s("b", { lastStopAt: 60 })];
+    st.update(list, 100);
+    expect(unreadSids(list, st.map).size).toBe(0);
+    st.flush();
+    expect(readSeenFile(d)?.based).toBe(true);
+    expect(JSON.parse(readFileSync(join(d, "tui-seen.json"), "utf8"))).toEqual({ a: 50, b: 60 });
+    // A later start: no second baseline, a new stop is unread.
+    const st2 = new SeenStore({ stateDir: d, setTimer: t.setTimer, clearTimer: t.clearTimer });
+    const later = [s("a", { lastStopAt: 500 })];
+    st2.update(later, 600);
+    expect([...unreadSids(later, st2.map)]).toEqual(["a"]);
+    // A jump keeps the flag; readSeen leaves it out of the map.
+    markSeenFile(d, ["c"], 700);
+    expect(readSeenFile(d)?.based).toBe(true);
+    expect(readSeen(d)).toEqual({ a: 50, b: 60, c: 700 });
   });
 });

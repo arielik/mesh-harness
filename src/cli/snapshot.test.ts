@@ -7,11 +7,16 @@ import {
   clearSnapshots,
   SNAPSHOT_CHECK,
   SNAPSHOT_OK,
+  restoreNodeOptions,
+  SNAPSHOT_NODE_OPTIONS,
+  SNAPSHOT_RETRY_MS,
   snapshotArgv,
+  snapshotEnv,
   snapshotFiles,
   snapshotMode,
   snapshotState,
   startsFromSnapshot,
+  withoutPreloadFlags,
   withoutSnapshotFlags,
   type SnapshotWhere,
 } from "./snapshot.ts";
@@ -133,5 +138,32 @@ describe("TUI startup snapshot (RL-58 WP2, option A+)", () => {
     expect(withoutSnapshotFlags(["--snapshot-blob", "/c/tui.blob", "--enable-source-maps"])).toEqual(["--enable-source-maps"]);
     expect(withoutSnapshotFlags(["--snapshot-blob=/c/tui.blob"])).toEqual([]);
     expect(withoutSnapshotFlags([])).toEqual([]);
+  });
+});
+
+describe("RL-58 F1 snapshot review fixes", () => {
+  it("test_RL58_F1_N1_failed_retried_after_a_day: a failed build counts as stale 24 h after it", () => {
+    const w = place();
+    buildSnapshot(w, {}, "/m", fakeSpawn({ build: 134 }).run);
+    const builtAt = Date.parse(JSON.parse(readFileSync(snapshotFiles(w).meta, "utf8")).builtAt as string);
+    expect(snapshotState(w, {}, true, builtAt + 60_000).kind).toBe("failed");
+    expect(snapshotState(w, {}, true, builtAt + SNAPSHOT_RETRY_MS - 1).kind).toBe("failed");
+    expect(snapshotState(w, {}, true, builtAt + SNAPSHOT_RETRY_MS)).toEqual({ kind: "stale" });
+    // The retry that works makes it ready.
+    buildSnapshot(w, {}, "/m", fakeSpawn({}).run);
+    expect(snapshotState(w, {}, true, builtAt + SNAPSHOT_RETRY_MS).kind).toBe("ready");
+  });
+
+  it("test_RL58_F1_N2_preloads_left_out_of_the_hand_off: memory flags stay; the child restores the full value", () => {
+    expect(withoutPreloadFlags("--max-old-space-size=4096 --require ./a.js -r b --import=c.mjs --loader d --experimental-loader=e --enable-source-maps")).toBe("--max-old-space-size=4096 --enable-source-maps");
+    expect(withoutPreloadFlags('--require "/a b/x.js" --max-semi-space-size=64')).toBe("--max-semi-space-size=64");
+    const plain = { NODE_OPTIONS: "--max-old-space-size=4096", X: "1" };
+    expect(snapshotEnv(plain)).toBe(plain);
+    expect(snapshotEnv({})).toEqual({});
+    const full = "--require ./trace.js --max-old-space-size=4096";
+    const env = snapshotEnv({ NODE_OPTIONS: full, X: "1" });
+    expect(env).toEqual({ NODE_OPTIONS: "--max-old-space-size=4096", [SNAPSHOT_NODE_OPTIONS]: full, X: "1" });
+    restoreNodeOptions(env);
+    expect(env).toEqual({ NODE_OPTIONS: full, X: "1" });
   });
 });

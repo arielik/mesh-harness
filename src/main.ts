@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { CLI_FEATURES, dispatch, webRootFor, type Command } from "./cli/commands.ts";
 import { exitQuietlyOnClosedPipe } from "./cli/pipes.ts";
-import { buildSnapshot, buildSnapshotInBackground, clearSnapshots, snapshotArgv, snapshotFiles, snapshotMode, snapshotState, snapshotWhere, startsFromSnapshot } from "./cli/snapshot.ts";
+import { buildSnapshot, buildSnapshotInBackground, clearSnapshots, snapshotArgv, snapshotEnv, snapshotFiles, snapshotMode, snapshotState, snapshotWhere, startsFromSnapshot } from "./cli/snapshot.ts";
 import { EAGER_SYSTEM_CA, meshCacheDir, quietWarnings, startCompileCache, trustSystemCaOnFirstRemoteFetch } from "./cli/startup.ts";
 import { trustSystemCertificates } from "./protocol/system-ca.ts";
 import type { CliEnv } from "./cli/context.ts";
@@ -52,7 +52,8 @@ if (startsFromSnapshot(argv)) {
     try {
       // The same script path as this process (the npm bin path, say), so re-execs and tmux windows match.
       const run = snapshotArgv(process.execPath, state.blob, process.argv[1] ?? script(), argv);
-      execve.call(process, run[0] as string, run, process.env);
+      // RL-58 F1 N2: the preloads of NODE_OPTIONS ran here already; the snapshot process restores them for its children.
+      execve.call(process, run[0] as string, run, snapshotEnv(process.env) as NodeJS.ProcessEnv);
     } catch {
       // execve refused: run from the plain bundle below.
     }

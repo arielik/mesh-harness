@@ -12,12 +12,14 @@ import { dispatch } from "./commands.ts";
 import { paths, stdio, type CliEnv } from "./context.ts";
 import { meshCommands } from "./mesh-commands.ts";
 import { exitQuietlyOnClosedPipe } from "./pipes.ts";
-import { SNAPSHOT_CHECK, SNAPSHOT_OK, withoutSnapshotFlags } from "./snapshot.ts";
+import { restoreNodeOptions, SNAPSHOT_CHECK, SNAPSHOT_OK, withoutSnapshotFlags } from "./snapshot.ts";
 import { quietWarnings, trustSystemCaOnFirstRemoteFetch } from "./startup.ts";
 
 async function main(): Promise<void> {
   // A re-exec (Ctrl+R upgrade, U) must run the plain bundle of whatever mesh is installed then.
   process.execArgv.splice(0, process.execArgv.length, ...withoutSnapshotFlags(process.execArgv));
+  // RL-58 F1 N2: the hand-off left the preloads of NODE_OPTIONS out (they ran before it); children get them.
+  restoreNodeOptions(process.env);
   exitQuietlyOnClosedPipe(process);
   quietWarnings(process);
   trustSystemCaOnFirstRemoteFetch(() => void trustSystemCertificates(process.getBuiltinModule("node:tls")));

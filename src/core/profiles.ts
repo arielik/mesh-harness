@@ -132,6 +132,8 @@ export const MESH_ENV_RESERVED = [
   "MESH_REMOTE_CONTROL",
   // RL-58 WP2: the TUI startup snapshot (MESH_SNAPSHOT_LOCK above is its build lock).
   "MESH_TUI_SNAPSHOT",
+  // RL-58 F1 N2: the full NODE_OPTIONS across the hand-off to the snapshot.
+  "MESH_SNAPSHOT_NODE_OPTIONS",
   "MESH_TUI_TMUX",
   // RL-58: the TUI's layout for one run (T1), its stats corner and ASCII icons (WP6).
   "MESH_TUI_LAYOUT",
