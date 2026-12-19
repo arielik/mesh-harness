@@ -85,6 +85,11 @@ export interface AideHostDeps {
   proposals?(): AideProposals | undefined;
   /** RL-48 REQ-PIN-7: the claim of the aide pin (the ticket route's check 6); absent: go on. */
   claimPin?(): Promise<{ ok: true } | { ok: false; error: string }>;
+  /**
+   * RL-58 F1 M2: something `GET /local/aide` shows changed (a launch's state, a turn opened or
+   * closed, a turn's text or answer). The daemon sends event clients an `aide` invalidation.
+   */
+  changed?(): void;
 }
 
 /** RL-45: what the supervisor hears of the launches (in the synchronous step of a commit). */
@@ -195,6 +200,7 @@ export class AideHost {
   /** RL-45 REQ-AS-7: the texts of a turn (makes aide-session.db). */
   setText(turn: number, t: { question?: string | null; answer?: string | null; source?: string; reason?: string }): void {
     this.sessionStore(true)?.setText(turn, t);
+    this.deps.changed?.();
     const now = this.deps.now();
     if (now - this.textsPrunedAt >= HOUR_MS) this.pruneTexts();
   }
@@ -274,6 +280,7 @@ export class AideHost {
   private save(l: Launch): void {
     this.launches.set(l.id, l);
     this.store?.saveLaunch(l);
+    this.deps.changed?.();
   }
 
   private session(sid: string | undefined): Session | undefined {
@@ -385,6 +392,8 @@ export class AideHost {
     if (!store || (kind !== "UserPromptSubmit" && kind !== "Stop")) return undefined;
     const launch = this.boundLaunchOf(sid);
     if (!launch) return undefined;
+    // RL-58 F1 M2: a turn of the role session opens or closes (the aide line leaves "working").
+    this.deps.changed?.();
     const now = this.deps.now();
     const open = store.openTurnOf(launch.id);
     if (kind === "Stop") {

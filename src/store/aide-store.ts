@@ -893,6 +893,9 @@ export class AideProposalStore {
     this.db.close();
   }
 
+  /** RL-58 F1 M2: called after every add and set (the daemon tells event clients to re-read the aide). */
+  onWrite: (() => void) | undefined = undefined;
+
   /** Store a new proposal; returns it with its id. */
   add(p: Omit<StoredProposal, "id">): StoredProposal {
     const r = this.db.run(
@@ -915,6 +918,7 @@ export class AideProposalStore {
       p.createdAt,
       p.expiresAt,
     );
+    this.onWrite?.();
     return this.get(r.lastId) as StoredProposal;
   }
 
@@ -963,6 +967,7 @@ export class AideProposalStore {
       result ? JSON.stringify(result) : null,
       id,
     );
+    this.onWrite?.();
     return this.get(id);
   }
 

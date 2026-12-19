@@ -114,12 +114,14 @@ export async function jump(s: Session, env: Record<string, string | undefined>, 
   if (s.kind === "background" && s.bgId) {
     beforeAttach?.();
     const [cmd, ...args] = attachCommand(s.bgId);
-    await new Promise<void>((resolve) => {
+    // RL-58 F1 S3: a failed attach (an exit code, or no claude) is a failure, not "back from".
+    const code = await new Promise<number | string>((resolve) => {
       const child = spawn(cmd as string, args, { stdio: "inherit" });
-      child.on("close", () => resolve());
-      child.on("error", () => resolve());
+      child.on("close", (c, sig) => resolve(c ?? sig ?? 1));
+      child.on("error", (e) => resolve(e.message));
     });
     afterAttach?.();
+    if (code !== 0) return { ok: false, message: `${[cmd, ...args].join(" ")} failed (${typeof code === "number" ? `exit ${code}` : code})` };
     return { ok: true, message: `back from ${s.bgId}` };
   }
   // RL-37: the pane of a suspended session shows the program in the shell's foreground now.

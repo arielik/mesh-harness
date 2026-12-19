@@ -21,8 +21,15 @@ export function seenPath(stateDir: string): string {
   return join(stateDir, SEEN_FILE);
 }
 
-/** The seen map of the file; undefined when there is no file (or it cannot be read as a map). */
-export function readSeen(stateDir: string): SeenMap | undefined {
+/**
+ * RL-58 F1 N6: `"$based": 0` in the file says the TUI has not set its baseline yet (every stop it finds
+ * counts as seen): `mesh jump` writes it when it makes the file. A file without the key is based (the
+ * TUI's own writes, and files of before the key). Not a sid (sids hold no `$`); readers leave it out.
+ */
+export const SEEN_BASED_KEY = "$based";
+
+/** The file: the seen map, and whether the TUI's baseline was applied. Undefined when there is no file. */
+export function readSeenFile(stateDir: string): { map: SeenMap; based: boolean } | undefined {
   let text: string;
   try {
     text = readFileSync(seenPath(stateDir), "utf8");
@@ -31,21 +38,30 @@ export function readSeen(stateDir: string): SeenMap | undefined {
   }
   try {
     const j = JSON.parse(text) as unknown;
-    if (!j || typeof j !== "object" || Array.isArray(j)) return {};
+    if (!j || typeof j !== "object" || Array.isArray(j)) return { map: {}, based: true };
     const out: SeenMap = {};
-    for (const [k, v] of Object.entries(j as Record<string, unknown>)) if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
-    return out;
+    let based = true;
+    for (const [k, v] of Object.entries(j as Record<string, unknown>)) {
+      if (k === SEEN_BASED_KEY) based = v !== 0 && v !== false;
+      else if (!k.startsWith("$") && typeof v === "number" && Number.isFinite(v)) out[k] = v;
+    }
+    return { map: out, based };
   } catch {
-    return {};
+    return { map: {}, based: true };
   }
 }
 
-/** Write the map atomically (a temp file renamed over the old one). */
-export function writeSeen(stateDir: string, map: SeenMap, pid = 0): void {
+/** The seen map of the file; undefined when there is no file (or it cannot be read as a map). */
+export function readSeen(stateDir: string): SeenMap | undefined {
+  return readSeenFile(stateDir)?.map;
+}
+
+/** Write the map atomically (a temp file renamed over the old one); `based` false: the TUI's baseline is not in it yet. */
+export function writeSeen(stateDir: string, map: SeenMap, pid = 0, based = true): void {
   mkdirSync(stateDir, { recursive: true });
   const file = seenPath(stateDir);
   const tmp = `${file}.${pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(map)}\n`, { mode: 0o600 });
+  writeFileSync(tmp, `${JSON.stringify(based ? map : { [SEEN_BASED_KEY]: 0, ...map })}\n`, { mode: 0o600 });
   renameSync(tmp, file);
 }
 
@@ -111,9 +127,10 @@ export function unreadSids(sessions: readonly Session[], seen: Readonly<SeenMap>
 
 /** `mesh jump` / `mesh jump --next`: record `sid` as seen at `at` in the file (read, merge, write). */
 export function markSeenFile(stateDir: string, sids: readonly string[], at: number, pid = 0): void {
-  const map = readSeen(stateDir) ?? {};
+  const f = readSeenFile(stateDir);
+  const map = f?.map ?? {};
   for (const sid of sids) if ((map[sid] ?? 0) < at) map[sid] = at;
-  writeSeen(stateDir, map, pid);
+  writeSeen(stateDir, map, pid, f?.based ?? false);
 }
 
 export interface SeenStoreOptions {
@@ -137,7 +154,8 @@ export class SeenStore {
   private readonly o: SeenStoreOptions;
   private loaded = false;
   private based = false;
-  private fileExisted = false;
+  /** RL-58 F1 N6: the map holds the TUI's baseline (read from the file's flag, or applied here). */
+  private baselined = false;
   private stamp: string | undefined;
   private timer: unknown;
   private dirty = false;
@@ -155,23 +173,25 @@ export class SeenStore {
     if (this.loaded) return;
     this.loaded = true;
     if (!this.o.stateDir) return;
-    const m = readSeen(this.o.stateDir);
-    this.fileExisted = m !== undefined;
-    this.map = m ?? {};
+    const f = readSeenFile(this.o.stateDir);
+    this.baselined = f?.based ?? false;
+    this.map = f?.map ?? {};
     this.stamp = seenStamp(this.o.stateDir);
   }
 
   /**
    * Every new snapshot or session change: load at first, then the prompt rule; the first call with no
-   * file marks every current stop seen. Returns true when the map changed.
+   * baseline yet (no file, or a file only `mesh jump` wrote, RL-58 F1 N6) marks every current stop
+   * seen, and the file records it. Returns true when the map changed.
    */
   update(sessions: readonly Session[], now: number): boolean {
     this.load();
     const first = !this.based;
     this.based = true;
     let changed = false;
-    if (first && !this.fileExisted) {
+    if (first && !this.baselined) {
       for (const s of sessions) if (s.lastStopAt !== undefined && s.state !== "ended") this.map[s.sid] = Math.max(this.map[s.sid] ?? 0, s.lastStopAt);
+      this.baselined = true;
       changed = true;
     }
     const prompted = promptedSince(sessions, this.map, this.prompts, now);
@@ -246,12 +266,13 @@ export class SeenStore {
     if (!this.dirty || !dir) return;
     this.dirty = false;
     try {
-      const disk = readSeen(dir) ?? {};
+      const file = readSeenFile(dir);
+      const disk = file?.map ?? {};
       // Pruned sids stay pruned; marks another process wrote are kept.
       for (const k of this.pruned) delete disk[k];
       this.pruned.clear();
       this.map = mergeSeen(this.map, disk);
-      writeSeen(dir, this.map, this.o.pid ?? 0);
+      writeSeen(dir, this.map, this.o.pid ?? 0, this.baselined || (file?.based ?? false));
       this.writes++;
       this.stamp = seenStamp(dir);
     } catch {

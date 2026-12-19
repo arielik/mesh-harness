@@ -86,11 +86,18 @@ export type SnapshotState =
   | { kind: "unavailable" } // no snapshot.cjs (running from source) or no process.execve
   | { kind: "missing" } // never built for this mesh and Node: build it
   | { kind: "stale" } // built from another snapshot.cjs: build it again
-  | { kind: "failed"; error: string } // the last build for this mesh and Node failed: not retried by itself
+  | { kind: "failed"; error: string } // the last build for this mesh and Node failed: retried once a day (stale)
   | { kind: "ready"; blob: string };
 
-/** Where the snapshot for this mesh and Node stands. A few stat calls and one small read. */
-export function snapshotState(w: SnapshotWhere, env: Record<string, string | undefined>, hasExecve: boolean): SnapshotState {
+/** RL-58 F1 N1: a failed build is tried again (as stale) once this long after it. */
+export const SNAPSHOT_RETRY_MS = 24 * 60 * 60_000;
+
+/**
+ * Where the snapshot for this mesh and Node stands. A few stat calls and one small read. A failed
+ * build older than SNAPSHOT_RETRY_MS counts as stale, so a one-off failure (a check that timed out on a
+ * busy machine) does not turn the snapshot off until the next upgrade.
+ */
+export function snapshotState(w: SnapshotWhere, env: Record<string, string | undefined>, hasExecve: boolean, now: number = Date.now()): SnapshotState {
   if (snapshotMode(env) === "off") return { kind: "off" };
   const f = snapshotFiles(w);
   let bundle: { size: number; mtimeMs: number };
@@ -103,7 +110,11 @@ export function snapshotState(w: SnapshotWhere, env: Record<string, string | und
   const meta = readMeta(f.meta);
   if (meta === undefined) return { kind: "missing" };
   if (meta.version !== w.version || meta.node !== w.nodeVersion || meta.bundleSize !== bundle.size || meta.bundleMtimeMs !== bundle.mtimeMs) return { kind: "stale" };
-  if (!meta.ok) return { kind: "failed", error: meta.error ?? "unknown error" };
+  if (!meta.ok) {
+    const at = Date.parse(meta.builtAt);
+    if (Number.isFinite(at) && now - at >= SNAPSHOT_RETRY_MS) return { kind: "stale" };
+    return { kind: "failed", error: meta.error ?? "unknown error" };
+  }
   if (!existsSync(f.blob)) return { kind: "missing" };
   return { kind: "ready", blob: f.blob };
 }
@@ -118,6 +129,84 @@ export function startsFromSnapshot(argv: readonly string[]): boolean {
 /** The argv that runs `args` from the snapshot: node --snapshot-blob BLOB SCRIPT ...args. */
 export function snapshotArgv(execPath: string, blob: string, script: string, args: readonly string[]): string[] {
   return [execPath, "--snapshot-blob", blob, script, ...args];
+}
+
+/** RL-58 F1 N2: where the hand-off keeps the full NODE_OPTIONS while the snapshot process starts without its preloads. */
+export const SNAPSHOT_NODE_OPTIONS = "MESH_SNAPSHOT_NODE_OPTIONS";
+
+const PRELOAD_FLAGS = new Set(["--require", "-r", "--import", "--loader", "--experimental-loader"]);
+
+/** NODE_OPTIONS split as Node does: on spaces, with double quotes (and \\ escapes) holding spaces. Raw tokens. */
+function nodeOptionTokens(opts: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let quoted = false;
+  for (let k = 0; k < opts.length; k++) {
+    const ch = opts[k] as string;
+    if (ch === "\\" && quoted && k + 1 < opts.length) {
+      cur += ch + (opts[++k] as string);
+      continue;
+    }
+    if (ch === '"') quoted = !quoted;
+    if (!quoted && /\s/.test(ch)) {
+      if (cur) out.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/**
+ * RL-58 F1 N2: NODE_OPTIONS without its preload flags (--require/-r, --import, --loader,
+ * --experimental-loader, with their value); the other flags (--max-old-space-size and such) stay.
+ */
+export function withoutPreloadFlags(opts: string): string {
+  return splitPreloads(opts).kept;
+}
+
+function splitPreloads(opts: string): { kept: string; dropped: number } {
+  const toks = nodeOptionTokens(opts);
+  const out: string[] = [];
+  let dropped = 0;
+  for (let k = 0; k < toks.length; k++) {
+    const t = toks[k] as string;
+    if (PRELOAD_FLAGS.has(t)) {
+      k++;
+      dropped++;
+      continue;
+    }
+    const eq = t.indexOf("=");
+    if (eq > 0 && PRELOAD_FLAGS.has(t.slice(0, eq))) {
+      dropped++;
+      continue;
+    }
+    out.push(t);
+  }
+  return { kept: out.join(" "), dropped };
+}
+
+/**
+ * RL-58 F1 N2: the env of the hand-off to the snapshot. The preloads of NODE_OPTIONS already ran in this
+ * process, so the snapshot process starts without them (they would run twice); the full value is kept in
+ * SNAPSHOT_NODE_OPTIONS, and `restoreNodeOptions` puts it back before any child process starts.
+ */
+export function snapshotEnv(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  const opts = env.NODE_OPTIONS;
+  if (!opts) return env;
+  const { kept, dropped } = splitPreloads(opts);
+  if (dropped === 0) return env;
+  return { ...env, NODE_OPTIONS: kept, [SNAPSHOT_NODE_OPTIONS]: opts };
+}
+
+/** RL-58 F1 N2: in the snapshot process, NODE_OPTIONS as the user set it (child processes inherit it). */
+export function restoreNodeOptions(env: Record<string, string | undefined>): void {
+  const full = env[SNAPSHOT_NODE_OPTIONS];
+  if (full === undefined) return;
+  env.NODE_OPTIONS = full;
+  delete env[SNAPSHOT_NODE_OPTIONS];
 }
 
 /** Take --snapshot-blob FILE out of execArgv, so a re-exec (upgrade, U) runs the plain bundle of the new mesh. */

@@ -131,9 +131,18 @@ export async function bindKeyIfFree(key: string, command: readonly string[], our
   return (await tmux(o, ["bind-key", "-T", "prefix", key, ...command])).code === 0 ? "bound" : "failed";
 }
 
-/** RL-58 WP5: show a line in a tmux client's status line (`display-message -c`); true on exit 0. */
+/**
+ * RL-58 WP5: show a line in a tmux client's status line (`display-message -c`); true on exit 0. tmux
+ * expands formats (`#{...}`, `#[...]`, `#(...)`) in the text, so every `#` is doubled (RL-58 F1 S2):
+ * text that agents wrote shows as it is. The caller removes control characters.
+ */
 export async function displayMessage(client: string, text: string, o: TmuxOpts = {}): Promise<boolean> {
-  return (await tmux(o, ["display-message", "-c", client, text])).code === 0;
+  return (await tmux(o, ["display-message", "-c", client, escapeFormat(text)])).code === 0;
+}
+
+/** RL-58 F1 S2: text tmux shows literally where it expands formats (`#` doubled). */
+export function escapeFormat(text: string): string {
+  return text.replace(/#/g, "##");
 }
 
 /** The text a pane shows, or undefined when it no longer exists. */

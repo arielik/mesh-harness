@@ -122,8 +122,9 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
   and wraps around, and the session it lands on counts as read. When the next thing is a FOR YOU item
   (read from the daemon when it answers within 300 ms), it has no pane: the status line names it and
   says to open mesh to decide it. When `mesh` or `mesh run` sets up the tmux session `mesh`,
-  it binds `J` on that tmux server only when `J` is free there (it never replaces your binding and
-  refreshes only its own). `MESH_NEXT_KEY=K` picks another key, `MESH_NEXT_KEY=off` none; to bind it
+  it binds `J` on that tmux server, so the key works in every session of the server (as `prefix + m`
+  does), only when `J` is free there (it never replaces your binding and refreshes only its own, whose
+  command starts with `mesh_key=jump-next`). `MESH_NEXT_KEY=K` picks another key, `MESH_NEXT_KEY=off` none; to bind it
   yourself: `bind-key J run-shell -b "mesh jump --next --from '#{pane_id}' --client '#{client_name}'"`.
   A Claude stopped with Ctrl+Z shows as `suspended (Ctrl+Z) in %N`: its pane shows whatever runs in
   that shell now, so ⏎ tells you to run `fg` there instead of jumping, and mesh types nothing into it.

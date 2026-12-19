@@ -1,16 +1,17 @@
 // RL-58 WP5: `mesh jump --next`: go to the pane of the next session that waits on you
 // (docs/analysis/2026-12-19-tui-redesign-v2.md, N1). The order is core/waiting.ts; the tmux key
-// (`prefix + J` in the mesh tmux session, see tui-tmux.ts) runs it with --from and --client.
+// (`prefix + J`, bound on the whole tmux server of the mesh session, see tui-tmux.ts) runs it with --from and --client.
 
 import { needsLabel } from "../core/session-state.ts";
-import { markSeenFile, readSeen } from "../core/seen.ts";
+import { markSeenFile, readSeenFile } from "../core/seen.ts";
 import { NOTHING_WAITS, nextWaiting, waitingOrder, type WaitingEntry } from "../core/waiting.ts";
 import { displayMessage, jumpToPane, serverFromEnv, type TmuxOpts } from "../mux/index.ts";
 import type { Attention, Session } from "../protocol/index.ts";
 import { DaemonClient } from "./client.ts";
 import { type CliEnv, loadConfig, parseArgs } from "./context.ts";
+import { attachCommand } from "../claude/index.ts";
 import { attentionRows } from "./tui/foryou.ts";
-import { whoOf } from "./tui/render.ts";
+import { cleanLine, whoOf } from "./tui/render.ts";
 import { jump } from "./tui/tui.ts";
 
 export const JUMP_USAGE = "usage: mesh jump <session> | mesh jump --next [--from PANE] [--client NAME]";
@@ -33,6 +34,8 @@ export interface JumpNextDeps {
   now?: () => number;
   /** RL-58 T3: the personal attention list (default: the daemon's, when it answers within ATTENTION_WAIT_MS). */
   attention?: () => Promise<readonly Attention[] | null>;
+  /** RL-58 F1 S3: whether stdin is a terminal (default process.stdin.isTTY); `claude attach` needs one. */
+  isTTY?: boolean;
 }
 
 /** RL-58 T3: how long `mesh jump --next` waits for the attention list; slower, and the FOR YOU tier is left out. */
@@ -64,7 +67,8 @@ export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNex
   const server = serverFromEnv(c.env.TMUX);
   const t: TmuxOpts = { ...(server ?? {}), ...(c.runner ? { runner: c.runner } : {}) };
   const say = async (ok: boolean, text: string): Promise<number> => {
-    if (tmuxClient && (await displayMessage(tmuxClient, `mesh: ${text}`, t))) return 0;
+    // RL-58 F1 S2: the text holds model output (a session's last message): no control characters.
+    if (tmuxClient && (await displayMessage(tmuxClient, `mesh: ${cleanLine(text)}`, t))) return 0;
     (ok ? c.io.out : c.io.err)(text);
     return tmuxClient ? 0 : ok ? 0 : 1;
   };
@@ -81,9 +85,11 @@ export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNex
   }
   // Only sessions on this tmux server (or of unknown server) can be jumped to from here.
   const reachable = sessions.filter((s) => s.state !== "ended" && !(server?.socketPath && s.tmuxSocket && s.tmuxSocket !== server.socketPath));
-  // RL-58 T2: the unread tier comes from the seen file; with no file yet (no TUI ran) it is left out.
+  // RL-58 T2: the unread tier comes from the seen file; until the TUI set its baseline in it (no file,
+  // or one only `mesh jump` wrote, RL-58 F1 N6) it is left out, so old stops do not all count as unread.
   const stateDir = deps.stateDir ?? (c.paths as { stateDir?: string } | undefined)?.stateDir;
-  const seen = stateDir ? readSeen(stateDir) : undefined;
+  const file = stateDir ? readSeenFile(stateDir) : undefined;
+  const seen = file?.based ? file.map : undefined;
   const forYou = attentionRows(await attentionP);
   const list = waitingOrder({ sessions: reachable, seen, forYou });
   const here = from ? reachable.find((s) => s.pane === from)?.sid : undefined;
@@ -94,6 +100,11 @@ export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNex
   if (target.tier === "foryou") return say(true, `${entryText(target)} · open mesh to decide it (it has no pane)${more > 0 ? ` · ${more} more wait` : ""}`);
   if (target.key === here) return say(true, `only this session waits on you (${entryText(target)})`);
   const s = target.session;
+  // RL-58 F1 S3: a background session is attached with `claude attach`, which needs a terminal: from
+  // the tmux key (run-shell, no TTY) or any other non-terminal, say the command; it is not seen yet.
+  if (s.kind === "background" && s.bgId && (tmuxClient !== undefined || !(deps.isTTY ?? process.stdin.isTTY === true))) {
+    return say(true, `${entryText(target)} runs in the background; attach with: ${attachCommand(s.bgId).join(" ")}`);
+  }
   const r =
     tmuxClient && s.pane && s.kind !== "background"
       ? await jumpToPane(s.pane, t, tmuxClient).then((x) => (x.ok ? { ok: true, message: "" } : { ok: false, message: `could not switch to ${s.pane} (tmux: ${x.error})` }))

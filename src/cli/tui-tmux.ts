@@ -23,6 +23,17 @@ export const NO_TMUX_NOTICE = "tmux not found: jump and N (new session) need it;
 /** RL-58 WP5: the key (`prefix + J`) that runs `mesh jump --next`; not `n`, tmux's next-window. */
 export const NEXT_KEY = "J";
 
+/**
+ * RL-58 F1 N3: the marker at the start of the command mesh binds (a shell variable, harmless when it
+ * runs). Only a binding that holds it is mesh's own and may be refreshed; any other is the user's.
+ */
+export const NEXT_KEY_MARK = "mesh_key=jump-next";
+
+/** RL-58 F1 N3: a `list-keys` line of the binding mesh made (its run-shell command starts with the marker). */
+export function isOurNextKey(binding: string): boolean {
+  return /\brun-shell\b/.test(binding) && new RegExp(`["' ]${NEXT_KEY_MARK} `).test(binding);
+}
+
 const shq = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 
 /**
@@ -32,19 +43,20 @@ const shq = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
  */
 export function nextKeyCommand(self: readonly string[]): string[] {
   const argv = self.map((x) => shq(x.replace(/#/g, "##")));
-  return ["run-shell", "-b", [...argv, "jump", "--next", "--from", "'#{pane_id}'", "--client", "'#{client_name}'"].join(" ")];
+  return ["run-shell", "-b", [NEXT_KEY_MARK, ...argv, "jump", "--next", "--from", "'#{pane_id}'", "--client", "'#{client_name}'"].join(" ")];
 }
 
 /**
  * RL-58 WP5: bind `prefix + J` (or MESH_NEXT_KEY) to `mesh jump --next` when that key is free on the
- * server, never over a binding of yours; a binding mesh made earlier is refreshed. MESH_NEXT_KEY=off
+ * server, never over a binding of yours; a binding mesh made earlier is refreshed. The prefix table is
+ * the whole tmux server's, so the key works in every session of that server (like `prefix + m`). MESH_NEXT_KEY=off
  * binds nothing. Never throws: the key is a convenience, not a reason for the setup to fail.
  */
 export async function bindNextKey(self: readonly string[], env: Record<string, string | undefined>, t: TmuxOpts = {}): Promise<"bound" | "kept" | "failed" | "off"> {
   const key = env.MESH_NEXT_KEY?.trim() || NEXT_KEY;
   if (key === "off") return "off";
   try {
-    return await bindKeyIfFree(key, nextKeyCommand(self), (b) => b.includes("jump --next"), t);
+    return await bindKeyIfFree(key, nextKeyCommand(self), isOurNextKey, t);
   } catch {
     return "failed";
   }

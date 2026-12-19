@@ -9,7 +9,7 @@ import type { CliEnv } from "./context.ts";
 import { jumpNext, NOTHING_WAITS, quickAttention } from "./jump-next.ts";
 import type { Attention } from "../protocol/index.ts";
 import { meshCommands } from "./mesh-commands.ts";
-import { bindNextKey, NEXT_KEY, nextKeyCommand } from "./tui-tmux.ts";
+import { bindNextKey, isOurNextKey, NEXT_KEY, nextKeyCommand } from "./tui-tmux.ts";
 
 function s(sid: string, o: Partial<Session> = {}): Session {
   return { sid, name: sid, claudeSessionIds: [], cwd: "/w", kind: "interactive", state: "idle", quiet: false, startedAt: 0, lastEventAt: 0, turns: 0, humanPrompts: 0, seenByReconciler: true, ...o };
@@ -167,7 +167,7 @@ describe("prefix + J (RL-58 WP5)", () => {
     const t = fakeTmux();
     expect(await bindNextKey(["/opt/node", "/opt/mesh/main.mjs"], {}, { runner: t.runner })).toBe("bound");
     expect(t.calls[0]).toEqual(["list-keys", "-T", "prefix", NEXT_KEY]);
-    expect(t.calls[1]).toEqual(["bind-key", "-T", "prefix", "J", "run-shell", "-b", "'/opt/node' '/opt/mesh/main.mjs' jump --next --from '#{pane_id}' --client '#{client_name}'"]);
+    expect(t.calls[1]).toEqual(["bind-key", "-T", "prefix", "J", "run-shell", "-b", "mesh_key=jump-next '/opt/node' '/opt/mesh/main.mjs' jump --next --from '#{pane_id}' --client '#{client_name}'"]);
   });
 
   it("test_RL58_WP5_key_taken: a user's binding is never overridden", async () => {
@@ -177,7 +177,7 @@ describe("prefix + J (RL-58 WP5)", () => {
   });
 
   it("test_RL58_WP5_key_ours: a binding mesh made earlier is refreshed", async () => {
-    const t = fakeTmux({ keys: "bind-key -T prefix J run-shell -b \"'/old/node' '/old/s' jump --next --from '#{pane_id}'\"" });
+    const t = fakeTmux({ keys: "bind-key -T prefix J run-shell -b \"mesh_key=jump-next '/old/node' '/old/s' jump --next --from '#{pane_id}'\"" });
     expect(await bindNextKey(["/n", "/s"], {}, { runner: t.runner })).toBe("bound");
     expect(t.subs()).toEqual(["list-keys", "bind-key"]);
   });
@@ -197,7 +197,66 @@ describe("prefix + J (RL-58 WP5)", () => {
   });
 
   it("test_RL58_WP5_key_quoting: quotes and # in the mesh path survive the shell and tmux formats", () => {
-    expect(nextKeyCommand(["/a b/it's#1"])[2]).toBe("'/a b/it'\\''s##1' jump --next --from '#{pane_id}' --client '#{client_name}'");
+    expect(nextKeyCommand(["/a b/it's#1"])[2]).toBe("mesh_key=jump-next '/a b/it'\\''s##1' jump --next --from '#{pane_id}' --client '#{client_name}'");
+  });
+});
+
+describe("RL-58 F1 review fixes (jump --next)", () => {
+  it("test_RL58_F1_S2_status_line_text_is_literal: # is doubled and control characters go", async () => {
+    const t = fakeTmux();
+    const w = cli(t);
+    const evil = s("x#{host}", { state: "needs_you", needs: "question", pane: "%1", stateSince: 1, lastMessage: "pick #{session_name} #[fg=red] #(touch /tmp/no)\x1b[31m red\x07" });
+    expect(await jumpNext(w.c, ["--next", "--from", "%3", "--client", "/dev/pts/7"], deps([evil, s("busy", { state: "working", pane: "%3" })]))).toBe(0);
+    const text = t.calls.at(-1)?.[5] ?? "";
+    expect(t.calls.at(-1)?.[2]).toBe("display-message");
+    expect(text).toContain("x##{host}");
+    expect(text).toContain("##{session_name} ##[fg=red] ##(touch /tmp/no)");
+    expect([...text].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f)).toBe(false);
+    expect(text).not.toMatch(/(^|[^#])#[{[(]/);
+  });
+
+  it("test_RL58_F1_S3_background_from_the_key_or_no_tty: says the attach command, no attach, not marked seen", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mesh-jn-bg-"));
+    try {
+      writeFileSync(join(dir, "tui-seen.json"), JSON.stringify({}));
+      const bg = s("bg", { kind: "background", bgId: "bg-42", state: "needs_you", needs: "permission", stateSince: 1 });
+      const t = fakeTmux();
+      const w = cli(t);
+      expect(await jumpNext(w.c, ["--next", "--client", "/dev/pts/7"], { ...deps([bg]), stateDir: dir, isTTY: true })).toBe(0);
+      expect(t.subs()).toEqual(["display-message"]);
+      expect(t.calls[0]?.[5]).toMatch(/runs in the background; attach with: claude attach bg-42$/);
+      // No terminal and no --client: the line goes to stdout, exit 0.
+      const t2 = fakeTmux();
+      const w2 = cli(t2);
+      expect(await jumpNext(w2.c, ["--next"], { ...deps([bg]), stateDir: dir, isTTY: false })).toBe(0);
+      expect(w2.out).toEqual(["bg: permission runs in the background; attach with: claude attach bg-42"]);
+      expect(t2.calls).toEqual([]);
+      expect(JSON.parse(readFileSync(join(dir, "tui-seen.json"), "utf8"))).toEqual({});
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("test_RL58_F1_N6_jump_next_skips_unread_before_the_tui_baseline: a file only mesh jump wrote", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mesh-jn-n6-"));
+    try {
+      writeFileSync(join(dir, "tui-seen.json"), JSON.stringify({ $based: 0, other: 5 }));
+      const t = fakeTmux();
+      const w = cli(t);
+      expect(await jumpNext(w.c, ["--next"], { ...deps([s("done", { pane: "%4", lastStopAt: 50 })]), stateDir: dir })).toBe(0);
+      expect(w.out).toEqual([NOTHING_WAITS]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("test_RL58_F1_N3_only_mesh_marker_is_ours: a user binding that runs jump --next is kept", async () => {
+    const user = fakeTmux({ keys: "bind-key -T prefix J run-shell -b \"mesh jump --next --from '#{pane_id}' --client '#{client_name}'\"" });
+    expect(await bindNextKey(["/n", "/s"], {}, { runner: user.runner })).toBe("kept");
+    expect(user.subs()).toEqual(["list-keys"]);
+    expect(isOurNextKey("bind-key -T prefix J run-shell -b \"mesh_key=jump-next '/n' '/s' jump --next\"")).toBe(true);
+    expect(isOurNextKey('bind-key -T prefix J display-message "mesh_key=jump-next "')).toBe(false);
+    expect(isOurNextKey("bind-key -T prefix J run-shell -b \"Xmesh_key=jump-next x\"")).toBe(false);
   });
 });
 

@@ -1137,7 +1137,7 @@ const HELP_TEXT: Record<string, string> = {
   jump: [
     "usage: mesh jump <session>     switch to a session's tmux pane, or attach a background session",
     "       mesh jump --next [--from PANE] [--client NAME]     the next session that waits on you (oldest first),",
-    "         cycling past the one you are in; prefix + J runs it in the mesh tmux session when J is free",
+    "         cycling past the one you are in; prefix + J runs it on the mesh tmux server (every session) when J is free",
   ].join("\n"),
   logout: "usage: mesh logout     log out of the hub",
   whoami: "usage: mesh whoami     show who you are on the hub",

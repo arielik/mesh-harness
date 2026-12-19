@@ -76,6 +76,8 @@ export interface ProposalHost {
   findCheckout(repo: string): Promise<CheckoutChoice | undefined>;
   /** RL-52: the `staleCheckout` key of daemon.json, with its defaults. */
   staleCheckout(): StaleCheckout;
+  /** RL-58 F1 M2: a proposal was stored or changed state (event clients re-read the aide). */
+  changed?(): void;
   /** RL-55 REQ-FU-6: a checkout line that repeats is logged once (absent: `log`). */
   logChoice?(key: string, line: string): void;
   /** RL-52: the behind count of a folder (REQ-CK-4), with the daemon's checkout runner. */
@@ -175,6 +177,7 @@ export class AideProposals {
     if (!make && !existsSync(this.file)) return undefined;
     mkdirSync(this.host.paths.aideDir, { recursive: true, mode: 0o700 });
     this.store = AideProposalStore.open(Ctor, this.file);
+    this.store.onWrite = () => this.host.changed?.();
     return this.store;
   }
 
