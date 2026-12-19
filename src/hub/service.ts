@@ -4324,6 +4324,8 @@ export class HubService {
       if (!canApprove(actor, goal.ownerId)) throw refuse(403, "not-approver", `only the goal owner, approvers or admins resume ${step.id}`);
       // RL-58 review r1 F2: a closed step of a dropped goal stays closed; one whose close completed the goal reopens it.
       if (step.closed && goal.state === "dropped") throw refuse(409, "goal-closed", `${goal.id} is dropped`);
+      // RL-28 REQ-REOPEN-8: a done goal the hub opened (pulse, clean-audit, calibration, spot-check) is not reopened.
+      if (step.closed && goal.state === "done" && !reopenable(goal)) throw refuse(409, "goal-closed", `${goal.id} is done and was opened by the hub; it is not reopened`);
       // RL-58: a step closed as overridden is resumed too.
       if (step.state !== "parked" && step.state !== "failed" && !(step.state === "skipped" && step.closed)) throw refuse(409, "step-not-resumable", `${step.id} is ${step.state}, not parked or failed`);
       const was = step.closed ? step.summary : step.parkedReason;
@@ -4332,7 +4334,7 @@ export class HubService {
         goal = { ...goal, state: "in_progress", updatedAt: now };
         await this.store.saveGoal(goal);
         await this.store.addNote({ step: step.id, user: actor.userId, text: `reopened by @${actor.userId}: resume of closed ${step.id}`, at: now });
-        await this.emit({ type: "goal.reopened", user: actor.userId, goal: goal.id, step: step.id, payload: { from: "done", to: "in_progress", step: step.id, ...viaOf(actor) } });
+        await this.emit({ type: "goal.reopened", user: actor.userId, goal: goal.id, step: step.id, payload: { from: "done", to: "in_progress", ...viaOf(actor) } });
       }
       const next: Step = { ...step, state: "blocked", updatedAt: now };
       if (step.closed) delete next.summary;

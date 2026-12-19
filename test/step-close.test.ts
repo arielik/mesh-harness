@@ -126,13 +126,32 @@ describe("RL-58 close a step", () => {
     expect((await ak.store.getGoal(G))?.state).toBe("in_progress");
     expect((await ak.step(a)).state).toBe("ready");
     const evs = await ak.events("goal.reopened");
-    expect(evs.map((e) => [e.goal, e.user, e.payload.from, e.payload.to])).toStrictEqual([[G, "ann", "done", "in_progress"]]);
+    expect(evs.map((e) => [e.goal, e.step, e.user, e.payload])).toStrictEqual([[G, a, "ann", { from: "done", to: "in_progress" }]]);
     expect(await notes(ak, a)).toContain(`reopened by @ann: resume of closed ${a}`);
     const X = await ak.goal("ann", [{ id: "x" }]);
     expect((await close(ak, "ann", `${X}.x`)).status).toBe(200);
     await ak.patchGoal(X, { state: "dropped" });
     expect((await ak.call("ann", "POST", `/v1/steps/${X}.x/resume`, {})).json).toMatchObject({ code: "goal-closed" });
     expect((await ak.step(`${X}.x`)).state).toBe("skipped");
+  });
+
+  it("RL-58 AC-17 resume of a closed step of a done goal the hub opened (pulse, calibration) is refused", async () => {
+    const ak = await Ak.start(NOW);
+    k = ak;
+    const hubGoals: [string, Record<string, unknown>][] = [
+      ["pulse", { refs: { pulse: "P1" } }],
+      ["calibration", { calibration: { key: "repo/auditor", hash: "a".repeat(64), threshold: 3, dismissals: [] } }],
+    ];
+    for (const [, extra] of hubGoals) {
+      const G = await ak.goal("ann", [{ id: "a" }]);
+      expect((await close(ak, "ann", `${G}.a`)).status).toBe(200);
+      await ak.patchGoal(G, extra);
+      const before = JSON.stringify([await ak.store.getGoal(G), await ak.step(`${G}.a`)]);
+      const res = await ak.call("ann", "POST", `/v1/steps/${G}.a/resume`, {});
+      expect(res).toStrictEqual({ status: 409, json: { error: `${G} is done and was opened by the hub; it is not reopened`, code: "goal-closed" } });
+      expect(JSON.stringify([await ak.store.getGoal(G), await ak.step(`${G}.a`)])).toBe(before);
+    }
+    expect(await ak.events("goal.reopened")).toHaveLength(0);
   });
 
   it("RL-58 AC-18 a plan revision that changes a closed step clears the close", async () => {
