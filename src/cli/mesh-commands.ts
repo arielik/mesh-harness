@@ -52,6 +52,7 @@ import { ledgerCommand } from "./ledger.ts";
 import { defaultRoots, resolveRepo } from "./repos.ts";
 import { notATopic } from "./machine-commands.ts";
 import { COLUMN_KEYS, loadColumns, parseColumns, saveColumns, type ColumnKey } from "./tui/columns.ts";
+import { layoutFor, LAYOUTS, loadSettings, saveSettings, type Layout } from "./tui/settings.ts";
 import { ESCAPE_TIME_MAX_MS, escapeTimeHint, escapeTimeText, tmuxEscapeTime } from "./tui/keys.ts";
 import { age, groupOf, labelsLine, ordered, since, table } from "./tui/render.ts";
 import { jump, runTui } from "./tui/tui.ts";
@@ -729,10 +730,12 @@ export function jumpCommand(c: CliEnv): Command {
 }
 
 const TUI_USAGE = [
-  "usage: mesh [tui] [--columns|-o name,repo,step,status,ctx,age] [--no-tmux] [--session NAME]",
+  "usage: mesh [tui] [--columns|-o name,repo,step,status,ctx,age] [--layout auto|list|band|detail] [--no-tmux] [--session NAME]",
   "  the live session list (plain `mesh` opens it too). --columns chooses the columns for this run;",
-  "  the c key chooses them and saves the choice (~/.config/mesh/tui.json).",
+  "  --layout (or MESH_TUI_LAYOUT) the layout. The c key opens the settings (columns, ctx, layout, aide,",
+  "  bell) and saves them (~/.config/mesh/tui.json); ? lists every key.",
   `  columns: ${COLUMN_KEYS.join(", ")}`,
+  `  layouts: ${LAYOUTS.join(", ")} (this version draws list in each)`,
   "  Outside tmux, mesh starts (or reuses) tmux session \"mesh\" (--session NAME), runs the list in its",
   "  window \"mesh\" and attaches this terminal to it. --no-tmux, MESH_TMUX=off or",
   "  mesh setup --tui-tmux off run the list here instead.",
@@ -744,9 +747,14 @@ export function tuiCommand(c: CliEnv): Command {
     help: TUI_USAGE,
     summary: "the live session list (also: plain `mesh`); --columns name,repo,ctx,… chooses its columns",
     async run(args) {
-      const a = parseArgs(args.map((x) => (x === "-o" ? "--columns" : x)), ["columns", "session"]);
+      const a = parseArgs(args.map((x) => (x === "-o" ? "--columns" : x)), ["columns", "session", "layout"]);
       const spec = a.str("columns");
       if (a.has("columns") && (spec === undefined || spec.startsWith("-"))) {
+        c.io.err(TUI_USAGE);
+        return 2;
+      }
+      const layoutSpec = a.str("layout");
+      if (a.has("layout") && (layoutSpec === undefined || layoutSpec.startsWith("-"))) {
         c.io.err(TUI_USAGE);
         return 2;
       }
@@ -757,8 +765,12 @@ export function tuiCommand(c: CliEnv): Command {
         return 2;
       }
       let columns: ColumnKey[] | undefined;
+      // RL-58 T1: the saved settings; --layout, then MESH_TUI_LAYOUT, over the saved layout for this run.
+      const settings = loadSettings(c.paths.configDir);
+      let layout: Layout;
       try {
         columns = spec !== undefined ? parseColumns(spec) : loadColumns(c.paths.configDir);
+        layout = layoutFor(layoutSpec, c.env, settings.layout);
       } catch (e) {
         c.io.err(`mesh: ${e instanceof Error ? e.message : String(e)}`);
         return 2;
@@ -807,6 +819,9 @@ export function tuiCommand(c: CliEnv): Command {
         login: async (hub, cancel) => ({ user: (await loginAndSave(c, { hub, cancel, choose: true })).user.id }),
         columns,
         saveColumns: (keys) => saveColumns(c.paths.configDir, keys),
+        settings,
+        saveSettings: (s) => saveSettings(c.paths.configDir, s),
+        layout,
         home: c.env.HOME,
         cwd: c.cwd,
         initialStatus,

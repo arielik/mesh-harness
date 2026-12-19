@@ -9,6 +9,7 @@
 
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { plainText, VtScreen } from "../../../test/helpers/vt-screen.ts";
 import { DaemonTimeout, type DaemonClient } from "../client.ts";
 import type { Session } from "../../protocol/index.ts";
 import { runTui } from "./tui.ts";
@@ -18,8 +19,6 @@ const DOWN = "\x1b[B";
 const ENTER = "\r";
 const ESC = "\x1b";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-// eslint-disable-next-line no-control-regex -- strip terminal escapes
-const strip = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\x1b[()][A-Z0-9]/g, "");
 /** Text with every run of white space made one space (a wrapped line compares with its source). */
 const flat = (s: string) => s.replace(/\s+/g, " ").trim();
 const hhmm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
@@ -34,6 +33,8 @@ interface Term {
   input: PassThrough & { isTTY?: boolean; setRawMode?: (b: boolean) => unknown; isRaw?: boolean };
   frames: string[];
   since(): string;
+  /** RL-58 T1: what the screen shows now. */
+  screen(): string;
   mark(): void;
   press(...keys: string[]): Promise<void>;
   /** The last frame's text (escapes removed). */
@@ -52,6 +53,8 @@ function fakeTerminal(columns: number): Term {
   (input as unknown as { ref: () => void; unref: () => void }).unref = () => undefined;
   const frames: string[] = [];
   const out = process.stdout as unknown as Record<string, unknown>;
+  // RL-58 T1: the screen layer writes changed lines only; `since` reads the screen as it is now, then the text written.
+  const vt = new VtScreen(() => ({ width: Number(out.columns ?? 80), height: Number(out.rows ?? 24) }));
   const saved = { isTTY: out.isTTY, columns: out.columns, rows: out.rows };
   const stdinDesc = Object.getOwnPropertyDescriptor(process, "stdin");
   Object.defineProperty(process, "stdin", { configurable: true, get: () => input });
@@ -59,7 +62,9 @@ function fakeTerminal(columns: number): Term {
   out.columns = columns;
   out.rows = 40;
   const wr = vi.spyOn(process.stdout, "write").mockImplementation(((chunk: string | Uint8Array) => {
-    frames.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    frames.push(text);
+    vt.write(text);
     return true;
   }) as typeof process.stdout.write);
   restore.push(() => {
@@ -73,11 +78,12 @@ function fakeTerminal(columns: number): Term {
   return {
     input,
     frames,
-    since: () => strip(frames.slice(from).join("")),
+    since: () => `${vt.text()}\n${plainText(frames.slice(from).join(""))}`,
+    screen: () => vt.text(),
     mark: () => {
       from = frames.length;
     },
-    last: () => strip(frames.at(-1) ?? ""),
+    last: () => vt.text(),
     press: async (...keys: string[]) => {
       for (const k of keys) {
         input.write(k);

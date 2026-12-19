@@ -133,6 +133,12 @@ export const MESH_ENV_RESERVED = [
   // RL-58 WP2: the TUI startup snapshot (MESH_SNAPSHOT_LOCK above is its build lock).
   "MESH_TUI_SNAPSHOT",
   "MESH_TUI_TMUX",
+  // RL-58: the TUI's layout for one run (T1), its stats corner and ASCII icons (WP6).
+  "MESH_TUI_LAYOUT",
+  "MESH_TUI_STATS",
+  "MESH_TUI_ASCII",
+  // Not an env name: the TUI palette's constant (theme.ts); test_RL1_env_mesh_names reserves every MESH_* word.
+  "MESH_NIGHT",
   // RL-58 WP5: the tmux key for mesh jump --next (off: none).
   "MESH_NEXT_KEY",
 ] as const;

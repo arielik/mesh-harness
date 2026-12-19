@@ -1,8 +1,9 @@
 // Pure rendering of the session list (plan §9). No I/O, so it can be snapshot-tested.
 
 import { basename, dirname } from "node:path";
-import { activityLine, age, confirmLine, messageStage, needsLabel, offerLine, renderFleet, SESSION_STAGES, sessionStage, type SessionStage } from "../../core/index.ts";
-import { cell, COLUMNS, cpWidth, DEFAULT_COLUMNS, fitColumns, headerCells, PICKER_FOOTER, statusWidth, textWidth, type ColumnKey, type Picker } from "./columns.ts";
+import { activityLine, age, confirmLine, messageStage, needsLabel, offerLine, renderFleet, SESSION_STAGES, sessionLabel, sessionStage, type SessionStage } from "../../core/index.ts";
+import { cell, COLUMNS, cpWidth, ctxPercent, DEFAULT_COLUMNS, fitColumns, headerCells, PICKER_FOOTER, statusWidth, textWidth, type ColumnKey, type Picker } from "./columns.ts";
+import { createTheme, type IconName, type Theme } from "./theme.ts";
 import type { AideInstruction, AideNotes, AideProposal, AideTurn, AideView } from "../client.ts";
 import type { FolderEntry } from "../new-session.ts";
 import { compareSemver, stripUnsafe, type DebriefSummary, type DecidedView, type FleetView, type Message, type OfferView, type PulseView, type Session, type UpdateInfo } from "../../protocol/index.ts";
@@ -47,8 +48,6 @@ export function ordered(sessions: readonly Session[]): Session[] {
 }
 
 export { age };
-
-const ICON: Record<Group, string> = { AIDE: "◆", "NEEDS YOU": "●", WORKING: "◐", "STALLED / QUIET": "◌", IDLE: "○", ENDED: "·" };
 
 function detail(s: Session, now: number): string {
   // RL-37: stopped by Ctrl+Z; its pane (if any) shows the program in the shell's foreground now.
@@ -138,10 +137,25 @@ export interface View {
   claudeNotice?: string | undefined;
   /** RL-57 REQ-R-16: the hints name `U upgrade` (only while the older-Claude notice shows). */
   upgradeKey?: boolean | undefined;
+  /** RL-58 T1: the colours and icons (default: 16 colours, or none without `color`). */
+  theme?: Theme | undefined;
+  /** RL-58 T1: CTX as a percent of the window (default) or in tokens. */
+  ctx?: "percent" | "tokens" | undefined;
+  /** RL-58 T1: the `ctxWindow` setting. */
+  ctxWindow?: Readonly<Record<string, number>> | undefined;
+  /** RL-58 T1: the viewport's first item of the last frame (`ListFrame.top`), so the list scrolls only when it must. */
+  top?: number | undefined;
+  /** RL-58 T1: the find text; only the sessions it matches show. Undefined: no find. */
+  find?: string | undefined;
 }
 
 /** The cells of one session's row; STATUS is `statusW` wide (Infinity: not cut). */
-export function rowCells(s: Session, keys: readonly ColumnKey[], statusW: number, o: { now: number; pending: number; home?: string | undefined }): string[] {
+export function rowCells(
+  s: Session,
+  keys: readonly ColumnKey[],
+  statusW: number,
+  o: { now: number; pending: number; home?: string | undefined; ctx?: "percent" | "tokens" | undefined; ctxWindow?: Readonly<Record<string, number>> | undefined },
+): string[] {
   // What a hidden column would show goes at the start of STATUS, so nothing is lost.
   const marks = [
     !keys.includes("msg") && o.pending ? `✉${o.pending}` : "",
@@ -149,7 +163,7 @@ export function rowCells(s: Session, keys: readonly ColumnKey[], statusW: number
     !keys.includes("kind") && s.bgId ? "bg" : "",
     !keys.includes("labels") && s.labels?.length ? `[${s.labels.join(", ")}]` : "",
   ].filter(Boolean);
-  const input = { now: o.now, pending: o.pending, detail: [...marks, detail(s, o.now)].join(" "), home: o.home, repoShown: keys.includes("repo") };
+  const input = { now: o.now, pending: o.pending, detail: [...marks, detail(s, o.now)].join(" "), home: o.home, repoShown: keys.includes("repo"), ctx: o.ctx, ctxWindow: o.ctxWindow };
   return keys.map((k) => {
     const col = COLUMNS[k];
     if (k === "status") return statusW === Infinity ? col.cell(s, input) : cell(col.cell(s, input), statusW);
@@ -174,56 +188,264 @@ export function table(sessions: readonly Session[], messages: readonly Message[]
   return [pad(head), ...rows.map(pad)];
 }
 
-/** The row indent: two spaces, the group icon, a space. */
+/** The row indent: the cursor mark, a space, the group icon, a space. */
 const INDENT = 4;
 
 const C = { reset: "\x1b[0m", bold: "\x1b[1m", dim: "\x1b[2m", inverse: "\x1b[7m", yellow: "\x1b[33m", green: "\x1b[32m", red: "\x1b[31m" };
 
+/** RL-58 T1: the theme of a view that did not bring one: 16 colours, or none. */
+const THEMES = { on: createTheme({}, { depth: "16", ascii: false }), off: createTheme({}, { depth: "none", ascii: false }) };
+export function themeOf(v: { theme?: Theme | undefined; color: boolean }): Theme {
+  return v.theme ?? (v.color ? THEMES.on : THEMES.off);
+}
+
+/** RL-58 T1: the state icon of each group (theme.ts). */
+const GROUP_ICON: Record<Group, IconName | undefined> = { AIDE: "aide", "NEEDS YOU": "needsYou", WORKING: "working", "STALLED / QUIET": "stalled", IDLE: "idle", ENDED: undefined };
+
+/** RL-58 T1: columns drawn dim (metadata); NAME, STATUS and the counters keep the text colour, CTX its own. */
+const PLAIN_COLUMNS: ReadonlySet<ColumnKey> = new Set(["name", "status", "ctx", "msg", "shells"]);
+
+/** RL-58 T1: a session matches the find text: in its name, repo (or folder), step or a label; case-insensitive. */
+export function findMatch(s: Session, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const fields = [s.name, s.repo?.name, sessionLabel(s), s.step, ...(s.labels ?? [])];
+  return fields.some((f) => f !== undefined && f.toLowerCase().includes(q));
+}
+
+/** RL-58 T1: the sessions the find text leaves (all of them with no find). */
+export function findFilter(sessions: readonly Session[], query: string | undefined): Session[] {
+  return query?.trim() ? sessions.filter((s) => findMatch(s, query)) : [...sessions];
+}
+
+/** RL-58 T1: the part of a scrolled list that shows. Markers (`↑ N more`, `↓ N more`) take one line each. */
+export interface ViewportResult {
+  /** The first item shown. */
+  top: number;
+  /** Items shown (markers not counted). */
+  shown: number;
+  /** Items above and below the shown ones (0: no marker). */
+  above: number;
+  below: number;
+}
+
+/**
+ * RL-58 T1 (v2 M5): the viewport of a list of `total` items in `room` lines that keeps item `cursor` in view,
+ * moving as little as it can from `prevTop` (so the list does not jump on every key). `lead`: items above the
+ * cursor to show with it when the list scrolls up (its group head). Pure.
+ */
+export function viewport(total: number, cursor: number, room: number, prevTop = 0, lead = 0): ViewportResult {
+  if (room <= 0 || total <= 0) return { top: 0, shown: 0, above: 0, below: Math.max(0, total) };
+  if (total <= room) return { top: 0, shown: total, above: 0, below: 0 };
+  const c = Math.min(Math.max(0, cursor), total - 1);
+  if (room < 3) {
+    const shown = Math.min(room, total - c);
+    return { top: c, shown, above: c, below: total - c - shown };
+  }
+  const fit = (top: number) => {
+    let shown = room - (top > 0 ? 1 : 0);
+    if (top + shown < total) shown -= 1;
+    return Math.max(1, shown);
+  };
+  let top = Math.min(Math.max(0, prevTop), total - 1);
+  for (let i = 0; i < 8; i++) {
+    let changed = false;
+    if (c < top) {
+      top = Math.max(0, c - lead);
+      changed = true;
+    }
+    const shown = fit(top);
+    if (c >= top + shown) {
+      top = c - shown + 1;
+      changed = true;
+    }
+    // No empty lines under the end of a scrolled list.
+    if (top > 0 && total - top < room - 1) {
+      top = Math.max(0, total - (room - 1));
+      changed = true;
+    }
+    if (!changed) break;
+  }
+  const shown = Math.min(fit(top), total - top);
+  return { top, shown, above: top, below: total - top - shown };
+}
+
+/** RL-58 T1: one hint of the hint line; lower `p` is kept first when the line is too narrow. */
+interface Hint {
+  t: string;
+  p: number;
+}
+
+/** RL-58 T1: the end of every hint line; never dropped. */
+export const HINT_TAIL = "? keys · q quit";
+
+/**
+ * RL-58 T1: the hint line at a width: the hints that fit, by priority, in their order, then `? keys · q quit`
+ * (never dropped). Pure.
+ */
+export function hintLine(hints: readonly Hint[], width: number): string {
+  const sep = " · ";
+  let used = textWidth(HINT_TAIL);
+  const keep = new Set<Hint>();
+  for (const h of [...hints].sort((a, b) => a.p - b.p)) {
+    const w = textWidth(h.t) + sep.length;
+    if (used + w > width) continue;
+    used += w;
+    keep.add(h);
+  }
+  return [...hints.filter((h) => keep.has(h)).map((h) => h.t), HINT_TAIL].join(sep);
+}
+
+/** RL-58 T1: the hints of the session list. */
+export function listHints(v: Pick<View, "killKey" | "upgradeKey" | "loginKey" | "aideKeys" | "find">): Hint[] {
+  // The order of 0.1.78, then `/ find`; `? keys · q quit` close the line (HINT_TAIL).
+  const h: (Hint | false | undefined)[] = [
+    v.find !== undefined && { t: "Esc clears find", p: 0 },
+    v.killKey && { t: "x kill", p: 0 },
+    v.upgradeKey && { t: "U upgrade", p: 0 },
+    { t: "⏎ jump", p: 1 },
+    { t: "N new", p: 9 },
+    { t: "s say", p: 2 },
+    { t: "a autopilot", p: 7 },
+    { t: "L labels", p: 8 },
+    { t: "n next step", p: 6 },
+    { t: "c settings", p: 5 },
+    { t: "/ find", p: 4 },
+    { t: "o offers", p: 10 },
+    { t: "g goals", p: 11 },
+    { t: "p pulses", p: 13 },
+    { t: "m machines", p: 14 },
+    { t: "r refresh", p: 15 },
+    { t: "↑↓ j k move", p: 3 },
+    v.loginKey && { t: `${LOGIN_KEY} log in`, p: 2 },
+    v.aideKeys && { t: "t ask aide", p: 5 },
+    v.aideKeys && { t: "T aide", p: 12 },
+  ];
+  return h.filter((x): x is Hint => !!x);
+}
+
+/** RL-58 T1: what renderList gives back besides the lines. */
+export interface ListFrame {
+  lines: string[];
+  /** The viewport's first item, for the next frame (`View.top`). */
+  top: number;
+  /** The session of each screen line (mouse); undefined on other lines. */
+  sidAt: (string | undefined)[];
+  /** The sessions in display order after the find (the cursor's order). */
+  order: Session[];
+}
+
+type Item = { k: "gap" } | { k: "head"; g: Group; n: number } | { k: "row"; s: Session; g: Group };
+
 export function render(v: View): string[] {
-  const paint = (code: string, t: string) => (v.color ? `${code}${t}${C.reset}` : t);
+  return renderList(v).lines;
+}
+
+/**
+ * The session list (RL-58 T1: a viewport that follows the cursor, rows built only for the lines that show,
+ * theme colours, CTX percent, the find, a hint line that keeps `?` and `q`). Exactly `height` lines.
+ */
+export function renderList(v: View): ListFrame {
+  const th = themeOf(v);
   const lines: string[] = [];
+  const sidAt: (string | undefined)[] = [];
   const needs = v.sessions.filter((s) => s.state === "needs_you").length;
   lines.push(headLine(`${v.header}${needs ? `  ·  ${needs} need you` : ""}${v.offers ? `  ·  ${v.offers} offered to you` : ""}`, v.aide, v.width, v.color));
-  lines.push("");
 
   const pendingBySid = new Map<string, number>();
   for (const m of v.messages) if (messageStage(m) === "waiting") pendingBySid.set(m.sid, (pendingBySid.get(m.sid) ?? 0) + 1);
   const failedDeliveries = v.messages.filter((m) => messageStage(m) === "failed delivery");
 
-  const list = ordered(v.sessions);
-  if (list.length === 0) {
-    lines.push("  No Claude Code sessions yet. Start one with `claude` or `mesh run <repo>`.");
-  }
+  const all = ordered(v.sessions);
+  const list = v.find !== undefined ? all.filter((s) => findMatch(s, v.find ?? "")) : all;
+  lines.push(v.find !== undefined ? th.fg("accent", fit(`  / ${v.find} · ${list.length} of ${all.length} · Esc or ← clears`, v.width).trimEnd()) : "");
+  if (all.length === 0) lines.push("  No Claude Code sessions yet. Start one with `claude` or `mesh run <repo>`.");
+  else if (list.length === 0) lines.push(fit(`  No session matches "${v.find ?? ""}" (name, repo, step, label).`, v.width).trimEnd());
   const keys = fitColumns(v.columns ?? DEFAULT_COLUMNS, v.width, INDENT);
   const statusW = statusWidth(keys, v.width, INDENT);
-  if (list.length) lines.push(paint(C.dim, fit(`${" ".repeat(INDENT)}${headerCells(keys, statusW)}`, v.width).trimEnd()));
+  if (list.length) lines.push(th.dim(fit(`${" ".repeat(INDENT)}${headerCells(keys, statusW)}`, v.width).trimEnd()));
+
+  // The items of the scrolled part: group heads, rows, a gap between groups. Cheap: no cell is built here.
+  const items: Item[] = [];
+  const counts = new Map<Group, number>();
+  const groups = list.map((s) => groupOf(s));
+  for (const g of groups) counts.set(g, (counts.get(g) ?? 0) + 1);
   let current: Group | undefined;
-  for (const s of list) {
-    const g = groupOf(s);
+  let cursor = 0;
+  list.forEach((s, i) => {
+    const g = groups[i] as Group;
     if (g !== current) {
-      if (current !== undefined) lines.push("");
-      const n = list.filter((x) => groupOf(x) === g).length;
-      const color = g === "AIDE" ? C.bold : g === "NEEDS YOU" ? C.yellow : g === "STALLED / QUIET" ? C.red : C.dim;
-      lines.push(paint(color, `${g} (${n})`));
+      if (current !== undefined) items.push({ k: "gap" });
+      items.push({ k: "head", g, n: counts.get(g) ?? 0 });
       current = g;
     }
-    // The last guard: a row never passes the width (a terminal too narrow for NAME, STATUS and AGE).
-    const row = fit(`  ${ICON[g]} ${rowCells(s, keys, statusW, { now: v.now, pending: pendingBySid.get(s.sid) ?? 0, home: v.home }).join("  ")}`, v.width);
-    lines.push(s.sid === v.selected ? paint(C.inverse, row) : row);
-  }
+    if (s.sid === v.selected) cursor = items.length;
+    items.push({ k: "row", s, g });
+  });
 
   const footer: string[] = [];
-  if (v.input) footer.push(paint(C.bold, promptLine(v.input.label, v.input.value, v.width)));
-  else if (v.confirm) footer.push(paint(C.bold, fit(v.confirm, v.width)));
+  if (v.input) footer.push(th.bold(promptLine(v.input.label, v.input.value, v.width)));
+  else if (v.confirm) footer.push(th.bold(fit(v.confirm, v.width)));
   // Cut to the width: a wrapped hint line scrolls the title off the screen.
-  else footer.push(paint(C.dim, fit(`${v.killKey ? "x kill · " : ""}${v.upgradeKey ? "U upgrade · " : ""}⏎ jump · N new · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · ${v.loginKey ? `${LOGIN_KEY} log in · ` : ""}${v.aideKeys ? "t ask aide · T aide · " : ""}q quit`, v.width).trimEnd()));
-  if (failedDeliveries.length) footer.push(paint(C.red, fit(`${failedDeliveries.length} message(s) could not be delivered: ${failedDeliveries.map((m) => m.error ?? "?").slice(0, 2).join("; ")}`, v.width)));
+  else footer.push(th.dim(hintLine(listHints(v), v.width)));
+  if (failedDeliveries.length) footer.push(th.fg("bad", fit(`${failedDeliveries.length} message(s) could not be delivered: ${failedDeliveries.map((m) => m.error ?? "?").slice(0, 2).join("; ")}`, v.width)));
   if (v.status) footer.push(fit(v.status, v.width));
   const slot = noticeSlot(v);
-  const room = v.height - footer.length - slot.length;
-  const body = lines.length > room ? [...lines.slice(0, Math.max(0, room - 1)), paint(C.dim, "  …")] : lines;
-  while (body.length < room) body.push("");
-  return [...body, ...slot, ...footer];
+  const room = Math.max(0, v.height - footer.length - slot.length - lines.length);
+  const lead = cursor > 0 && items[cursor - 1]?.k === "head" ? 1 : 0;
+  const vp = viewport(items.length, cursor, room, v.top ?? 0, lead);
+  for (let i = 0; i < lines.length; i++) sidAt.push(undefined);
+  if (vp.above > 0) {
+    lines.push(th.dim(`  ↑ ${vp.above} more ${vp.above === 1 ? "line" : "lines"}`));
+    sidAt.push(undefined);
+  }
+  const rowOpts = { now: v.now, home: v.home, ctx: v.ctx ?? "percent", ctxWindow: v.ctxWindow };
+  for (let i = vp.top; i < vp.top + vp.shown; i++) {
+    const it = items[i] as Item;
+    if (it.k === "gap") lines.push("");
+    else if (it.k === "head") {
+      const label = `${it.g} (${it.n})`;
+      lines.push(it.g === "AIDE" ? th.bold(label) : it.g === "NEEDS YOU" ? th.fg("warn", label) : it.g === "STALLED / QUIET" ? th.fg("bad", label) : th.dim(label));
+    } else lines.push(sessionRow(it.s, it.g, it.s.sid === v.selected, keys, statusW, { ...rowOpts, pending: pendingBySid.get(it.s.sid) ?? 0 }, v.width, th));
+    sidAt.push(it.k === "row" ? it.s.sid : undefined);
+  }
+  if (vp.below > 0) {
+    lines.push(th.dim(`  ↓ ${vp.below} more ${vp.below === 1 ? "line" : "lines"} (j / ↓ scrolls)`));
+    sidAt.push(undefined);
+  }
+  const bodyRoom = v.height - footer.length - slot.length;
+  const body = lines.slice(0, Math.max(0, bodyRoom));
+  while (body.length < bodyRoom) body.push("");
+  return { lines: [...body, ...slot, ...footer].slice(0, Math.max(0, v.height)), top: vp.top, sidAt: sidAt.slice(0, body.length), order: list };
+}
+
+/** RL-58 T1: one session row: cursor mark, state icon, cells; metadata dim, CTX coloured; the selected row tinted. */
+function sessionRow(
+  s: Session,
+  g: Group,
+  selected: boolean,
+  keys: readonly ColumnKey[],
+  statusW: number,
+  o: { now: number; pending: number; home?: string | undefined; ctx: "percent" | "tokens"; ctxWindow?: Readonly<Record<string, number>> | undefined },
+  width: number,
+  th: Theme,
+): string {
+  const cells = rowCells(s, keys, statusW, o);
+  const icon = GROUP_ICON[g];
+  const mark = selected ? th.glyph("cursor") : " ";
+  const glyph = icon ? th.glyph(icon) : th.glyph("dot");
+  const plain = `${mark} ${glyph} ${cells.join("  ")}`;
+  const w = textWidth(plain);
+  // The last guard: a row never passes the width (a terminal too narrow for NAME, STATUS and AGE).
+  if (w > width) return selected ? th.selected(fit(plain, width), width) : fit(plain, width);
+  const pct = keys.includes("ctx") ? ctxPercent(s, o.ctxWindow) : undefined;
+  const coloured = cells.map((c, i) => {
+    const k = keys[i] as ColumnKey;
+    if (k === "ctx") return pct === undefined ? th.dim(c) : th.ctx(pct, c);
+    return PLAIN_COLUMNS.has(k) ? c : th.dim(c);
+  });
+  const line = `${selected ? th.fg("accent", mark) : mark} ${icon ? th.icon(icon) : th.dim(glyph)} ${coloured.join("  ")}${" ".repeat(width - w)}`;
+  return selected ? th.selected(line, width) : line;
 }
 
 /** The `c` panel: every column with a mark, the cursor on one; a preview header of the choice. */
@@ -241,7 +463,8 @@ export function renderPicker(p: Picker, v: { width: number; height: number; head
     const col = COLUMNS[k];
     const on = p.on.has(k) || k === "status";
     const row = fit(`  ${on ? "[x]" : "[ ]"} ${col.header.padEnd(8)} ${col.width ? String(col.width).padStart(2) : " *"}  ${col.about}`, v.width);
-    return first + j === p.cursor ? paint(C.inverse, row) : row;
+    // RL-58 T1: the cursor row is tinted and marked, not inverse.
+    return first + j === p.cursor ? themeOf(v).selected(`${themeOf(v).glyph("cursor")}${row.slice(1)}`, v.width) : row;
   });
   const lines = [...head, ...rows, ...tail];
   const body = lines.length > room ? lines.slice(0, room) : lines;

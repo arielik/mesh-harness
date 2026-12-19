@@ -46,8 +46,8 @@ export async function dispatch(
   const [name, ...rest] = argv;
   const fallback = commands.find((c) => c.name === "tui");
   if (name === undefined && fallback) return fallback.run([]);
-  // `mesh --columns …` / `mesh -o …`: the session list with those columns. RL-56: `mesh --no-tmux` too.
-  if (fallback && (name === "-o" || name === "--columns" || name?.startsWith("--columns=") || name === "--no-tmux")) {
+  // `mesh --columns …` / `mesh -o …`: the session list with those columns. RL-56: `mesh --no-tmux` too; RL-58: `mesh --layout …`.
+  if (fallback && (name === "-o" || name === "--columns" || name?.startsWith("--columns=") || name === "--layout" || name?.startsWith("--layout=") || name === "--no-tmux")) {
     if (argv.some((x) => x === "--help" || x === "-h") && fallback.help !== undefined) {
       out(fallback.help);
       return 0;

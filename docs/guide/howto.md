@@ -52,20 +52,31 @@ mesh 0.1 · alice
 
     NAME        REPO              STATUS                                          CTX   AGE
 NEEDS YOU (1)
-  ● —           payments-web      asks: Keep the v1 endpoint for /orders?        118k    2m
+› ● —           payments-web      asks: Keep the v1 endpoint for /orders?         59%    2m
 WORKING (1)
-  ◐ api-fix     payments-api      working · turn 4 · 1m                           64k    1m
+  ◐ api-fix     payments-api      working · turn 4 · 1m                           32%    1m
 IDLE (1)
-  ○ —           docs              done: Updated the README                        12k    9m
+  ○ —           docs              done: Updated the README                         6%    9m
 
-⏎ jump · N new · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · …
+⏎ jump · N new · s say · a autopilot · L labels · n next step · c settings · / find · ↑↓ j k move · ? keys · q quit
 ```
 
 Each column has a fixed width; STATUS takes the rest of the line. NAME is the name you gave
 the session (`mesh run --session`), REPO its repo or folder, CTX the context the session used on
 its last call (input and cache tokens, read from the end of its transcript; `—` until it made
-one). STEP (not shown by default) is the mesh step the session holds, `—` for a session that holds
-none. When the terminal is narrow, columns drop from the right; NAME, STATUS and AGE stay.
+one) as a percent of its context window: 200k, or 1M once the session has gone past 200k (0.1.79 and
+later; yellow from 70 %, red from 85 %). A session on a 1M model shows against 200k until it passes
+200k; set its window in `~/.config/mesh/tui.json` (`"ctxWindow": { "claude-opus-4-7": 1000000 }`),
+or show tokens with the `ctx` setting. STEP (not shown by default) is the mesh step the session holds,
+`—` for a session that holds none. When the terminal is narrow, columns drop from the right; NAME,
+STATUS and AGE stay. When the list is taller than the window it scrolls with the cursor; `↑ N more
+lines` and `↓ N more lines` say what is out of view. The cursor row is marked `›` and tinted.
+The hint line drops the keys that do not fit, never `? keys` and `q quit`.
+
+- **?** shows every key; `?`, `q`, Esc or ← closes it.
+- **/** finds: type a part of a session's name, repo, step or label and the list shows only the
+  sessions that match (`/ api · 3 of 12` above the columns); ↑↓ move, ⏎ keeps the find, Esc or
+  Ctrl+C clears it. With a find kept, Esc or ← clears it.
 
 - **⏎** jumps to the session's tmux pane. Inside tmux, `prefix + m` brings you back to the list.
   A headless run of this machine has no pane: ⏎ opens its read-only watch view (`q` goes back;
@@ -107,8 +118,21 @@ none. When the terminal is narrow, columns drop from the right; NAME, STATUS and
 - **x** kills a suspended session's Claude after you press `y` (any other key cancels). Its
   conversation stays: `claude --resume <id>` brings it back.
 - **s** sends a message. It is typed into an idle session, or handed over when the session's turn ends.
-- **c** chooses the columns: ↑↓ move, space shows or hides a column, `K`/`J` move it up or down,
-  `d` restores the defaults, ⏎ saves the choice in `~/.config/mesh/tui.json`, Esc cancels.
+- **c** opens the settings (0.1.79 and later), saved at once in `~/.config/mesh/tui.json` (other keys
+  of the file stay): ↑↓ or `j`/`k` move, ←→ or space change a value, `c`, `q` or Esc close.
+  - **Columns**: ⏎ chooses the columns: ↑↓ move, space shows or hides a column, `K`/`J` move it up
+    or down, `d` restores the defaults, ⏎ saves the choice, Esc, `q` or `c` cancels.
+  - **CTX**: `percent` (default) or `tokens`.
+  - **Layout**: `auto` (default), `list`, `band` or `detail`. This version draws the list in every
+    layout; the value is kept for the layouts to come. `mesh --layout <name>` or `MESH_TUI_LAYOUT`
+    chooses one for a run.
+  - **Aide**: `line` (default) or `off`; **Bell**: `off` (default), `needs-you` or `for-you`. Both
+    are kept for later versions and change nothing yet.
+
+  Two keys are in the file only: `"mouse": "on"` (off by default; with it a click selects a row, a
+  click on the selected row jumps, the wheel moves, and a plain drag no longer selects text) and
+  `"ctxWindow"` (above). `MESH_TUI_ASCII=1` draws the icons in ASCII; `NO_COLOR` turns colour off;
+  `MESH_TUI_STATS=1` shows the time and bytes of each frame on the second line.
 - **a** sets autopilot:
   - `nudge` (default): a session that stops mid-step gets "continue" twice, then mesh notifies you;
   - `chain`: when a step is done, the session takes the next ready one;
@@ -135,7 +159,7 @@ mesh autopilot payments-api chain
 The columns: `name`, `repo`, `dir` (the folder, cut at the start), `step`, `labels`, `status`, `ctx`,
 `age`, `model`, `effort`, `mode` (permission mode), `turns`, `prompts` (prompts you typed), `up`
 (time since it started), `instate` (time in its current state), `auto`, `msg` (messages that wait),
-`shells`, `kind`, `agent`, `pid` and `sid`. The default is `name,repo,step,status,ctx,age`.
+`shells`, `kind`, `agent`, `claude`, `rc`, `pid` and `sid`. The default is `name,repo,status,ctx,claude,age`.
 `--columns` wins over the saved choice. What a hidden column would show (a waiting message,
 autopilot `chain`, `bg`, labels) goes at the start of STATUS.
 

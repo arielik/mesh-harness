@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { plainText, VtScreen } from "../../../test/helpers/vt-screen.ts";
 import { DaemonHttpError, type DaemonClient } from "../client.ts";
 import { LoginCancelled } from "../login.ts";
 import type { Session } from "../../protocol/index.ts";
@@ -27,6 +28,8 @@ interface Term {
   frames: string[];
   /** The text written since the last `mark()`, ANSI sequences removed. */
   since(): string;
+  /** RL-58 T1: what the screen shows now. */
+  screen(): string;
   mark(): void;
   press(...keys: string[]): Promise<void>;
 }
@@ -49,6 +52,8 @@ function fakeTerminal(): Term {
   (input as unknown as { ref: () => void; unref: () => void }).unref = () => undefined;
   const frames: string[] = [];
   const out = process.stdout as unknown as Record<string, unknown>;
+  // RL-58 T1: the screen layer writes changed lines only; `since` reads the screen as it is now, then the text written.
+  const vt = new VtScreen(() => ({ width: Number(out.columns ?? 80), height: Number(out.rows ?? 24) }));
   const saved = { isTTY: out.isTTY, columns: out.columns, rows: out.rows };
   const stdinDesc = Object.getOwnPropertyDescriptor(process, "stdin");
   Object.defineProperty(process, "stdin", { configurable: true, get: () => input });
@@ -56,7 +61,9 @@ function fakeTerminal(): Term {
   out.columns = 160;
   out.rows = 40;
   const wr = vi.spyOn(process.stdout, "write").mockImplementation(((chunk: string | Uint8Array) => {
-    frames.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    frames.push(text);
+    vt.write(text);
     return true;
   }) as typeof process.stdout.write);
   restore.push(() => {
@@ -67,12 +74,11 @@ function fakeTerminal(): Term {
     out.rows = saved.rows;
   });
   let from = 0;
-  // eslint-disable-next-line no-control-regex -- strip terminal escapes
-  const strip = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\x1b[()][A-Z0-9]/g, "");
   return {
     input,
     frames,
-    since: () => strip(frames.slice(from).join("")),
+    since: () => `${vt.text()}\n${plainText(frames.slice(from).join(""))}`,
+    screen: () => vt.text(),
     mark: () => {
       from = frames.length;
     },
@@ -599,8 +605,9 @@ describe("RL-33 update notice and Ctrl+R", () => {
     expect(text).toContain("Upgraded to mesh 0.1.52. 3 open sessions keep their old hooks until you restart them.");
     expect("MESH_UPGRADED_FROM" in env).toBe(false);
     expect(process.env.MESH_UPGRADED_FROM).toBeUndefined();
+    // RL-58 T1: the screen layer's reset (\x1b[0m) on a full repaint is not colour.
     // eslint-disable-next-line no-control-regex -- colour codes
-    expect(raw).not.toMatch(/\x1b\[[0-9;]*m/);
+    expect(raw).not.toMatch(/\x1b\[(?!0?m)[0-9;]*m/);
     // With colour (no NO_COLOR) the same TUI paints.
     const c = await startUpdate({ version: "0.1.50", update: upd() });
     const painted = c.t.frames.join("");
@@ -610,8 +617,8 @@ describe("RL-33 update notice and Ctrl+R", () => {
     const dumb = d.t.frames.join("");
     await d.stop();
     expect(dumb).toContain(AVAILABLE);
-    // eslint-disable-next-line no-control-regex -- colour codes
-    expect(dumb).not.toMatch(/\x1b\[[0-9;]*m/);
+    // eslint-disable-next-line no-control-regex -- colour codes (RL-58 T1: the screen layer's reset is not colour)
+    expect(dumb).not.toMatch(/\x1b\[(?!0?m)[0-9;]*m/);
   });
 
   it("test_AC18_older_daemon", async () => {
@@ -685,7 +692,7 @@ describe("login notice and l", () => {
     daemon.state = s.state;
     const first = s.t.since();
     expect(first).toContain(REFUSED);
-    expect(first).toContain("↑↓ move · l log in · q quit");
+    expect(first).toContain("↑↓ j k move · l log in · ? keys · q quit");
     // The notice and its key work on the panels too.
     await s.t.press("o");
     await sleep(60);
@@ -842,7 +849,7 @@ describe("login notice and l", () => {
     // The first status asked after the login still says auth-failed: the notice and `l` are back.
     expect(back).toContain(LOGIN_NOT_PICKED_UP);
     expect(back).toContain(REFUSED);
-    expect(back).toContain("l log in · q quit");
+    expect(back).toContain("l log in · ? keys · q quit");
     s.t.mark();
     await s.t.press("l");
     await sleep(80);
@@ -883,7 +890,8 @@ describe("login notice and l", () => {
     const raw = s.t.frames.join("");
     expect(s.seen[0]?.hub).toBe("https://hub.example/mesh");
     expect(s.t.since()).toContain("Logging in to https://hub.example. Ctrl+C cancels.");
-    expect(raw).not.toContain("\x1b[2J");
+    // RL-58 T1: the screen layer clears the screen itself (\x1b[2J); the user's name never carries it.
+    expect(raw).not.toContain("ann\x1b[2J");
     await s.t.press("x");
     await sleep(100);
     await s.stop();
@@ -1464,11 +1472,12 @@ describe("RL-45-diff-tui r2: a short terminal, the old turns route, a failed tur
     const { t, stop } = await start(f);
     await t.press("T");
     await sleep(80);
-    const before = t.frames.at(-1) ?? "";
+    // RL-58 T1: the screen layer writes changed lines only; read the screen.
+    const before = t.screen();
     fail = true;
     await t.press(DOWN, ENTER, "n");
     await sleep(80);
-    const after = t.frames.at(-1) ?? "";
+    const after = t.screen();
     await stop();
     expect(before).toContain("two reviews");
     expect(after).toContain("the daemon is busy");
@@ -1514,7 +1523,7 @@ describe("RL-45 AC-10 header and notice", () => {
     const idle = t.since();
     await stop();
     expect(working).toMatch(/aide: working [34]s/);
-    expect(working).toContain("t ask aide · T aide · q quit");
+    expect(working).toContain("t ask aide · T aide · ? keys · q quit");
     expect(down).toContain("aide down");
     expect(idle).toContain("aide 0");
   });

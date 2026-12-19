@@ -6,6 +6,7 @@
 
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { plainText, VtScreen } from "../../../test/helpers/vt-screen.ts";
 import type { DaemonClient } from "../client.ts";
 import type * as Restart from "../restart.ts";
 import type { RestartDeps } from "../restart.ts";
@@ -49,6 +50,8 @@ const sess = (o: Partial<Session>): Session => ({ ...base, ...o }) as Session;
 interface Term {
   input: PassThrough & { isTTY?: boolean; setRawMode?: (b: boolean) => unknown; isRaw?: boolean };
   since(): string;
+  /** RL-58 T1: what the screen shows now. */
+  screen(): string;
   mark(): void;
   press(...keys: string[]): Promise<void>;
 }
@@ -70,6 +73,8 @@ function fakeTerminal(): Term {
   (input as unknown as { ref: () => void; unref: () => void }).unref = () => undefined;
   const frames: string[] = [];
   const out = process.stdout as unknown as Record<string, unknown>;
+  // RL-58 T1: the screen layer writes changed lines only; `since` reads the screen as it is now, then the text written.
+  const vt = new VtScreen(() => ({ width: Number(out.columns ?? 80), height: Number(out.rows ?? 24) }));
   const saved = { isTTY: out.isTTY, columns: out.columns, rows: out.rows };
   const stdinDesc = Object.getOwnPropertyDescriptor(process, "stdin");
   Object.defineProperty(process, "stdin", { configurable: true, get: () => input });
@@ -77,7 +82,9 @@ function fakeTerminal(): Term {
   out.columns = 160;
   out.rows = 40;
   const wr = vi.spyOn(process.stdout, "write").mockImplementation(((chunk: string | Uint8Array) => {
-    frames.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    frames.push(text);
+    vt.write(text);
     return true;
   }) as typeof process.stdout.write);
   restore.push(() => {
@@ -88,11 +95,10 @@ function fakeTerminal(): Term {
     out.rows = saved.rows;
   });
   let from = 0;
-  // eslint-disable-next-line no-control-regex -- strip terminal escapes
-  const strip = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\x1b[()][A-Z0-9]/g, "");
   return {
     input,
-    since: () => strip(frames.slice(from).join("")),
+    since: () => `${vt.text()}\n${plainText(frames.slice(from).join(""))}`,
+    screen: () => vt.text(),
     mark: () => {
       from = frames.length;
     },
