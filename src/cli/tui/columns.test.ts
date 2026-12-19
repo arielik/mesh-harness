@@ -80,7 +80,7 @@ describe("columns", () => {
   it("renders a row of fixed-width cells with a header", () => {
     const lines = render({ sessions: [s({ name: "planner", ctxTokens: 92_400, model: "claude-opus-5-5", claudeVersion: "2.1.352", claudeOutdated: true })], messages: [], now: NOW, width: 100, height: 10, header: "H", color: false });
     expect(lines[2]).toBe("    NAME        REPO              STATUS                                        CTX  CLAUDE      AGE");
-    expect(lines[4]).toBe("  ○ planner     sdn-architectur…  done: Docs updated.                           92k  2.1.352↑     1m");
+    expect(lines[4]).toBe("  ○ planner     sdn-architectur…  done: Docs updated.                           46%  2.1.352↑     1m");
   });
 
   it("shows the session label in NAME when REPO is hidden, and keeps hidden marks in STATUS", () => {

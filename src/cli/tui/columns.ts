@@ -54,6 +54,10 @@ export interface CellInput {
   home?: string | undefined;
   /** The REPO column is shown: NAME then shows only a name the session was given. */
   repoShown?: boolean | undefined;
+  /** RL-58 T1: CTX as a percent of the window (the TUI's default) or in tokens (`mesh ls`, the `ctx` setting). */
+  ctx?: "percent" | "tokens" | undefined;
+  /** RL-58 T1: the `ctxWindow` setting: the window per model. */
+  ctxWindow?: Readonly<Record<string, number>> | undefined;
 }
 
 export interface Column {
@@ -103,7 +107,14 @@ export const COLUMNS: Readonly<Record<ColumnKey, Column>> = {
   step: { key: "step", header: "STEP", width: 12, about: "the mesh step it holds", cell: (s) => s.step ?? "—" },
   labels: { key: "labels", header: "LABELS", width: 16, about: "its labels", cell: (s) => (s.labels?.length ? s.labels.join(",") : "—") },
   status: { key: "status", header: "STATUS", width: 0, about: "what it does now (takes the free width)", cell: (_s, c) => c.detail },
-  ctx: { key: "ctx", header: "CTX", width: 5, right: true, about: "context in use, in tokens, at its last call", cell: (s) => tokens(s.ctxTokens) },
+  ctx: {
+    key: "ctx",
+    header: "CTX",
+    width: 5,
+    right: true,
+    about: "context in use at its last call: percent of its window (or tokens, the ctx setting)",
+    cell: (s, c) => (c.ctx === "percent" ? percentCell(ctxPercent(s, c.ctxWindow)) : tokens(s.ctxTokens)),
+  },
   age: { key: "age", header: "AGE", width: 4, right: true, about: "time since its last activity", cell: () => "" },
   model: { key: "model", header: "MODEL", width: 14, about: "the model", cell: (s) => (s.model ? s.model.replace(/^claude-/, "") : "—") },
   effort: { key: "effort", header: "EFFORT", width: 6, about: "the effort of its last turn", cell: (s) => s.effort ?? "—" },
@@ -123,6 +134,34 @@ export const COLUMNS: Readonly<Record<ColumnKey, Column>> = {
   pid: { key: "pid", header: "PID", width: 7, right: true, about: "the process id", cell: (s) => n0(s.pid) },
   sid: { key: "sid", header: "SID", width: 8, about: "the mesh session id (start)", cell: (s) => s.sid.slice(0, 8) },
 };
+
+/** RL-58 T1: the default context window, and the one a session has once it went past it. */
+export const CTX_WINDOW = 200_000;
+export const CTX_WINDOW_1M = 1_000_000;
+
+/**
+ * RL-58 T1 (v2 S4/S5): the context window of a session: `ctxWindow[model]` (the model with or without its
+ * `claude-` prefix), else 1M once its context went past 200k, else 200k. Known gap: a 1M session under 200k
+ * counts against 200k (Claude Code's session file names no window).
+ */
+export function ctxWindowOf(s: Pick<Session, "model" | "ctxTokens">, windows?: Readonly<Record<string, number>>): number {
+  if (windows && s.model) {
+    const w = windows[s.model] ?? windows[s.model.replace(/^claude-/, "")] ?? windows[`claude-${s.model}`];
+    if (w !== undefined && w > 0) return w;
+  }
+  return (s.ctxTokens ?? 0) > CTX_WINDOW ? CTX_WINDOW_1M : CTX_WINDOW;
+}
+
+/** RL-58 T1: the context in use as a percent of its window, or undefined when unknown. */
+export function ctxPercent(s: Pick<Session, "model" | "ctxTokens">, windows?: Readonly<Record<string, number>>): number | undefined {
+  if (s.ctxTokens === undefined) return undefined;
+  return (100 * s.ctxTokens) / ctxWindowOf(s, windows);
+}
+
+/** `38%`, or `—` when unknown. */
+export function percentCell(p: number | undefined): string {
+  return p === undefined ? "—" : `${Math.round(p)}%`;
+}
 
 /** RL-57 REQ-V-6: the CLAUDE cell: the running version, `↑` when outdated, `—` when unknown. */
 export function claudeCell(s: Pick<Session, "claudeVersion" | "claudeOutdated">): string {

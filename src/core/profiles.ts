@@ -128,6 +128,12 @@ export const MESH_ENV_RESERVED = [
   // RL-57 D7: turns Remote Control off for the sessions mesh starts.
   "MESH_REMOTE_CONTROL",
   "MESH_TUI_TMUX",
+  // RL-58: the TUI's layout for one run (T1), its stats corner and ASCII icons (WP6).
+  "MESH_TUI_LAYOUT",
+  "MESH_TUI_STATS",
+  "MESH_TUI_ASCII",
+  // Not an env name: the TUI palette's constant (theme.ts); test_RL1_env_mesh_names reserves every MESH_* word.
+  "MESH_NIGHT",
 ] as const;
 const ENV_RESERVED_PREFIXES = ["MESH_HUB_", "CLAUDE_", "ANTHROPIC_", "GIT_", "LD_", "DYLD_"] as const;
 const ENV_RESERVED = new Set<string>([
