@@ -124,7 +124,8 @@ export function settle(steps: readonly Step[], now: number, holds: (s: Step) => 
       let want: Step["state"] | undefined;
       if (s.state === "blocked") {
         if (depsSatisfied(s, byId)) want = !s.policy?.when || held(s) ? "ready" : "skipped";
-      } else if (s.state === "ready" || s.state === "skipped") {
+      } else if (s.state === "ready" || (s.state === "skipped" && !s.closed)) {
+        // RL-58: a step closed by a person stays skipped.
         if (!depsSatisfied(s, byId)) want = "blocked";
       }
       if (want && want !== s.state) {
@@ -159,6 +160,14 @@ export interface Materialized {
   changedForHolder: Step[];
 }
 
+/** RL-58 review r1 F3, r2 N3: a closed step that leaves `skipped` loses its close; its summary is the one it had before. */
+function clearClose(s: Step): void {
+  const before = s.closed?.summary;
+  delete s.closed;
+  delete s.summary;
+  if (before !== undefined) s.summary = before;
+}
+
 /**
  * Turn an approved plan into steps (plan §3.4, replan rules): done steps stay; steps with the same
  * id keep their state; steps no longer in the plan are dropped; new steps start blocked.
@@ -188,6 +197,7 @@ export function materialize(goal: string, version: number, plan: readonly PlanSt
       if (old.state === "skipped" || (old.state === "ready" && policy?.when)) state = same() ? old.state : "blocked";
       const next: Step = { ...old, ...fields, state, updatedAt: now };
       if (!policy) delete next.policy;
+      if (old.closed && state !== "skipped") clearClose(next);
       if (old.brief !== p.brief && (old.state === "claimed" || old.state === "paused")) changedForHolder.push(next);
       out.set(id, next);
     } else {
@@ -198,6 +208,7 @@ export function materialize(goal: string, version: number, plan: readonly PlanSt
     if (inPlan.has(old.id) || old.kind === "design" || old.state === "done" || old.state === "dropped") continue;
     const dropped: Step = { ...old, state: "dropped", updatedAt: now };
     delete dropped.holderSid;
+    if (old.closed) clearClose(dropped);
     if (dropped.offer?.state === "accepted") delete dropped.offer;
     out.set(old.id, dropped);
   }
@@ -233,7 +244,7 @@ export function reopen(steps: readonly Step[], ids: readonly string[], now: numb
   while (queue.length) {
     const id = queue.shift() as string;
     // RL-2: skipped dependants wait again too (they are decided again once their deps are done).
-    for (const d of [...all.values()].filter((x) => x.deps.includes(id) && (x.state === "done" || x.state === "skipped"))) {
+    for (const d of [...all.values()].filter((x) => x.deps.includes(id) && (x.state === "done" || (x.state === "skipped" && !x.closed)))) {
       const next: Step = { ...d, state: "blocked", updatedAt: now };
       delete next.outcome;
       delete next.holderSid;

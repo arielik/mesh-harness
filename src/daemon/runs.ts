@@ -12,7 +12,7 @@ import { basename, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { HeadlessRunner } from "../claude/index.ts";
 import { installPushGuard } from "./push-guard.ts";
-import { activityFromStream, agentFileHash, builtinProfile, HEADLESS_ENV_UNSET, headlessArgv, headlessPrompt, parseAgentFile, profileRunEnv, profileSha256, redactSecrets, renderTail, stepSlug, telemetryFromStream } from "../core/index.ts";
+import { activityFromStream, agentFileHash, builtinProfile, HEADLESS_ENV_UNSET, headlessArgv, headlessPrompt, parseAgentFile, profileRunEnv, profileSha256, redactSecrets, renderTail, runApiFailure, stepSlug, telemetryFromStream } from "../core/index.ts";
 import {
   AgentDef,
   MESH_TOOL_RULES,
@@ -1136,7 +1136,9 @@ export class HeadlessRuns {
         this.saveEnd(run, e);
       }
       if (!e.doneDone) {
-        const summary = meta.notStarted ? `headless run of ${run.step} did not start: ${meta.notStarted}` : `headless run ended without mesh_done (exit ${exit})`;
+        const summary = meta.notStarted
+          ? `headless run of ${run.step} did not start: ${meta.notStarted}`
+          : (runApiFailure(this.read(run, "stream.jsonl"), hostname()) ?? `headless run ended without mesh_done (exit ${exit})`);
         const sid = [...sids].find((x) => x !== run.sessionId && this.deps.sessions().some((s) => s.sid === x));
         // RL-1: closeAsFail, so a review record stored by the run does not close the step done.
         const done = await this.call<DoneResult>(run, "done", "POST", this.stepPath(run.step, "/done"), { outcome: "fail", summary, reopen: [], closeAsFail: true, ...(sid ? { sid } : {}) });

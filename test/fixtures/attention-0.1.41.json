@@ -22,13 +22,6 @@
         "at": 1795173000000
       },
       {
-        "kind": "parked",
-        "text": "G4.x is parked: round cap (2)",
-        "goal": "G4",
-        "step": "G4.x",
-        "at": 1795172400000
-      },
-      {
         "kind": "question",
         "text": "ann asks: lunch?",
         "sid": "s-ny2",

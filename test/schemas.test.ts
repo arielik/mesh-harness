@@ -687,7 +687,7 @@ describe("RL-6 AC-16 checks, schema, routes", () => {
 
   it("test_AC16_version", () => {
     // RL-12 AC-12: the release is v0.1.31 (was v0.1.30).
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.78");
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.79");
   });
 
   it("test_AC07_route_table", () => {
@@ -783,7 +783,7 @@ describe("RL-9 AC-18/AC-19 routes and schema", () => {
   });
 
   it("test_AC19_version", () => {
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.78"); // RL-12 AC-12 (was 0.1.30)
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.79"); // RL-12 AC-12 (was 0.1.30)
   });
 
   it("test_AC19_schema_version", () => {
@@ -822,7 +822,7 @@ describe("RL-10 AC-12/AC-13 routes and schema", () => {
   });
 
   it("test_AC13_version", () => {
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.78"); // RL-12 AC-12 (was 0.1.30)
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.79"); // RL-12 AC-12 (was 0.1.30)
   });
 
   it("test_AC13_schema_version", () => {
@@ -871,6 +871,15 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
     delete paths["/v1/steps/{id}/activity"];
     const sync = paths["/v1/sync"] as { post: { requestBody: { content: Record<string, { schema: { properties: { machine: { properties: Record<string, unknown> } } } }> } } };
     delete sync.post.requestBody.content["application/json"]?.schema.properties.machine.properties.runActivity;
+    // RL-58 adds the close path and the optional `closed` of a step (every schema object that is a Step).
+    delete paths["/v1/steps/{id}/close"];
+    const steps = (v: unknown): void => {
+      if (!v || typeof v !== "object") return;
+      const props = (v as { properties?: Record<string, unknown> }).properties;
+      if (props && "stoppedRun" in props) delete props.closed;
+      for (const x of Object.values(v as Record<string, unknown>)) steps(x);
+    };
+    steps(doc);
     const { createHash } = await import("node:crypto");
     expect(createHash("sha256").update(JSON.stringify(doc)).digest("hex")).toBe(BEFORE);
   });
@@ -888,6 +897,9 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
     after.splice(after.indexOf("debrief-sla") + 1, 0, "debrief-split");
     // RL-54 adds `run-activity` (sorted: after `review-decisions`).
     after.splice(after.indexOf("review-decisions") + 1, 0, "run-activity");
+    // RL-58 REQ-NY-12 adds `attention-goal-state` (after `alert-notify`) and `step-close` (after `step-assign-for`).
+    after.splice(after.indexOf("alert-notify") + 1, 0, "attention-goal-state");
+    after.splice(after.indexOf("step-assign-for") + 1, 0, "step-close");
     expect([...HUB_FEATURES]).toEqual(after);
   });
 });
