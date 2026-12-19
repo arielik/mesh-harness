@@ -42,6 +42,12 @@ Base: branch feat/tui-programme (RC column 4bb40d1, docs d52f704).
 
 Then: full suite, review, smoke in a private tmux, release, hub deploy, upgrade both users.
 
+## Numbering
+RL-58 and v0.1.79 were taken by a concurrent session (needs-you hygiene, local branch release/0.1.79, local tag
+v0.1.79, not pushed as of 2026-12-19 16:11). This programme becomes **RL-59**, released as **0.1.80** on top of
+release/0.1.79 (merge it before the version commit). The RL-58 names in commits and tests of this programme are
+renamed to RL-59 after T3 and F1 merge.
+
 ## Queue
 - [x] wave 1 launched 2026-12-19 15:02 (7 agents, worktree isolation, branches feat/tui-wp1..7)
 - [x] wave 1 merged into feat/tui-programme (WP7 287d917, WP6 9be668b, WP1 3122e97, WP5 2bf4004, WP3 aec816c, WP4, WP2)
