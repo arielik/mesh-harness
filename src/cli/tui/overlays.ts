@@ -20,9 +20,9 @@ interface Frame {
 export const KEY_SECTIONS: readonly (readonly [string, readonly string[]])[] = [
   ["MOVE", ["↑↓ j k move · / find (name, repo, step, label) · Esc or ← clears the find", "i next thing that waits on you: a session that needs you, then FOR YOU, then an unread ✓ (again: the one after)", 'mouse, with "mouse": "on" in tui.json: click selects, click again jumps, wheel scrolls']],
   ["SESSION", ["⏎ jump (headless run: watch) · s say · a autopilot nudge·chain·off · L labels", "n take the next ready step · U restart on the installed Claude · x kill (Ctrl+Z only)", "✓ turn ended since you looked · z mark this row read · Z mark every row read"]],
-  ["AIDE", ["t ask the aide · T the aide's turns, notes and proposals"]],
+  ["AIDE", ["t ask the aide · T the aide's turns, notes and proposals", "t turns the aide line into the prompt: ⏎ sends, Esc or ← back, ↑ your last question"]],
   ["PANELS", ["g goals · p pulses · m machines · o offers · N new session · each key again goes back"]],
-  ["OTHER", ["c settings (columns, ctx, layout, aide, bell) · r refresh", "Ctrl+R upgrade or reload (when ▲ offers it) · l log in (when asked) · q quit"]],
+  ["OTHER", ["c settings (columns, ctx, layout, aide, bell) · r refresh", "w next layout (list → band → detail) for this run; ⏎ on Layout in c saves it", "Ctrl+R upgrade or reload (when ▲ offers it) · l log in (when asked) · q quit"]],
   ["PROMPTS", ["⏎ sends · Esc or Ctrl+C cancels · a confirm line: the key it names, any other key cancels"]],
 ];
 

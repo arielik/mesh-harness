@@ -3,8 +3,7 @@
  * (columns, ctx, layout, aide, bell); two are in the file only (`mouse`, `ctxWindow`). All live in
  * ~/.config/mesh/tui.json next to keys other code keeps there (the escape-time hint); a save keeps them.
  *
- * Only `list` is drawn in T1. `layout` (band, detail, auto) and `aide` are stored for the later steps; `bell`
- * rings since RL-58 T2 (bell.ts).
+ * RL-58 T4 draws every `layout` (layouts.ts) and the `aide` line (aideline.ts); `bell` rings since RL-58 T2 (bell.ts).
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -107,8 +106,8 @@ const CHOICES: Record<Exclude<SettingRow, "columns">, readonly string[]> = { ctx
 export const SETTING_ABOUT: Record<SettingRow, string> = {
   columns: "the columns of the list (⏎ chooses)",
   ctx: "CTX in percent of the context window, or tokens",
-  layout: "auto, list, band, detail (list is drawn for now)",
-  aide: "the aide line (saved; drawn in a later version)",
+  layout: "auto (detail from 180 columns, else list), list, band, detail · w: for this run",
+  aide: "line: the aide's answer or state above the hints (t asks in it) · off",
   bell: "the terminal bell: when a session needs you (needs-you), or also a new FOR YOU item (for-you)",
 };
 
@@ -126,7 +125,7 @@ export function cycleSetting(s: TuiSettings, row: SettingRow, dir: 1 | -1): Save
   return { [row]: next } as SavedSetting;
 }
 
-export const SETTINGS_FOOTER = "↑↓ j k move · ←→ space change (saved) · ⏎ columns · c q or Esc close";
+export const SETTINGS_FOOTER = "↑↓ j k move · ←→ space change (saved) · ⏎ columns, or saves the layout · c q or Esc close";
 
 /** What a key does in the panel. */
 export type SettingsAction = { kind: "close" } | { kind: "columns" } | { kind: "set"; change: SavedSetting } | { kind: "none" };
@@ -137,6 +136,8 @@ export function settingsKey(p: SettingsPanel, s: TuiSettings, key: string): Sett
   else if (key === "\x1b[B" || key === "\x1bOB" || key === "j") p.cursor = Math.min(SETTING_ROWS.length - 1, p.cursor + 1);
   else if (key === "\x1b" || key === "q" || key === "c" || key === "\x03") return { kind: "close" };
   else if (key === "\r" && row === "columns") return { kind: "columns" };
+  // RL-58 T4: ⏎ on Layout saves the layout shown (the one `w` chose for this run).
+  else if (key === "\r" && row === "layout") return { kind: "set", change: { layout: s.layout } };
   else if (key === " " || key === "\r" || key === "\x1b[C" || key === "\x1bOC") {
     const change = cycleSetting(s, row, 1);
     if (change) return { kind: "set", change };
