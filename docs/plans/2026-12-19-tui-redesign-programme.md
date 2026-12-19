@@ -71,3 +71,10 @@ release/0.1.79 (merge it before the version commit). The RL-58 names in tests, c
 - Follow-ups: `claude attach` exit code on a normal detach (F1 S3 makes non-zero show "failed"); S4 has no
   automated test; mesh ls 155 ms (client.ts node:http + lazy zod); setup does not prebuild the snapshot; FOR YOU
   shows old failed steps and debriefs (18 on ghost2) - consider an age cap or a "close" key via mesh step close.
+
+## Shipped 2026-12-19 22:57
+- main = 6bd5dd4, tags v0.1.79 and v0.1.80 pushed; both release jobs succeeded.
+- Hub: vpc-infra-deploy 70928da7, DEPLOY-286, hub v0.1.80 (sha256:38d892e8…), /healthz 0.1.80 at 22:56.
+- Daemons: ghost2 and OS user ghost upgraded 0.1.78 -> 0.1.80 with mesh upgrade.
+- Live check: TUI on the 0.1.80 daemon shows a live pane preview; FOR YOU 10 (was 18 before the hub dropped done goals).
+- DEPLOY-285 (mesh-ai gateway, other session) is still unpushed on vpc-infra-deploy branch deploy/needs-you-triage.
