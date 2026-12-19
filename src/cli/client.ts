@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { secondsText } from "../core/aide-views.ts";
+import type { ActivityFeedView, PreviewView } from "../protocol/views.ts";
 import { KEY_HEADER, Proposal, SayResponse, type RunActivityView, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult, type TurnOrigin, type RestartCode } from "../protocol/index.ts";
 
 export class DaemonUnreachable extends Error {
@@ -234,6 +235,20 @@ export class DaemonClient {
     if (q.limit !== undefined) p.set("limit", String(q.limit));
     return (await this.call("GET", `/local/activity?${p.toString()}`)) as RunActivityView;
   }
+
+  // ----- RL-58 WP7: the read views of the Detail layout (src/daemon/views.ts). -----
+
+  /** RL-58 WP7: recent events that concern you (scope "mine"), newest first, at most 50; the daemon caches the hub part 30 s. */
+  async activityFeed(): Promise<ActivityFeedView> {
+    return (await this.call("GET", "/local/views/activity")) as ActivityFeedView;
+  }
+
+  /** RL-58 WP7: the last `lines` (1 to 200, default 20) lines of a session's tmux pane, SGR colour kept. */
+  async preview(sid: string, lines = 20): Promise<PreviewView> {
+    return (await this.call("GET", `/local/views/preview?${new URLSearchParams({ sid, lines: String(lines) }).toString()}`)) as PreviewView;
+  }
+
+  // ----- RL-58 WP7 end -----
 
   // ----- RL-45 begin (docs/specs/RL-45.md REQ-TU-1): the aide routes. -----
   // `aide`, `aideNotes` and `instructionDecide` are RL-44 routes (REQ-AD-13, REQ-AD-15), checked with

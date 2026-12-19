@@ -152,6 +152,9 @@ import { HttpError } from "./http-error.ts";
 import { isOutdated, readRunningVersion, remoteControlOf, type InstalledClaudeCache, type VersionFs } from "./claude-versions.ts";
 import { AideProposals, NextReadError, OfflineBeforeSend } from "./aide-proposals.ts";
 import { AideDigests } from "./aide-digest.ts";
+import { run as runTmux, type Runner } from "../mux/exec.ts";
+import { ActivityFeed, Preview, type ActivityFeedView, type PreviewView } from "./views.ts";
+import type { LiveView } from "../protocol/index.ts";
 
 export interface DaemonDeps {
   listAgents(): Promise<AgentEntry[] | null>;
@@ -272,6 +275,8 @@ export interface DaemonDeps {
   aideEndGraceMs?: number;
   /** RL-48 REQ-PIN-7: how long a start waits for the claim of the aide pin (default 3 000). */
   aidePinWaitMs?: number;
+  /** RL-58 WP7: runs `tmux capture-pane` for `GET /local/views/preview` (tests: a fake). Default: the real tmux. */
+  previewRunner?: Runner;
 }
 
 /** `kill -0`: EPERM means the process exists but belongs to someone else. */
@@ -1935,6 +1940,32 @@ export class Daemon {
     }
   }
 
+  // ---------- RL-58 WP7 read views: GET /local/views/activity, GET /local/views/preview ----------
+
+  private activityFeed: ActivityFeed | undefined;
+  private previewView: Preview | undefined;
+
+  /** RL-58 WP7: recent events that concern you (scope "mine"), hub part cached 30 s, local only offline. */
+  private async activityFeedLocal(): Promise<ActivityFeedView> {
+    this.activityFeed ??= new ActivityFeed({
+      now: () => this.deps.now(),
+      live: () => (this.link?.credentials() ? this.link.rpc<LiveView>("GET", "/v1/live") : undefined),
+      offline: () => this.link?.offline ?? false,
+      sessions: () => this.sessions,
+      proposals: () => this.proposals?.readAll() ?? [],
+    });
+    return this.activityFeed.read();
+  }
+
+  /** RL-58 WP7: the last `lines` lines of a session's tmux pane, SGR kept, at most 4 reads a second per session. */
+  private async previewLocal(q: URLSearchParams): Promise<PreviewView> {
+    const sid = q.get("sid");
+    if (!sid) throw new HttpError(400, "expected sid=<sid>", "bad-sid");
+    const lines = Preview.lines(q.get("lines"));
+    this.previewView ??= new Preview({ now: () => this.deps.now(), runner: (cmd, args, o) => (this.deps.previewRunner ?? runTmux)(cmd, args, o) });
+    return this.previewView.read(sid, this.sessions.find((s) => s.sid === sid), lines);
+  }
+
   // ---------- RL-43 status reads: GET /local/read/:view ----------
 
   /** RL-43 REQ-SR-2: one view, read from the hub (through the link) or from this daemon, and rendered. */
@@ -3010,6 +3041,9 @@ export class Daemon {
       }
       if (req.method === "GET" && path.startsWith("/local/read/")) return send(res, 200, await this.readView(viewName(path.slice("/local/read/".length)), url.searchParams));
       if (req.method === "GET" && path === "/local/activity") return send(res, 200, await this.activityLocal(url.searchParams));
+      // RL-58 WP7: the read views of the TUI's Detail layout (src/daemon/views.ts).
+      if (req.method === "GET" && path === "/local/views/activity") return send(res, 200, await this.activityFeedLocal());
+      if (req.method === "GET" && path === "/local/views/preview") return send(res, 200, await this.previewLocal(url.searchParams));
       if (req.method === "GET" && path === "/local/in-session") return send(res, 200, await this.inSession(url.searchParams.get("pid")));
       if (path.startsWith("/local/aide")) return await this.aideRoute(req, res, path, url.searchParams);
       if (path === "/local/proposals" || path === "/local/proposal-decide" || path === "/local/proposal-hold") return await this.proposalRoute(req, res, path, url.searchParams);
