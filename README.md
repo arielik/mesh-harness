@@ -34,10 +34,13 @@ mesh restart --outdated   # resume sessions on an older Claude Code on the insta
 mesh ls             # same list, plain text (--json)
 mesh say <session> "continue with the tests"
 mesh jump <session>
+mesh jump --next     # the next session that waits on you, oldest first (prefix + J in tmux session "mesh")
 mesh setup --uninstall   # removes the hooks, restoring your settings file byte for byte
 ```
 
 **From any terminal** (0.1.76 and later). `mesh` started outside tmux puts itself in tmux: it makes (or reuses) the tmux session `mesh`, runs the list in its window `mesh` and attaches your terminal, so jump and `prefix + m` work at once. `prefix + d` detaches; `mesh` again comes back to the same list. Inside tmux nothing changes. Turn it off with `mesh --no-tmux`, `MESH_TMUX=off`, or `mesh setup --tui-tmux off` (the `daemon.json` key `tuiTmux`). Without tmux installed the list runs in place and says so.
+
+**Next that waits on you.** `mesh jump --next` switches to the pane of the session that has waited longest for you (a permission, a question, input); run again from that pane, it goes to the next one and wraps around, so you answer them pane to pane without going back to the list. With nothing waiting it says so. In the tmux session `mesh` (made by `mesh` or `mesh run`), `prefix + J` runs it, but only when `J` is free on that tmux server: mesh never replaces a binding of yours, and refreshes only the one it made. `MESH_NEXT_KEY=K` uses another key, `MESH_NEXT_KEY=off` binds none. To bind it yourself (for example in `~/.tmux.conf`): `bind-key J run-shell -b "mesh jump --next --from '#{pane_id}' --client '#{client_name}'"` (use the full path of `mesh` when the tmux server's PATH lacks it).
 
 **New sessions.** In the list, `N` opens a folder picker at the folder you started `mesh` in: type to filter, → opens a folder, ← goes up, ⏎ starts Claude Code there in a new tmux session named `<folder>-<random>` and switches to it; the list shows it at once and `prefix + m` comes back. `mesh new [folder] [--no-switch]` does the same from a shell.
 
@@ -115,8 +118,13 @@ Walkthrough: [docs/guide/scheduled-reviews.md](docs/guide/scheduled-reviews.md).
 Requires pnpm and tmux. Node 24 is downloaded by pnpm (`devEngines`).
 
 ```bash
-pnpm check        # lint, typecheck, module boundaries, tests, build
+pnpm check        # lint, typecheck, module boundaries, tests, build, startup smoke check
+pnpm smoke:startup   # after pnpm build: --version time, what `mesh ls` loads, the TUI snapshot builds
 ```
+
+Startup stays lean only if `src/main.ts` imports nothing heavy: each command's code is loaded with `import()` once
+the command is known, and `test/startup-wp2.test.ts` fails when a local command loads the hub, the daemon,
+the MCP SDK, OIDC or pg. Put new heavy dependencies behind an `import()` in the command that needs them.
 
 Spikes and the end-to-end check run real Claude Code on your subscription (model haiku). They never touch `~/.claude/settings.json`:
 

@@ -7,7 +7,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { stringify, parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { sha256 } from "../auth/index.ts";
+import { sha256 } from "../auth/providers.ts";
 import { BUILTIN_PRESETS, hubOps, instantiate, jsonSafe, parsePreset, presetKindProblem, presetText, repoMatches, type Preset } from "../core/index.ts";
 import { NICKNAME_RULE, nicknameOk, PlanAc, PlanInput, writeFileAtomic, type Goal, type GoalDetail, type GoalMembership, type Step, type TopicView, type TrailFile } from "../protocol/index.ts";
 import { DaemonClient } from "./client.ts";

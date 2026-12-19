@@ -29,6 +29,7 @@ jobs:
       - run: pnpm boundaries
       - run: pnpm test
       - run: pnpm build
+      - run: pnpm smoke:startup
 
   # The store contract suite against Postgres (M4.6). The other jobs run it on SQLite only.
   postgres:

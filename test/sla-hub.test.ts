@@ -45,7 +45,7 @@ describe("RL-15 AC-07 SLA events and attention", { timeout: 120_000 }, () => {
     const ev = await events(k, "debrief.overdue");
     expect(ev.map((e) => [e.goal, e.step, e.payload])).toStrictEqual([[G, D, { to: "assignee", user: "bob", round: 1, since: t, slaMs: 7_200_000, dueAt: t + 2 * HOUR }]]);
     const bobAtt = (await attention(k, k.c.bob)).filter((a) => a.kind === "debrief_overdue");
-    expect(bobAtt).toStrictEqual([{ kind: "debrief_overdue", text: `Debrief ${D} "Debrief" is overdue: waiting since ${iso(t)}, SLA 2h`, goal: G, step: D, at: t + 2 * HOUR }]);
+    expect(bobAtt).toStrictEqual([{ kind: "debrief_overdue", text: `Debrief ${D} "Debrief" is overdue: waiting since ${iso(t)}, SLA 2h`, goal: G, step: D, at: t + 2 * HOUR, key: `debrief_overdue:${G}:${D}:-` }]);
     expect((await attention(k, k.c.ann)).filter((a) => a.kind === "debrief_overdue")).toHaveLength(0);
     // Twice the SLA: the pulse owner.
     await pk.tickAt(t + 4 * HOUR + 1);

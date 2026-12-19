@@ -11,7 +11,6 @@ import { AIDE_ENV_UNSET, AIDE_STARTING_PREFIX, claudeVersion, compareVersions, M
 import { age, ASK_LIMITS, confirmLine, jsonSafe, proposalMarks } from "../core/index.ts";
 import { jumpToPane, serverFromEnv } from "../mux/index.ts";
 import { stripUnsafe, type Session } from "../protocol/index.ts";
-import { packCommand } from "./aide-pack-commands.ts";
 import { AIDE_STATE_TIMEOUT_MS, DaemonClient, DaemonHttpError, DaemonTimeout, DaemonUnreachable, type AideProposal, type AideTurn } from "./client.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, NotSetUp, type CliEnv } from "./context.ts";
@@ -69,7 +68,8 @@ export async function aideCommand(args: readonly string[], deps: AideDeps): Prom
   if (sub === "log") return await logSub(args.slice(1), deps);
   if (sub === "status") return await statusSub(args.slice(1), deps);
   if (sub === "notes") return await notesSub(args.slice(1), deps);
-  if (sub === "pack") return await packCommand(args.slice(1), deps);
+  // Loaded only here: it brings the MCP client SDK, which no other local command needs (RL-58 WP2).
+  if (sub === "pack") return await (await import("./aide-pack-commands.ts")).packCommand(args.slice(1), deps);
   return await launch(args, deps);
 }
 

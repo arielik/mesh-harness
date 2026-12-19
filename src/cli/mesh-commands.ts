@@ -56,12 +56,13 @@ import { layoutFor, LAYOUTS, loadSettings, saveSettings, type Layout } from "./t
 import { ESCAPE_TIME_MAX_MS, escapeTimeHint, escapeTimeText, tmuxEscapeTime } from "./tui/keys.ts";
 import { age, groupOf, labelsLine, ordered, since, table } from "./tui/render.ts";
 import { jump, runTui } from "./tui/tui.ts";
+import { JUMP_USAGE, jumpNext } from "./jump-next.ts";
 import { install, installInfo, installKindLabel, installText, processUpgradeDeps, restartOnly, upgradeCommand } from "./upgrade.ts";
 import { reexec, selfArgv } from "./reexec.ts";
 import { killCommand } from "./kill-command.ts";
 import { newCommand } from "./new-session.ts";
 import { restartCommand } from "./restart.ts";
-import { bootstrapTmux, tmuxStartDecision, tuiArgsForTmux } from "./tui-tmux.ts";
+import { bindNextKey, bootstrapTmux, tmuxStartDecision, tuiArgsForTmux } from "./tui-tmux.ts";
 import { watchCommand } from "./watch-command.ts";
 
 
@@ -707,11 +708,13 @@ export function labelCommand(c: CliEnv): Command {
 export function jumpCommand(c: CliEnv): Command {
   return {
     name: "jump",
-    summary: "switch to a session's tmux pane, or attach a background session",
+    summary: "switch to a session's tmux pane, or attach a background session; --next: the next one that waits on you",
     async run(args) {
+      // RL-58 WP5: --next goes to the next session that waits on you (src/cli/jump-next.ts).
+      if (args.includes("--next")) return jumpNext(c, args);
       const [target] = args;
       if (!target) {
-        c.io.err("usage: mesh jump <session>");
+        c.io.err(JUMP_USAGE);
         return 2;
       }
       const s = findSession((await client(c).sessions()).sessions, target);
@@ -1004,7 +1007,10 @@ export function runCommand(c: CliEnv): Command {
           await newSession(sessionName, { name: "mesh", cwd: c.cwd, argv: [...c.self, "tui"], ...tuiEnv }, tmux);
           first = false;
         }
-        if (!a.has("no-bind")) await bindReturnKey(sessionName, "m", tmux);
+        if (!a.has("no-bind")) {
+          await bindReturnKey(sessionName, "m", tmux);
+          await bindNextKey(c.self, c.env, tmux); // RL-58 WP5: prefix + J, only when free
+        }
       }
       const untrusted: string[] = [];
       let listed = config !== undefined;
@@ -1119,7 +1125,11 @@ const HELP_TEXT: Record<string, string> = {
   skill: "usage: mesh skill      print the mesh skill for Claude Code (mesh setup installs it)",
   status: "usage: mesh status     the daemon and hub: team, Solo, or offline and working locally",
   ls: "usage: mesh ls [--json]     list your agent sessions; [oc] marks OpenCode, [aide] the aide",
-  jump: "usage: mesh jump <session>     switch to a session's tmux pane, or attach a background session",
+  jump: [
+    "usage: mesh jump <session>     switch to a session's tmux pane, or attach a background session",
+    "       mesh jump --next [--from PANE] [--client NAME]     the next session that waits on you (oldest first),",
+    "         cycling past the one you are in; prefix + J runs it in the mesh tmux session when J is free",
+  ].join("\n"),
   logout: "usage: mesh logout     log out of the hub",
   whoami: "usage: mesh whoami     show who you are on the hub",
   show: "usage: mesh show <goal> [--json]     a goal and its step DAG (--json: the hub's goal body)",

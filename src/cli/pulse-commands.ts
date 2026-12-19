@@ -2,7 +2,7 @@
 
 import { spawnSync } from "node:child_process";
 import { basename } from "node:path";
-import { sha256 } from "../auth/index.ts";
+import { sha256 } from "../auth/providers.ts";
 import { checkoutAgentSteps, hubOps, instantiate, parseAgentFile, parsePreset, presetText } from "../core/index.ts";
 import type { FireResult, PlanInput, PresetSnapshot, PulseDetail, PulseSlot, PulseView } from "../protocol/index.ts";
 import type { Command } from "./commands.ts";

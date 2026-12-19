@@ -98,7 +98,9 @@ export const MESH_ENV_RESERVED = [
   "MESH_ASSETS_DIR",
   "MESH_AUTOPILOT",
   "MESH_BACKFILL",
+  "MESH_CACHE_DIR",
   "MESH_CLAUDE_BIN",
+  "MESH_COMPILE_CACHE",
   "MESH_CONFIG_DIR",
   "MESH_DEBRIEF_SKILL",
   "MESH_HOOK_PATH",
@@ -112,6 +114,7 @@ export const MESH_ENV_RESERVED = [
   "MESH_RULES",
   "MESH_RUN",
   "MESH_SKILL",
+  "MESH_SNAPSHOT_LOCK",
   "MESH_STATE_DIR",
   "MESH_STEP",
   "MESH_SYSTEM_CA",
@@ -127,6 +130,8 @@ export const MESH_ENV_RESERVED = [
   "MESH_TMUX",
   // RL-57 D7: turns Remote Control off for the sessions mesh starts.
   "MESH_REMOTE_CONTROL",
+  // RL-58 WP2: the TUI startup snapshot (MESH_SNAPSHOT_LOCK above is its build lock).
+  "MESH_TUI_SNAPSHOT",
   "MESH_TUI_TMUX",
   // RL-58: the TUI's layout for one run (T1), its stats corner and ASCII icons (WP6).
   "MESH_TUI_LAYOUT",
@@ -134,6 +139,8 @@ export const MESH_ENV_RESERVED = [
   "MESH_TUI_ASCII",
   // Not an env name: the TUI palette's constant (theme.ts); test_RL1_env_mesh_names reserves every MESH_* word.
   "MESH_NIGHT",
+  // RL-58 WP5: the tmux key for mesh jump --next (off: none).
+  "MESH_NEXT_KEY",
 ] as const;
 const ENV_RESERVED_PREFIXES = ["MESH_HUB_", "CLAUDE_", "ANTHROPIC_", "GIT_", "LD_", "DYLD_"] as const;
 const ENV_RESERVED = new Set<string>([

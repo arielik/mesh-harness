@@ -3,7 +3,7 @@
 import { createServer } from "node:http";
 import { hostname as osHostname } from "node:os";
 import { createInterface } from "node:readline/promises";
-import { pkceChallenge, pkceVerifier } from "../auth/index.ts";
+import { pkceChallenge, pkceVerifier } from "../auth/pkce.ts";
 import { run, type Runner } from "../claude/index.ts";
 import type { LoginResult, ProviderInfo } from "../protocol/index.ts";
 import type { CliEnv, Io } from "./context.ts";
