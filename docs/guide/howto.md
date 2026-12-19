@@ -943,4 +943,5 @@ For OIDC (Kanidm, Keycloak, GitLab, Google…), the roles (approver, admin), ret
 | A step shows "parked" | Read the reason (`mesh show`, or the step in the web), fix the cause, then `mesh step resume`. |
 | "hub login expired" | `mesh login` again, or `l` in the terminal UI. Nothing was lost; work was kept locally. |
 | After upgrading Claude Code | `pnpm test:claude` checks everything mesh relies on. |
+| Esc is slow in the terminal UI (about half a second) | tmux holds a lone Esc for its `escape-time` (500 ms before tmux 3.5). `mesh doctor` warns above 50 ms, and the terminal UI says it once. Add `set -s escape-time 10` to `~/.tmux.conf` and run `tmux set -s escape-time 10` for the running server. |
 | A headless run, pulse or debrief does not do what you expect | See [scheduled reviews: troubleshooting](scheduled-reviews.md#troubleshooting). |

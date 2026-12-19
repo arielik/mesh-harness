@@ -12,6 +12,7 @@ import { listFolders, startFolderSession } from "../new-session.ts";
 import { refusalText, restartRefusal, restartSession } from "../restart.ts";
 import { selfArgv } from "../reexec.ts";
 import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type Picker } from "./columns.ts";
+import { createKeyQueue, createKeyReader, isPaste, PASTE_OFF, PASTE_ON, pasteText } from "./keys.ts";
 import {
   age,
   AIDE_NOTICE,
@@ -68,8 +69,9 @@ import {
   type WatchState,
 } from "./render.ts";
 
-const ALT_ON = "\x1b[?1049h\x1b[?25l";
-const ALT_OFF = "\x1b[?25h\x1b[?1049l";
+// RL-58 WP1: bracketed paste on with the alternate screen, so a paste reaches a prompt as one key.
+const ALT_ON = `\x1b[?1049h\x1b[?25l${PASTE_ON}`;
+const ALT_OFF = `${PASTE_OFF}\x1b[?25h\x1b[?1049l`;
 
 export interface JumpResult {
   ok: boolean;
@@ -193,6 +195,11 @@ export interface TuiOptions {
   remoteControl?: boolean | undefined;
   /** RL-57 review r2 M1: the state folder, where `mesh run` keeps a step's settings (`restartSession`'s `stateDir`). */
   stateDir?: string | undefined;
+  /**
+   * RL-58 WP1: the one-time hint about a slow tmux `escape-time` (`escapeTimeHint` of keys.ts, set by the
+   * `tui` command); shown on the status line when it is free, then marked shown.
+   */
+  escapeHint?: (() => Promise<{ text: string; markShown(): void } | undefined>) | undefined;
 }
 
 /** RL-57: the installed Claude Code the daemon status reports (`claude`, missing from older daemons). */
@@ -777,6 +784,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       stopTimers();
       out.off("resize", onResize);
       input.off("data", onData);
+      keyReader.reset();
+      keyQueue.clear();
       leave();
       input.pause();
     };
@@ -1247,9 +1256,26 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       draw();
     };
 
-    const onData = (b: Buffer) => void onKey(b);
-    const onKey = async (buf: Buffer) => {
-      const key = buf.toString("utf8");
+    // RL-58 WP1: a chunk is split into keys (a burst, a paste, a sequence split over two chunks), and the keys
+    // run one at a time: a key never runs while the previous key's action still awaits.
+    const keyQueue = createKeyQueue(
+      (key) => {
+        if (!isPaste(key)) return onKey(key);
+        // A paste is text for an open prompt (controls dropped, as askChunk does); elsewhere it is ignored.
+        if (!prompt) return;
+        const text = askChunk(pasteText(key));
+        return text ? onKey(text) : undefined;
+      },
+      (e) => {
+        status = daemonErrorText(e);
+        draw();
+      },
+    );
+    const keyReader = createKeyReader((keys) => {
+      for (const k of keys) keyQueue.push(k);
+    });
+    const onData = (b: Buffer) => keyReader.feed(b);
+    const onKey = async (key: string) => {
       if (upgrading || loggingIn) return;
       // RL-54: the watch view takes only its own keys; nothing typed reaches the run.
       if (watch) {
@@ -1636,5 +1662,14 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     void refresh(true);
     void loadOffers();
     void loadAide().then(draw);
+    void opts.escapeHint?.().then(
+      (h) => {
+        if (!h || stopped || status !== undefined) return;
+        status = h.text;
+        h.markShown();
+        draw();
+      },
+      () => undefined,
+    );
   });
 }

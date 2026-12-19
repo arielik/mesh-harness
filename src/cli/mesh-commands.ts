@@ -52,6 +52,7 @@ import { ledgerCommand } from "./ledger.ts";
 import { defaultRoots, resolveRepo } from "./repos.ts";
 import { notATopic } from "./machine-commands.ts";
 import { COLUMN_KEYS, loadColumns, parseColumns, saveColumns, type ColumnKey } from "./tui/columns.ts";
+import { ESCAPE_TIME_MAX_MS, escapeTimeHint, escapeTimeText, tmuxEscapeTime } from "./tui/keys.ts";
 import { age, groupOf, labelsLine, ordered, since, table } from "./tui/render.ts";
 import { jump, runTui } from "./tui/tui.ts";
 import { install, installInfo, installKindLabel, installText, processUpgradeDeps, restartOnly, upgradeCommand } from "./upgrade.ts";
@@ -500,8 +501,12 @@ export function doctorCommand(c: CliEnv): Command {
           else if (aideFolderInState(cwd, c.paths)) warn(`aide: folder ${cwd} is inside the state or config folder`);
         }
       }
-      if ((await runner("tmux", ["-V"], { timeoutMs: 5_000 })).code === 0) ok("tmux");
-      else warn("tmux not found: jump and typing into sessions need it");
+      if ((await runner("tmux", ["-V"], { timeoutMs: 5_000 })).code === 0) {
+        ok("tmux");
+        // RL-58 WP1: Esc waits escape-time in tmux (500 ms before tmux 3.5); read only when a tmux server runs.
+        const escMs = await tmuxEscapeTime(runner);
+        if (escMs !== undefined && escMs > ESCAPE_TIME_MAX_MS) warn(escapeTimeText(escMs));
+      } else warn("tmux not found: jump and typing into sessions need it");
       if (config && st) {
         if (!claudeWanted) warn("mesh is set up for OpenCode only (Claude Code too: mesh setup --agent all)");
         else {
@@ -802,6 +807,8 @@ export function tuiCommand(c: CliEnv): Command {
         home: c.env.HOME,
         cwd: c.cwd,
         initialStatus,
+        // RL-58 WP1: a one-time hint when tmux holds Esc too long (shown once, recorded in tui.json).
+        escapeHint: () => escapeTimeHint({ configDir: c.paths.configDir, runner: c.runner ?? runProgram, inTmux: Boolean(c.env.TMUX) }),
       });
     },
   };

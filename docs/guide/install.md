@@ -8,7 +8,7 @@ curl -fsSL https://github.com/arielik/mesh-harness/releases/latest/download/inst
 mesh setup      # writes ~/.config/mesh/daemon.json, adds 9 hooks to ~/.claude/settings.json,
                 # registers the mesh MCP server and installs the mesh skill (~/.claude/skills/mesh)
 mesh up         # the daemon; or `mesh up --install` and run the printed command to keep it running
-mesh doctor     # checks claude, curl, tmux, hooks, MCP, daemon and hub
+mesh doctor     # checks claude, curl, tmux (and its escape-time), hooks, MCP, daemon and hub
 mesh status     # Solo, team hub, or "hub offline, working locally"
 ```
 
