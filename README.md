@@ -116,8 +116,13 @@ Walkthrough: [docs/guide/scheduled-reviews.md](docs/guide/scheduled-reviews.md).
 Requires pnpm and tmux. Node 24 is downloaded by pnpm (`devEngines`).
 
 ```bash
-pnpm check        # lint, typecheck, module boundaries, tests, build
+pnpm check        # lint, typecheck, module boundaries, tests, build, startup smoke check
+pnpm smoke:startup   # after pnpm build: --version time, what `mesh ls` loads, the TUI snapshot builds
 ```
+
+Startup stays lean only if `src/main.ts` imports nothing heavy: each command's code is loaded with `import()` once
+the command is known, and `test/startup-wp2.test.ts` fails when a local command loads the hub, the daemon,
+the MCP SDK, OIDC or pg. Put new heavy dependencies behind an `import()` in the command that needs them.
 
 Spikes and the end-to-end check run real Claude Code on your subscription (model haiku). They never touch `~/.claude/settings.json`:
 

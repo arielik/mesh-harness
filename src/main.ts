@@ -1,40 +1,99 @@
 #!/usr/bin/env node
+// The `mesh` entry (RL-58 WP2: startup). It imports only node: built-ins and lean files; every command's
+// code is loaded with import() once the command is known, so `mesh --version` loads almost nothing,
+// `mesh ls` and the TUI load the CLI chunk, and only `mesh hub`, `mesh mcp` and `mesh up` load the hub,
+// the MCP SDK or the daemon. Keep it that way: a static import here is paid by every command (see
+// test/startup-wp2.test.ts, which fails when a local command loads hono, the MCP SDK, openid-client or pg).
 import pkg from "../package.json" with { type: "json" };
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { dispatch, exitQuietlyOnClosedPipe, webRootFor, hubInit, meshCommands, parseArgs, paths, stdio, type CliEnv, type Command } from "./cli/index.ts";
-import { HubService, loadHubConfig, startHub } from "./hub/index.ts";
-import { runShim } from "./mcp/index.ts";
-import { DaemonClient } from "./cli/client.ts";
-import { runPackProxy } from "./cli/pack-proxy.ts";
-import { copyHubToPostgres, describeDbTarget, HubStore, isPostgresUrl } from "./store/index.ts";
-import { SERVICE_SCOPES, trustSystemCertificates, type ServiceScope } from "./protocol/index.ts";
-import { upCommand } from "./up.ts";
-import * as tls from "node:tls";
-
+import { CLI_FEATURES, dispatch, webRootFor, type Command } from "./cli/commands.ts";
+import { exitQuietlyOnClosedPipe } from "./cli/pipes.ts";
+import { buildSnapshot, buildSnapshotInBackground, clearSnapshots, snapshotArgv, snapshotFiles, snapshotMode, snapshotState, snapshotWhere, startsFromSnapshot } from "./cli/snapshot.ts";
+import { EAGER_SYSTEM_CA, meshCacheDir, quietWarnings, startCompileCache, trustSystemCaOnFirstRemoteFetch } from "./cli/startup.ts";
+import { trustSystemCertificates } from "./protocol/system-ca.ts";
+import type { CliEnv } from "./cli/context.ts";
 
 // `mesh … | head -1`: the reader closing the pipe early ends mesh quietly, not with a stack trace.
 exitQuietlyOnClosedPipe(process);
 
-// node:sqlite is still flagged experimental, and process.execve (RL-33 reexec) may be too; keep those
-// warnings out of the user's terminal.
-const emit = process.emitWarning.bind(process);
-process.emitWarning = ((warning: string | Error, ...rest: unknown[]) => {
-  const text = typeof warning === "string" ? warning : warning.message;
-  if (/SQLite|process\.execve/i.test(text)) return;
-  (emit as (...a: unknown[]) => void)(warning, ...rest);
-}) as typeof process.emitWarning;
+const argv = process.argv.slice(2);
+const name = argv[0];
+
+// The fast path: `mesh --version` (also what `mesh upgrade` runs on the new mesh) loads nothing more.
+if (name === "--version" || name === "-v" || name === "version") {
+  // The version stays the last line: `mesh upgrade` (RL-33) reads the last line of the new mesh's `--version`.
+  process.stdout.write(`features: ${CLI_FEATURES.join(" ")}\n${pkg.version}\n`, () => process.exit(0));
+  await new Promise<never>(() => {});
+}
+
+quietWarnings(process);
+
+/** The real path of this script (the npm bin is a symlink to dist/main.mjs). */
+const script = (): string => {
+  const s = process.argv[1] ?? "";
+  try {
+    return realpathSync(s);
+  } catch {
+    return s;
+  }
+};
+const where = () => snapshotWhere(pkg.version, script(), meshCacheDir(process.env, homedir()));
+
+// RL-58 WP2 (A+): the TUI and `mesh jump` start from this machine's startup snapshot when there is one
+// for this mesh and Node: this process is replaced by one started from the snapshot, which has the
+// whole CLI loaded already. Missing: run as before and build it in the background for next time.
+if (startsFromSnapshot(argv)) {
+  const execve = (process as { execve?: (file: string, args: string[], env: NodeJS.ProcessEnv) => never }).execve;
+  const w = where();
+  const state = snapshotState(w, process.env, typeof execve === "function");
+  if (state.kind === "ready" && execve) {
+    try {
+      // The same script path as this process (the npm bin path, say), so re-execs and tmux windows match.
+      const run = snapshotArgv(process.execPath, state.blob, process.argv[1] ?? script(), argv);
+      execve.call(process, run[0] as string, run, process.env);
+    } catch {
+      // execve refused: run from the plain bundle below.
+    }
+  } else if (state.kind === "missing" || state.kind === "stale") {
+    buildSnapshotInBackground(w, process.env, script());
+  }
+}
+
+// Every module loaded from here on is compiled once and then read from the cache (the built package only:
+// a run from source, as in the tests, leaves the user's cache folder alone).
+if (!import.meta.url.endsWith(".ts")) startCompileCache(process.env, homedir());
 
 // A hub behind a company or lab CA: trust what the operating system trusts (MESH_SYSTEM_CA=off: don't).
-trustSystemCertificates(tls);
+// The daemon and the hub merge the store now; other commands just before their first https fetch, so
+// commands that only talk to the local daemon skip the 70 ms merge.
+const trustSystemCa = () => void trustSystemCertificates(process.getBuiltinModule("node:tls"));
+if (name !== undefined && EAGER_SYSTEM_CA.has(name)) trustSystemCa();
+else trustSystemCaOnFirstRemoteFetch(trustSystemCa);
 
+const { paths, parseArgs, stdio } = await import("./cli/context.ts");
 const p = paths();
 const self = [process.execPath, process.argv[1] ?? "mesh"];
 const env: CliEnv = { io: stdio, paths: p, env: process.env, cwd: process.cwd(), self, version: pkg.version };
 
-const up = upCommand({ io: stdio, paths: p, env: process.env, self, version: pkg.version });
+/** `mesh up` (the daemon) is loaded only when asked for; the list of commands shows this summary. */
+const UP_SUMMARY = "run the local daemon (--install: as a user service)";
+const upCommand = async (): Promise<Command> => (await import("./up.ts")).upCommand({ io: stdio, paths: p, env: process.env, self, version: pkg.version });
+const up: Command = {
+  name: "up",
+  summary: UP_SUMMARY,
+  async run(args) {
+    const real = await upCommand();
+    if (real.help !== undefined && args.some((x) => x === "--help" || x === "-h")) {
+      stdio.out(real.help);
+      return 0;
+    }
+    return real.run(args);
+  },
+};
 
-const hubConfigPath = (a: ReturnType<typeof parseArgs>) => {
+const hubConfigPath = (a: { str(name: string): string | undefined }) => {
   const explicit = a.str("config") ?? process.env.MESH_HUB_CONFIG;
   if (explicit) return resolve(explicit);
   return existsSync("mesh-hub.yaml") ? resolve("mesh-hub.yaml") : undefined;
@@ -54,6 +113,12 @@ const hub: Command = {
     "Without --config, ./mesh-hub.yaml is used when present. See docs/guide/auth.md and operations.md.",
   ].join("\n"),
   async run(args) {
+    const [{ HubService, loadHubConfig, startHub }, { copyHubToPostgres, describeDbTarget, HubStore, isPostgresUrl }, { SERVICE_SCOPES }, { hubInit }] = await Promise.all([
+      import("./hub/index.ts"),
+      import("./store/index.ts"),
+      import("./protocol/index.ts"),
+      import("./cli/hub-commands.ts"),
+    ]);
     const sub = args[0] && !args[0].startsWith("--") ? args[0] : undefined;
     const rest = sub ? args.slice(1) : args;
     const a = parseArgs(rest, ["config", "users", "listen", "service", "scope", "user", "machine", "from", "to"]);
@@ -106,7 +171,7 @@ const hub: Command = {
           const scopes = (a.str("scope") ?? "").split(",").filter(Boolean);
           const unknown = scopes.filter((x) => !(SERVICE_SCOPES as readonly string[]).includes(x));
           if (unknown.length) throw new Error(`unknown scope ${unknown.join(", ")}; known: ${SERVICE_SCOPES.join(", ")}`);
-          stdio.out(await svc.serviceToken(name, scopes as ServiceScope[]));
+          stdio.out(await svc.serviceToken(name, scopes as Parameters<typeof svc.serviceToken>[1]));
         } else {
           const n = await store.revokeTokens({ ...(a.str("user") ? { userId: a.str("user") } : {}), ...(a.str("machine") ? { machineId: a.str("machine") } : {}) });
           stdio.out(`Revoked ${n} token(s).`);
@@ -139,6 +204,7 @@ const mcp: Command = {
     if (pack !== undefined) {
       // RL-44 REQ-PK-5: the pack proxy in place of the shim. With no daemon.json the report fails,
       // so each call answers pack-unavailable. A daemon.json that is not valid JSON counts as none.
+      const [{ runPackProxy }, { DaemonClient }] = await Promise.all([import("./cli/pack-proxy.ts"), import("./cli/client.ts")]);
       let c: { port?: number; key?: string } = {};
       try {
         if (existsSync(p.daemonConfig)) c = JSON.parse(readFileSync(p.daemonConfig, "utf8")) as { port?: number; key?: string };
@@ -147,6 +213,7 @@ const mcp: Command = {
       }
       await runPackProxy({ name: pack, paths: p, daemon: new DaemonClient({ port: c.port ?? 0, key: c.key ?? "" }) });
     } else {
+      const { runShim } = await import("./mcp/index.ts");
       await runShim({ daemonConfigPath: p.daemonConfig, claudePid: process.ppid, version: pkg.version });
     }
     await new Promise<void>((done) => process.stdin.once("close", () => done()));
@@ -154,10 +221,60 @@ const mcp: Command = {
   },
 };
 
-const commands: Command[] = [up, hub, mcp, ...meshCommands(env)];
+const snapshot: Command = {
+  name: "snapshot",
+  summary: "the TUI startup snapshot of this machine (status | build | clear); MESH_TUI_SNAPSHOT=off turns it off",
+  help: [
+    "usage: mesh snapshot          where the snapshot is and whether it is used",
+    "       mesh snapshot build    build it now (mesh also builds it in the background on the first TUI start)",
+    "       mesh snapshot clear    remove it (and those of other versions)",
+    "",
+    "The TUI (plain `mesh`, `mesh tui`) and `mesh jump` start from a V8 startup snapshot of the CLI, built on",
+    "this machine for this mesh and Node version and kept in the cache folder (MESH_CACHE_DIR, else",
+    "~/.cache/mesh). Without one, or when it does not match, they start as any other command.",
+    "MESH_TUI_SNAPSHOT=off: never use it.",
+  ].join("\n"),
+  async run(args) {
+    const sub = args[0];
+    const w = where();
+    const f = snapshotFiles(w);
+    if (sub === "build") {
+      const quiet = args.includes("--quiet");
+      try {
+        const r = buildSnapshot(w, process.env, script());
+        if (!quiet) stdio.out(r.ok ? `Built ${r.blob} (${Math.round(r.bytes / 1e6)} MB, ${r.ms} ms).` : `mesh: the snapshot could not be built (${r.error}); the TUI starts without it.`);
+        return r.ok ? 0 : 1;
+      } finally {
+        if (process.env.MESH_SNAPSHOT_LOCK) rmSync(process.env.MESH_SNAPSHOT_LOCK, { force: true });
+      }
+    }
+    if (sub === "clear") {
+      stdio.out(`Removed ${clearSnapshots(w)} file(s) from ${f.dir}.`);
+      return 0;
+    }
+    if (sub !== undefined) throw new Error(`unknown snapshot subcommand "${sub}" (use: build, clear)`);
+    const hasExecve = typeof (process as { execve?: unknown }).execve === "function";
+    const s = snapshotState(w, process.env, hasExecve);
+    const text: Record<typeof s.kind, string> = {
+      off: "off (MESH_TUI_SNAPSHOT=off)",
+      unavailable: hasExecve ? `not available (no ${f.bundle}: mesh runs from source)` : "not available (this Node has no process.execve)",
+      missing: "not built yet (the next TUI start builds it in the background, or: mesh snapshot build)",
+      stale: "out of date (the next TUI start rebuilds it in the background, or: mesh snapshot build)",
+      failed: `the last build failed${s.kind === "failed" ? ` (${s.error})` : ""}; retry with: mesh snapshot build`,
+      ready: "ready: the TUI and mesh jump start from it",
+    };
+    stdio.out(`snapshot: ${text[s.kind]}\nmode:     ${snapshotMode(process.env)}\nfile:     ${f.blob}`);
+    return 0;
+  },
+};
+
+// `mesh up`, `mesh hub` and `mesh mcp` need nothing of the CLI chunk; every other command (and the list of
+// commands) loads it.
+const own = [up, hub, mcp, snapshot].find((c) => c.name === name);
+const commands: Command[] = own ? [own] : [up, hub, mcp, snapshot, ...(await import("./cli/mesh-commands.ts")).meshCommands(env)];
 
 try {
-  process.exitCode = await dispatch(process.argv.slice(2), commands, pkg.version, (s) => stdio.out(s));
+  process.exitCode = await dispatch(argv, commands, pkg.version, (s) => stdio.out(s));
 } catch (e) {
   stdio.err(`mesh: ${e instanceof Error ? e.message : String(e)}`);
   process.exitCode = 1;

@@ -281,7 +281,28 @@ pnpm test:claude   # re-checks every Claude Code behaviour mesh relies on (haiku
 ## A hub behind a company or lab CA
 
 Node.js checks TLS against its own bundled list and ignores the operating system's certificate store.
-mesh adds the system store at start (Node 22.19+ or 24.5+), so a hub whose certificate chains to a CA
+mesh adds the system store (Node 22.19+ or 24.5+), so a hub whose certificate chains to a CA
 installed on the machine (for example in `/usr/local/share/ca-certificates/` and `update-ca-certificates`)
-works for `mesh login`, the daemon and the MCP server, as it does for curl. On an older Node, point
-`NODE_EXTRA_CA_CERTS` at the CA file instead. `MESH_SYSTEM_CA=off` turns the system store off.
+works for `mesh login`, the daemon and the MCP server, as it does for curl. The daemon (`mesh up`) and
+`mesh hub` add it at start; other commands add it just before their first https request, so commands that
+only talk to the local daemon (`mesh ls`, the TUI, `mesh mcp`) don't spend the 70 ms it takes. On an
+older Node, point `NODE_EXTRA_CA_CERTS` at the CA file instead. `MESH_SYSTEM_CA=off` turns the system
+store off.
+
+## Startup speed: the cache folder and the TUI snapshot
+
+Each `mesh` command loads only its own code (`mesh --version` about 35 ms, `mesh ls` about 150 ms, where
+0.1.78 took about 350 ms for any command), and mesh keeps two kinds of files it can rebuild at any time in
+its cache folder, `MESH_CACHE_DIR`, else `$XDG_CACHE_HOME/mesh`, else `~/.cache/mesh`:
+
+- `compile-cache/`: Node's compiled code for mesh (one subfolder per Node version). `MESH_COMPILE_CACHE=off`
+  turns it off.
+- `snapshot/`: a V8 startup snapshot of the CLI (about 12 MB), from which the list (plain `mesh`, `mesh tui`)
+  and `mesh jump` start with everything already loaded: the list's first frame comes in about 100 ms instead
+  of about 140 ms (0.1.78: about 340 ms). It is built on this machine for this mesh and this Node, in the
+  background on the first start of the list (or with `mesh snapshot build`), checked once before it is used,
+  and rebuilt in the background after an upgrade of mesh or Node. Until it is there, or if it does not match
+  or its build failed, the list starts as before. `mesh snapshot` says where it stands, `mesh snapshot clear`
+  removes it, and `MESH_TUI_SNAPSHOT=off` never uses it. It needs `process.execve` (Node 22.15+ or 23.11+).
+
+Removing the cache folder is always safe.
