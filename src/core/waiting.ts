@@ -23,6 +23,9 @@ export interface ForYouInput {
 
 export type WaitingTier = "needs" | "foryou" | "unread";
 
+/** What `mesh jump --next` and the TUI's `i` say when nothing waits on you. */
+export const NOTHING_WAITS = "nothing waits on you";
+
 /** One thing that waits on you. Session entries have `key === session.sid`. */
 export type WaitingEntry =
   | { tier: "needs"; key: string; at: number; session: Session }

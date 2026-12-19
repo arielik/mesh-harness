@@ -3,7 +3,8 @@
 // (`prefix + J` in the mesh tmux session, see tui-tmux.ts) runs it with --from and --client.
 
 import { needsLabel } from "../core/session-state.ts";
-import { nextWaiting, waitingOrder, type WaitingEntry } from "../core/waiting.ts";
+import { markSeenFile, readSeen } from "../core/seen.ts";
+import { NOTHING_WAITS, nextWaiting, waitingOrder, type WaitingEntry } from "../core/waiting.ts";
 import { displayMessage, jumpToPane, serverFromEnv, type TmuxOpts } from "../mux/index.ts";
 import type { Session } from "../protocol/index.ts";
 import { DaemonClient } from "./client.ts";
@@ -13,8 +14,7 @@ import { jump } from "./tui/tui.ts";
 
 export const JUMP_USAGE = "usage: mesh jump <session> | mesh jump --next [--from PANE] [--client NAME]";
 
-/** What `mesh jump --next` says when nothing waits on you. */
-export const NOTHING_WAITS = "nothing waits on you";
+export { NOTHING_WAITS };
 
 /** "name (waits for permission)" style text for an entry. */
 export function entryText(e: WaitingEntry): string {
@@ -26,6 +26,10 @@ export function entryText(e: WaitingEntry): string {
 export interface JumpNextDeps {
   /** The live sessions (default: the daemon's /local/sessions). */
   sessions?: () => Promise<readonly Session[]>;
+  /** RL-58 T2: the state folder of the seen file (default the mesh state folder); "" leaves it out. */
+  stateDir?: string | undefined;
+  /** The clock (default Date.now). */
+  now?: () => number;
 }
 
 /**
@@ -53,8 +57,10 @@ export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNex
   }
   // Only sessions on this tmux server (or of unknown server) can be jumped to from here.
   const reachable = sessions.filter((s) => s.state !== "ended" && !(server?.socketPath && s.tmuxSocket && s.tmuxSocket !== server.socketPath));
-  // The unread tier needs the seen file of RL-58 T2; until then --next walks the sessions that need you.
-  const list = waitingOrder({ sessions: reachable });
+  // RL-58 T2: the unread tier comes from the seen file; with no file yet (no TUI ran) it is left out.
+  const stateDir = deps.stateDir ?? (c.paths as { stateDir?: string } | undefined)?.stateDir;
+  const seen = stateDir ? readSeen(stateDir) : undefined;
+  const list = waitingOrder({ sessions: reachable, seen });
   const here = from ? reachable.find((s) => s.pane === from)?.sid : undefined;
   const target = nextWaiting(list, here);
   if (!target || target.tier === "foryou") return say(true, NOTHING_WAITS);
@@ -66,5 +72,13 @@ export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNex
       ? await jumpToPane(s.pane, t, tmuxClient).then((x) => (x.ok ? { ok: true, message: "" } : { ok: false, message: `could not switch to ${s.pane} (tmux: ${x.error})` }))
       : await jump(s, c.env, undefined, undefined, c.runner);
   if (!r.ok) return say(false, r.message || `could not jump to ${whoOf(s)}`);
+  // RL-58 T2: you have seen the session you landed on.
+  if (stateDir) {
+    try {
+      markSeenFile(stateDir, [s.sid], (deps.now ?? Date.now)(), process.pid);
+    } catch {
+      // a state folder that cannot be written: the jump still happened
+    }
+  }
   return say(true, `${entryText(target)}${more > 0 ? ` · ${more} more wait` : ""}`);
 }

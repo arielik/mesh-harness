@@ -1,4 +1,7 @@
 // RL-58 WP5: mesh jump --next and the prefix + J key.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Runner } from "../mux/index.ts";
 import type { Session } from "../protocol/index.ts";
@@ -115,6 +118,46 @@ describe("mesh jump --next (RL-58 WP5)", () => {
     const jump = meshCommands(w.c).find((x) => x.name === "jump") as { run(a: string[]): Promise<number> };
     expect(await jump.run([])).toBe(2);
     expect(w.err[0]).toContain("mesh jump --next");
+  });
+});
+
+describe("mesh jump --next with the seen file (RL-58 T2)", () => {
+  const withSeen = (seen?: Record<string, number>) => {
+    const dir = mkdtempSync(join(tmpdir(), "mesh-jn-"));
+    if (seen) writeFileSync(join(dir, "tui-seen.json"), JSON.stringify(seen));
+    return { dir, done: () => rmSync(dir, { recursive: true, force: true }), read: () => JSON.parse(readFileSync(join(dir, "tui-seen.json"), "utf8")) as Record<string, number> };
+  };
+
+  it("test_RL58_T2_jump_next_with_seen: an unread session comes after the needs-you ones; landing marks it seen", async () => {
+    const f = withSeen({ done: 10 });
+    try {
+      const t = fakeTmux();
+      const list = [s("one", { state: "needs_you", pane: "%1", stateSince: 1 }), s("done", { pane: "%4", lastStopAt: 50 })];
+      const w = cli(t);
+      expect(await jumpNext(w.c, ["--next", "--from", "%1"], { ...deps(list), stateDir: f.dir, now: () => 777 })).toBe(0);
+      expect(t.calls[0]?.at(-1)).toBe("%4");
+      expect(w.out[0]).toMatch(/^done: finished · 1 more wait$/);
+      expect(f.read()).toEqual({ done: 777 });
+      // Seen now: only the needs-you session waits.
+      const t2 = fakeTmux();
+      await jumpNext(cli(t2).c, ["--next", "--from", "%4"], { ...deps([list[0] as Session, s("done", { pane: "%4", lastStopAt: 50 })]), stateDir: f.dir });
+      expect(t2.calls[0]?.at(-1)).toBe("%1");
+    } finally {
+      f.done();
+    }
+  });
+
+  it("test_RL58_T2_jump_next_no_seen_file: without a file (no TUI ran) the unread tier is left out", async () => {
+    const f = withSeen();
+    try {
+      const t = fakeTmux();
+      const w = cli(t);
+      expect(await jumpNext(w.c, ["--next"], { ...deps([s("done", { pane: "%4", lastStopAt: 50 })]), stateDir: f.dir })).toBe(0);
+      expect(w.out).toEqual([NOTHING_WAITS]);
+      expect(t.calls).toEqual([]);
+    } finally {
+      f.done();
+    }
   });
 });
 

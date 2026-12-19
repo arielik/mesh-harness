@@ -77,13 +77,23 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
 - **/** finds: type a part of a session's name, repo, step or label and the list shows only the
   sessions that match (`/ api · 3 of 12` above the columns); ↑↓ move, ⏎ keeps the find, Esc or
   Ctrl+C clears it. With a find kept, Esc or ← clears it.
+- **i** moves the cursor to the next thing that waits on you: a session that needs you (the one that
+  has waited longest first), then an unread `✓` session (oldest stop first); press it again for the
+  one after, and it wraps around. With nothing waiting the status line says `nothing waits on you`.
+- **✓ unread** (0.1.79 and later): an idle session whose turn ended after you last looked at it shows
+  `✓` instead of `○`, and the IDLE head counts them (`IDLE (3) · 2 unread`). You have looked at
+  a session when you jumped to it from mesh (⏎, `mesh jump`, `mesh jump --next` or `prefix + J`)
+  or typed a prompt into it after the stop. **z** marks the selected row read, **Z** every row. The
+  times are kept in `tui-seen.json` in the mesh state folder; the first time the list runs, the
+  turns that ended before count as read.
 
 - **⏎** jumps to the session's tmux pane. Inside tmux, `prefix + m` brings you back to the list.
   A headless run of this machine has no pane: ⏎ opens its read-only watch view (`q` goes back;
   `mesh watch <step>` from a shell, see [watch a headless run](concepts.md#watch-a-headless-run)).
 - **`prefix + J`** (or `mesh jump --next` from a shell) goes to the pane of the next session that
-  waits on you (permission, question, input), the one that has waited longest first; from that pane
-  it goes on to the next and wraps around. When `mesh` or `mesh run` sets up the tmux session `mesh`,
+  waits on you (permission, question, input), the one that has waited longest first, then the unread
+  `✓` sessions (once the list has run and kept its seen file); from that pane it goes on to the next
+  and wraps around, and the session it lands on counts as read. When `mesh` or `mesh run` sets up the tmux session `mesh`,
   it binds `J` on that tmux server only when `J` is free there (it never replaces your binding and
   refreshes only its own). `MESH_NEXT_KEY=K` picks another key, `MESH_NEXT_KEY=off` none; to bind it
   yourself: `bind-key J run-shell -b "mesh jump --next --from '#{pane_id}' --client '#{client_name}'"`.
@@ -126,8 +136,10 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
   - **Layout**: `auto` (default), `list`, `band` or `detail`. This version draws the list in every
     layout; the value is kept for the layouts to come. `mesh --layout <name>` or `MESH_TUI_LAYOUT`
     chooses one for a run.
-  - **Aide**: `line` (default) or `off`; **Bell**: `off` (default), `needs-you` or `for-you`. Both
-    are kept for later versions and change nothing yet.
+  - **Aide**: `line` (default) or `off`, kept for a later version.
+  - **Bell**: `off` (default), `needs-you` or `for-you`. With `needs-you` the list rings the
+    terminal bell once when a session starts to need you (tmux then flags the window); `for-you`
+    also rings for a new FOR YOU item. What already waits when the list starts does not ring.
 
   Two keys are in the file only: `"mouse": "on"` (off by default; with it a click selects a row, a
   click on the selected row jumps, the wheel moves, and a plain drag no longer selects text) and

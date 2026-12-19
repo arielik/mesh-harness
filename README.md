@@ -34,7 +34,7 @@ mesh restart --outdated   # resume sessions on an older Claude Code on the insta
 mesh ls             # same list, plain text (--json)
 mesh say <session> "continue with the tests"
 mesh jump <session>
-mesh jump --next     # the next session that waits on you, oldest first (prefix + J in tmux session "mesh")
+mesh jump --next     # the next session that waits on you, oldest first, then unread ones (prefix + J in tmux session "mesh")
 mesh setup --uninstall   # removes the hooks, restoring your settings file byte for byte
 ```
 
@@ -48,7 +48,7 @@ mesh setup --uninstall   # removes the hooks, restoring your settings file byte 
 
 **Remote Control** (0.1.77 and later). Sessions mesh starts (`mesh new`, `N`, `mesh run` windows, a restart) get `--remote-control <name>` when your Claude Code has it, so they show on claude.ai and in the Claude app under their mesh name. Not the aide, headless runs or `--bg`. Turn it off with `MESH_REMOTE_CONTROL=off` or `mesh setup --remote-control off` (the `daemon.json` key `claudeRemoteControl`). The `rc` column (`c` to show it, or `mesh --columns …,rc`) shows `on` while a session's Remote Control is connected, `off` when it is not, also when you turned it on or off with `/remote-control` (read from Claude Code's `~/.claude/sessions/<pid>.json`), and `—` when unknown.
 
-**Keys and settings** (0.1.79 and later). `?` lists every key, `/` finds sessions by name, repo, step or label, and the list scrolls with the cursor (`↑ N more lines`, `↓ N more lines`). CTX shows the percent of the context window (200k, or 1M once a session went past 200k; yellow from 70 %, red from 85 %). `c` opens the settings (columns, ctx, layout, aide, bell), saved in `~/.config/mesh/tui.json`; `"mouse": "on"` there turns on click and wheel. Details: [how-to](docs/guide/howto.md).
+**Keys and settings** (0.1.79 and later). `?` lists every key, `/` finds sessions by name, repo, step or label, and the list scrolls with the cursor (`↑ N more lines`, `↓ N more lines`). CTX shows the percent of the context window (200k, or 1M once a session went past 200k; yellow from 70 %, red from 85 %). `c` opens the settings (columns, ctx, layout, aide, bell), saved in `~/.config/mesh/tui.json`; `"mouse": "on"` there turns on click and wheel. `i` moves the cursor to the next thing that waits on you (needs you, then unread). An idle session whose turn ended since you last jumped to it shows `✓` (`z` marks it read, `Z` all of them), and the `bell` setting rings the terminal bell when a session starts to need you. With a daemon of the same release the list follows its event stream instead of asking every second. Details: [how-to](docs/guide/howto.md).
 
 Sessions you start yourself with `claude` show up too. With the hooks, mesh knows their tmux pane, so jump and say work; without them they still appear (from `claude agents --json`) but mesh can't type into them.
 
