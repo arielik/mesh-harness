@@ -149,6 +149,7 @@ import { AideHost, NOT_FOR_AIDE } from "./aide.ts";
 import { AideSupervisor, inSession } from "./aide-supervisor.ts";
 import { AidePinClient } from "./aide-pin.ts";
 import { HttpError } from "./http-error.ts";
+import { act } from "./act.ts";
 import { isOutdated, readRunningVersion, remoteControlOf, type InstalledClaudeCache, type VersionFs } from "./claude-versions.ts";
 import { AideProposals, NextReadError, OfflineBeforeSend } from "./aide-proposals.ts";
 import { AideDigests } from "./aide-digest.ts";
@@ -1914,6 +1915,24 @@ export class Daemon {
     }
   }
 
+  // ---------- RL-58 WP4 POST /local/act ----------
+
+  /** RL-58 WP4: a hub decision of a local surface (see act.ts), as this daemon's hub login. */
+  private async actRoute(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const link = this.link;
+    if (!link?.credentials()) throw new HttpError(409, "not logged in to a hub; run: mesh login", "hub-login");
+    const r = await act(await readJson(req), {
+      attention: async () => {
+        const b = await this.withReadDeadline(link.rpc<{ attention?: unknown }>("GET", "/v1/attention", undefined, undefined, { strictJson: true }));
+        if (!Array.isArray(b.attention)) throw new HttpError(502, "the hub's attention read has no list", "hub-unreachable");
+        return b.attention as Attention[];
+      },
+      post: (path, body, key) => link.rpc("POST", path, body, key),
+      log: (line) => this.deps.log(line),
+    });
+    send(res, r.status, r.body);
+  }
+
   /** RL-4 `GET /local/debriefs`: the hub's `GET /v1/debriefs` for this login. */
   async debriefsLocal(): Promise<DebriefList> {
     if (!this.link?.credentials()) throw new HttpError(409, "not logged in to a hub; run: mesh login");
@@ -3039,6 +3058,7 @@ export class Daemon {
         const out: PulseList = { pulses, goals: Object.fromEntries(goals.filter((g) => named.has(g.id)).map((g) => [g.id, g.state])) };
         return send(res, 200, out);
       }
+      if (req.method === "POST" && path === "/local/act") return await this.actRoute(req, res);
       if (req.method === "GET" && path === "/local/fleet") {
         if (!this.link?.credentials()) throw new HttpError(409, "not logged in to a hub; run: mesh login");
         return send(res, 200, await this.link.rpc<FleetView>("GET", "/v1/fleet"));

@@ -307,6 +307,7 @@ import { PulseSlot as PulseSlotSchema, StateTimeReport, SLA_DECIDER, StepState a
 import { AGENT_NAME_RE, ALL_TOPIC, TargetRepo, CATALOG_REPO_MAX, HEADLESS_DEFAULTS, parseRosterKey, ROSTER_KEY_RULE, MAX_LABELS, TopicName, goalHasTopics, normalizeTopics, parseLabels } from "../protocol/index.ts";
 import { FIGURE_EVENTS, goalCard, rollup, stepWindow, turnsSinceCommit } from "../core/efficiency.ts";
 import { AlertWebhook, type AlertItem, type AlertWebhookResult } from "../protocol/index.ts";
+import { attentionAct, attentionKey, gateRejectCommand } from "../protocol/index.ts";
 import { HubStore, type AlertEpisodeRow, type EventRow, type FleetPauseRow, type HubSession, type MachineRow, type NewEvent, type StoredProfile, type UserRow } from "../store/index.ts";
 import { LocalHintBus, type HintBus } from "./bus.ts";
 import type { HubConfig } from "./config.ts";
@@ -4777,7 +4778,7 @@ export class HubService {
       for (const g of goals) {
         if (g.state === "awaiting_approval" && canApprove(viewer, g.ownerId)) {
           const plan = (await this.store.listPlans(g.id)).filter((p) => p.decision === "pending").at(-1);
-          out.push({ kind: "approval", text: `Plan v${plan?.version ?? "?"} for ${g.id} "${g.title}" awaits approval`, goal: g.id, at: plan?.proposedAt ?? g.updatedAt });
+          out.push({ kind: "approval", text: `Plan v${plan?.version ?? "?"} for ${g.id} "${g.title}" awaits approval`, goal: g.id, at: plan?.proposedAt ?? g.updatedAt, ...(plan ? { planVersion: plan.version } : {}) });
         }
       }
       const machines = await this.store.listMachines();
@@ -4788,7 +4789,10 @@ export class HubService {
       const myMachines = new Set(machines.filter((m) => m.userId === viewer.userId).map((m) => m.id));
       for (const s of await this.store.listSteps({ state: "ready" })) {
         const g = goals.find((x) => x.id === s.goal);
-        if (s.kind === "gate" && g && canApprove(viewer, g.ownerId)) out.push({ kind: "approval", text: `Gate ${s.policy?.gate ?? s.id} for ${s.goal} "${g.title}" waits for a decision`, goal: s.goal, step: s.id, at: s.updatedAt });
+        if (s.kind === "gate" && g && canApprove(viewer, g.ownerId)) {
+          const done = (await this.store.listSteps({ goal: s.goal })).filter((x) => x.state === "done" && s.deps.includes(x.id)).map((x) => x.id);
+          out.push({ kind: "approval", text: `Gate ${s.policy?.gate ?? s.id} for ${s.goal} "${g.title}" waits for a decision`, goal: s.goal, step: s.id, at: s.updatedAt, rejectCommand: gateRejectCommand(s.id, done) });
+        }
         const o = s.offer;
         if (o?.state === "offered" && myMachines.has(o.to.machine)) {
           out.push({ kind: "offer", text: `@${o.by} offers ${s.id} "${s.title}" to ${nameOf(o.to.machine)}`, goal: s.goal, step: s.id, at: o.at });
@@ -4826,7 +4830,13 @@ export class HubService {
           out.push({ kind: "needs_you", text: `${hs.session.repo?.name ?? hs.session.name ?? hs.session.sid.slice(0, 8)}: ${needsLabel(hs.session)}`, step: hs.session.step, sid: hs.session.sid, at: hs.session.lastStopAt ?? hs.session.lastEventAt });
         }
       }
-      return out.sort((a, b) => b.at - a.at);
+      // RL-58 WP4: a stable key per item, and the act it allows.
+      return out
+        .map((a) => {
+          const act = attentionAct(a);
+          return { ...a, key: attentionKey(a), ...(act ? { act } : {}) };
+        })
+        .sort((a, b) => b.at - a.at);
     });
   }
 

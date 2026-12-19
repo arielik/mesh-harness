@@ -3,13 +3,15 @@
 Eight commands show what needs you, what is stuck, what ran and how the last audit went. Each
 command asks the daemon on this machine. The daemon reads the hub with its device token and sends
 back a text form and, with `--json`, the hub's data. Nothing here starts a model and nothing here
-writes to the hub.
+writes to the hub, except [POST /local/act](#decisions-through-the-daemon-post-localact), which takes
+four decisions for a local surface such as the terminal UI.
 
 - [The commands](#the-commands)
 - [When something is down](#when-something-is-down)
 - [The route GET /local/read/:view](#the-route-get-localreadview)
 - [The views](#the-views)
 - [--json on five other commands](#--json-on-five-other-commands)
+- [Decisions through the daemon: POST /local/act](#decisions-through-the-daemon-post-localact)
 
 All examples below are examples: your ids, ages and texts are different.
 
@@ -272,3 +274,53 @@ instead of the text; without it their output does not change.
 - `mesh show <G> --json`: the same body.
 - `mesh next [--repo R] [--goal G] --json`: `{"steps": [...]}` after the `--repo` filter.
 - `mesh decider list --json`: the body of `GET /v1/deciders`.
+
+## Decisions through the daemon: POST /local/act
+
+Each item of the personal attention form (`GET /v1/attention`, the `attention` view with
+`format=json`) has, from hub 0.1.79 on, these optional fields:
+
+- `key`: stable while the item is the same: `<kind>:<goal|->:<step|->:<question|sid|->`, for example
+  `approval:G1:-:-` (a plan), `approval:G2:G2.gate:-` (a gate), `question:-:G2.a:12`,
+  `needs_you:-:-:<sid>`. A new plan version keeps the key of its goal's plan item.
+- `planVersion`: on a plan approval, the version that waits.
+- `act`: the one decision `POST /local/act` takes on the item: `approve-plan`, `pass-gate`,
+  `resume-step` (a failed or parked step) or `answer-question`. Other items have none.
+- `rejectCommand`: on a gate, the exact command that rejects it, such as
+  `mesh step reject G2.gate --reopen a,b --comment "…"`. A reject needs the steps to reopen, so it
+  is not an act.
+
+An older hub sends none of them; the daemon then derives `key` and `act` from the kind and ids
+(`attentionKey` and `attentionAct` in `src/protocol/hub.ts`), and refuses a plan approval.
+
+```
+POST /local/act
+{ "action": "approve-plan", "key": "approval:G1:-:-", "planVersion": 2, "text": "optional comment", "surface": "tui" }
+```
+
+The daemon reads the attention list again as its hub login, finds the item by `key`, checks it,
+and then calls the route the CLI uses (`mesh goal approve` with the version, `mesh step approve`,
+`mesh step resume`, `mesh answer`) with a new idempotency key. `text` is the answer of
+`answer-question` (required) and the comment of the others. `surface` is `tui`; the CLI calls the hub
+itself. The caller never sees a hub token.
+
+Reply 200: `{ok: true, action, key, result, item, attention}`: `result` is the hub's reply,
+`item` the item read again (null once it is gone, the usual case), `attention` the list read
+after the act (null when that read failed).
+
+Refusals have the body `{error, code}`, plus `item` or `command`:
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `act-args` | no `action` or `key`, `surface` not `tui`, `approve-plan` without `planVersion`, `answer-question` without `text` |
+| 400 | `act-unknown` | an action not in the list |
+| 400 | `act-cli-only` | `reject-gate` (or `reject`): `command` has the line to run |
+| 400 | `act-mismatch` | the action does not apply to the item (`item` is the item) |
+| 409 | `act-gone` | no item has the key any more (decided, or not yours); `item: null`; nothing was done |
+| 409 | `act-stale` | another plan version waits now; `item` is the fresh item; nothing was done |
+| 409 | `act-hub-old` | a plan approval on a hub that sends no `planVersion`; upgrade the hub or use `mesh goal approve` |
+| 409 | `hub-login` | this daemon has no hub login |
+| other | the hub's code | the hub refused the decision (for example 403 `not-approver`) |
+
+`DaemonClient.act(body)` returns the 200 reply with `ok: true`, and an `act-*` refusal with
+`ok: false` and its `status`; it throws on any other error. `DaemonClient.attention()` reads the list.

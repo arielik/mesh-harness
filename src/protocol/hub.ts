@@ -1042,6 +1042,81 @@ export interface Attention {
   sid?: string | undefined;
   question?: number | undefined;
   at: number;
+  /**
+   * RL-58 WP4: stable while the item is the same: `<kind>:<goal|->:<step|->:<question|sid|->` (see
+   * `attentionKey`). Absent from a hub older than 0.1.79; a client then derives it with `attentionKey`.
+   */
+  key?: string | undefined;
+  /** RL-58 WP4: the plan version a plan approval is about (the newest pending plan). */
+  planVersion?: number | undefined;
+  /** RL-58 WP4: the one decision `POST /local/act` can take on this item, if any. */
+  act?: AttentionAct | undefined;
+  /** RL-58 WP4: on a gate, the exact CLI line that rejects it (a reject needs the steps to reopen; not an act). */
+  rejectCommand?: string | undefined;
+}
+
+/** RL-58 WP4: the decisions `POST /local/act` takes (an allowlist). */
+export const ATTENTION_ACTS = ["approve-plan", "pass-gate", "resume-step", "answer-question"] as const;
+export type AttentionAct = (typeof ATTENTION_ACTS)[number];
+
+/** RL-58 WP4: the stable key of a personal attention item (the same rule as the team form's `key`). */
+export function attentionKey(a: Pick<Attention, "kind" | "goal" | "step" | "sid" | "question">): string {
+  const third = a.question !== undefined ? String(a.question) : a.kind === "needs_you" || a.kind === "stalled" ? (a.sid ?? "-") : "-";
+  // A session's step can change while the session waits: the session is the item.
+  const step = a.kind === "needs_you" ? "-" : (a.step ?? "-");
+  return `${a.kind}:${a.goal ?? "-"}:${step}:${third}`;
+}
+
+/** RL-58 WP4: the act an item allows (from its kind and ids, so an older hub's items work too). */
+export function attentionAct(a: Pick<Attention, "kind" | "goal" | "step" | "question">): AttentionAct | undefined {
+  if (a.kind === "approval") return a.step !== undefined ? "pass-gate" : a.goal !== undefined ? "approve-plan" : undefined;
+  if ((a.kind === "failed" || a.kind === "parked") && a.step !== undefined) return "resume-step";
+  if (a.kind === "question" && a.question !== undefined) return "answer-question";
+  return undefined;
+}
+
+/** RL-58 WP4: the CLI line that rejects gate `step`, reopening `reopen` (short or full ids). */
+export function gateRejectCommand(step: string, reopen: readonly string[]): string {
+  const goal = step.includes(".") ? step.slice(0, step.indexOf(".")) : "";
+  const short = reopen.map((r) => (goal && r.startsWith(`${goal}.`) ? r.slice(goal.length + 1) : r));
+  return `mesh step reject ${step} --reopen ${short.length ? short.join(",") : "<steps>"} --comment "…"`;
+}
+
+// ---- RL-58 WP4: the body and replies of the daemon route `POST /local/act` (src/daemon/act.ts). ----
+
+/** The surfaces that may call `/local/act` (an allowlist; the CLI calls the hub itself). */
+export const ACT_SURFACES = ["tui"] as const;
+export type ActSurface = (typeof ACT_SURFACES)[number];
+
+export interface ActRequest {
+  action: AttentionAct;
+  /** The item's `key` as the caller read it. */
+  key: string;
+  /** approve-plan: the plan version the caller showed (required). */
+  planVersion?: number | undefined;
+  /** answer-question: the answer (required); else an optional comment. */
+  text?: string | undefined;
+  surface: ActSurface;
+}
+
+/** 200: the act went through. `item`: the item read again after the act (null once it is gone, the usual case). */
+export interface ActReply {
+  ok: true;
+  action: AttentionAct;
+  key: string;
+  /** The hub's reply to the decision. */
+  result: unknown;
+  item: Attention | null;
+  /** The personal attention list read after the act (null when that read failed). */
+  attention: Attention[] | null;
+}
+
+/** 4xx: refused. `item` on `act-stale` (the fresh item) and `act-gone` (null); `command` on `act-cli-only`. */
+export interface ActRefusal {
+  error: string;
+  code: "act-args" | "act-unknown" | "act-cli-only" | "act-mismatch" | "act-gone" | "act-stale" | "act-hub-old";
+  item?: Attention | null;
+  command?: string;
 }
 
 export interface LiveView {
