@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { secondsText } from "../core/aide-views.ts";
+import type { ActRefusal, ActReply, Attention, AttentionAct } from "../protocol/index.ts";
 import { KEY_HEADER, Proposal, SayResponse, type RunActivityView, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult, type TurnOrigin, type RestartCode } from "../protocol/index.ts";
 
 export class DaemonUnreachable extends Error {
@@ -326,7 +327,41 @@ export class DaemonClient {
   async inSession(pid: number): Promise<{ inSession: boolean; sid?: string | undefined }> {
     return this.parsed(InSessionReply, await this.call("GET", `/local/in-session?pid=${encodeURIComponent(String(pid))}`), "/local/in-session");
   }
+
+  // ----- RL-58 WP4: the attention list and `POST /local/act` (hub decisions through the daemon). -----
+
+  /** The personal attention list (`GET /local/read/attention?format=json`); null when the hub is offline. */
+  async attention(): Promise<Attention[] | null> {
+    const r = await this.read("attention", {}, "json");
+    const list = (r.json as { attention?: unknown } | undefined)?.attention;
+    return r.offline || !Array.isArray(list) ? null : (list as Attention[]);
+  }
+
+  /**
+   * `POST /local/act`: one hub decision on an attention item, as the daemon's hub login. A refusal of
+   * the act itself (`act-*`: stale, gone, mismatch, hub too old, CLI only) is returned with `ok: false`;
+   * any other error (no daemon, no hub login, a hub refusal) throws.
+   */
+  async act(body: ActBody): Promise<ActResult> {
+    try {
+      return (await this.call("POST", "/local/act", { ...body, surface: body.surface ?? "tui" }, DECIDE_TIMEOUT_MS)) as ActResult;
+    } catch (e) {
+      if (e instanceof DaemonHttpError && typeof e.body.code === "string" && e.body.code.startsWith("act-")) return { ...(e.body as unknown as ActRefusal), ok: false, status: e.status };
+      throw e;
+    }
+  }
 }
+
+/** RL-58 WP4: the body of `DaemonClient.act` (`surface` defaults to `tui`). */
+export interface ActBody {
+  action: AttentionAct;
+  key: string;
+  planVersion?: number | undefined;
+  text?: string | undefined;
+  surface?: "tui" | undefined;
+}
+/** RL-58 WP4: what `DaemonClient.act` resolves. */
+export type ActResult = (ActReply & { ok: true }) | (ActRefusal & { ok: false; status: number });
 
 /** RL-46 REQ-TP-1: a proposal as the routes give it (the `Proposal` of REQ-PR-1; unknown keys are left out). */
 export const AideProposal = Proposal;
