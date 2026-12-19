@@ -124,7 +124,8 @@ export function settle(steps: readonly Step[], now: number, holds: (s: Step) => 
       let want: Step["state"] | undefined;
       if (s.state === "blocked") {
         if (depsSatisfied(s, byId)) want = !s.policy?.when || held(s) ? "ready" : "skipped";
-      } else if (s.state === "ready" || s.state === "skipped") {
+      } else if (s.state === "ready" || (s.state === "skipped" && !s.closed)) {
+        // RL-58: a step closed by a person stays skipped.
         if (!depsSatisfied(s, byId)) want = "blocked";
       }
       if (want && want !== s.state) {
@@ -233,7 +234,7 @@ export function reopen(steps: readonly Step[], ids: readonly string[], now: numb
   while (queue.length) {
     const id = queue.shift() as string;
     // RL-2: skipped dependants wait again too (they are decided again once their deps are done).
-    for (const d of [...all.values()].filter((x) => x.deps.includes(id) && (x.state === "done" || x.state === "skipped"))) {
+    for (const d of [...all.values()].filter((x) => x.deps.includes(id) && (x.state === "done" || (x.state === "skipped" && !x.closed)))) {
       const next: Step = { ...d, state: "blocked", updatedAt: now };
       delete next.outcome;
       delete next.holderSid;

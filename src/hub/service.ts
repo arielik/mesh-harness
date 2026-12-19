@@ -540,6 +540,8 @@ const HELD_OR_FAILED: ReadonlySet<string> = new Set(["claimed", "paused", "parke
 const OPEN_STATES: ReadonlySet<string> = new Set(["ready", "blocked"]);
 /** RL-10: closed finding steps. */
 const CLOSED_STATES: ReadonlySet<string> = new Set(["done", "skipped", "dropped"]);
+/** RL-58: the states a person may close a step from. */
+const CLOSABLE_STATES: ReadonlySet<string> = new Set(["ready", "blocked", "failed", "parked", "paused"]);
 /** RL-10: a placeholder goal id of a work (a clean-audit goal still to be opened; private-use characters, no `.`); never stored. */
 const PLACEHOLDER = /\uE000\d+\uE000/g;
 
@@ -4320,9 +4322,13 @@ export class HubService {
       const step = await this.stepOr404(stepId, true);
       const goal = await this.goalOr404(step.goal);
       if (!canApprove(actor, goal.ownerId)) throw refuse(403, "not-approver", `only the goal owner, approvers or admins resume ${step.id}`);
-      if (step.state !== "parked" && step.state !== "failed") throw refuse(409, "step-not-resumable", `${step.id} is ${step.state}, not parked or failed`);
+      // RL-58: a step closed as overridden is resumed too.
+      if (step.state !== "parked" && step.state !== "failed" && !(step.state === "skipped" && step.closed)) throw refuse(409, "step-not-resumable", `${step.id} is ${step.state}, not parked or failed`);
+      const was = step.closed ? step.summary : step.parkedReason;
       const now = this.now();
       const next: Step = { ...step, state: "blocked", updatedAt: now };
+      if (step.closed) delete next.summary;
+      delete next.closed;
       delete next.parkedReason;
       delete next.parkedAt;
       delete next.outcome;
@@ -4336,8 +4342,8 @@ export class HubService {
       const others = endOffersLeavingReady(before, ready.filter((x) => x.id !== step.id), now);
       await this.store.saveSteps(others.steps);
       await this.emitOffersEnded(actor, others.ended);
-      await this.store.addNote({ step: step.id, user: actor.userId, text: `Resumed by ${actor.userId}${comment ? `: ${comment}` : ""} (was: ${step.parkedReason ?? step.state})`, at: now });
-      await this.emit({ type: "step.resumed", user: actor.userId, goal: step.goal, step: step.id, payload: { comment, was: step.parkedReason, ...viaOf(actor) } });
+      await this.store.addNote({ step: step.id, user: actor.userId, text: `Resumed by ${actor.userId}${comment ? `: ${comment}` : ""} (was: ${was ?? step.state})`, at: now });
+      await this.emit({ type: "step.resumed", user: actor.userId, goal: step.goal, step: step.id, payload: { comment, was, ...viaOf(actor) } });
       if (final.state === "ready") await this.emitReady(step.goal, step.id);
       await this.emitSkipped(step.goal, settled.skipped);
       const after = all.map((s) => ready.find((x) => x.id === s.id) ?? s);
@@ -4391,6 +4397,28 @@ export class HubService {
         { step: step.id, ...viaOf(actor) },
       );
       return parked;
+    });
+  }
+
+  /**
+   * RL-58 `POST /v1/steps/:id/close`: a person closes a ready, blocked, failed, parked or paused step as
+   * overridden. It becomes `skipped` through RL-31's skip path (offer withdrawn, dependents settled) and
+   * keeps `closed`, which `settle` and `reopen` respect; resume undoes it.
+   */
+  async closeStep(actor: Actor, stepId: string, reason: string): Promise<{ step: string; state: "skipped" }> {
+    return await this.goalTx(async () => {
+      const step = await this.stepOr404(stepId, true);
+      const goal = await this.goalOr404(step.goal);
+      if (goal.state === "done" || goal.state === "dropped") throw refuse(409, "goal-closed", `${goal.id} is ${goal.state}`);
+      if (!canApprove(actor, goal.ownerId)) throw refuse(403, "not-approver", `only the goal owner, approvers or admins close ${step.id}`);
+      if (step.state === "claimed") throw refuse(409, "step-held", `${step.id} is claimed by @${step.holderUser ?? "?"}; park it (mesh step park ${step.id}) or stop its run first`);
+      if (!CLOSABLE_STATES.has(step.state)) throw refuse(409, "step-not-closable", `${step.id} is ${step.state}; only a ready, blocked, failed, parked or paused step is closed`);
+      const now = this.now();
+      const cur: Step = { ...step, closed: { by: actor.userId, reason, at: now, was: step.state } };
+      const skipped = await this.skipStage(actor.userId, cur, "closed", `closed by @${actor.userId}: ${reason}`, now, { text: reason, was: step.state, ...viaOf(actor) });
+      if (!skipped) throw refuse(409, "step-changed", `${step.id} changed meanwhile; try again`);
+      await this.store.addNote({ step: step.id, user: actor.userId, text: `Closed by ${actor.userId}: ${reason} (was: ${step.state})`, at: now });
+      return { step: step.id, state: "skipped" };
     });
   }
 
@@ -8520,7 +8548,7 @@ export class HubService {
    * done step: settle, ready and skipped events, sinks, the goal's completion and review supersede.
    * The save is conditional on `cur`; returns undefined when another write changed the step first.
    */
-  private async skipStage(by: string | undefined, cur: Step, reason: "failed" | "parked" | "not_started" | "stalled", summary: string, now: number): Promise<Step | undefined> {
+  private async skipStage(by: string | undefined, cur: Step, reason: "failed" | "parked" | "not_started" | "stalled" | "closed", summary: string, now: number, extra: Record<string, unknown> = {}): Promise<Step | undefined> {
     const goal = await this.goalOr404(cur.goal);
     const before = await this.store.listSteps({ goal: goal.id });
     const skipped: Step = { ...cur, state: "skipped", summary, updatedAt: now };
@@ -8529,7 +8557,7 @@ export class HubService {
     if (withdrawn) skipped.offer = { ...withdrawn, state: "withdrawn", decidedAt: now };
     if (!(await this.store.saveStepIf(skipped, cur))) return undefined;
     if (withdrawn) await this.emit({ at: now, type: "step.offer_withdrawn", user: by, goal: goal.id, step: cur.id, payload: { machine: withdrawn.to.machine, reason: "step skipped" } });
-    await this.emit({ at: now, type: "step.skipped", user: by, goal: goal.id, step: cur.id, payload: { reason } });
+    await this.emit({ at: now, type: "step.skipped", user: by, goal: goal.id, step: cur.id, payload: { reason, ...extra } });
     let all = before.map((s) => (s.id === cur.id ? skipped : s));
     const settled = await this.settleSteps(all, now);
     all = all.map((s) => settled.changed.find((x) => x.id === s.id) ?? s);
@@ -9628,7 +9656,9 @@ export function describeEvent(type: string, subject: string | undefined, payload
       return `${String(payload.disposition)} item ${String(payload.fp)} of ${s}`;
     // RL-31: a skip_on_fail stage that failed, parked, did not start or stayed paused.
     case "step.skipped":
-      return payload.reason === "failed"
+      return payload.reason === "closed"
+        ? `closed ${s} as overridden`
+        : payload.reason === "failed"
         ? `skipped ${s}: the stage failed`
         : payload.reason === "parked"
           ? `skipped ${s}: the stage parked`

@@ -448,6 +448,8 @@ export const Step = z.object({
   overdue: z.object({ since: z.number(), assigneeAt: z.number().optional(), ownerAt: z.number().optional(), autoAt: z.number().optional() }).optional(),
   /** RL-26: the headless run a stop-run took the step from (removed by resume). */
   stoppedRun: z.object({ machine: z.string(), holder: z.string(), at: z.number(), by: z.string(), runId: z.string().optional(), via: z.string().optional() }).optional(),
+  /** RL-58: set only on a step a person closed as overridden (`skipped`): who, why, when and its state before (removed by resume). */
+  closed: z.object({ by: z.string(), reason: z.string(), at: z.number(), was: z.string() }).optional(),
   /**
    * RL-51 REQ-SPL-8: only on a split debrief: its residual debrief's full id, the counts and the items
    * left to decide at the split (`fps`, most severe first).

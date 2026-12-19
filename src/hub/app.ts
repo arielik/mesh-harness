@@ -64,6 +64,7 @@ import {
   GateDecision,
   ResumeRequest,
   StepPark,
+  StepClose,
   Replan,
   SESSION_COOKIE,
   SyncRequest,
@@ -609,6 +610,8 @@ export function buildRoutes(svc: HubService): Route[] {
     forPerson(r("POST", "/v1/steps/:id/resume", "member", async (c, a) => c.json(await svc.resumeStep(a, param(c, "id"), (await body(c, ResumeRequest)).comment)), "goals:decide"), { required: true }),
     // RL-22: a person parks a claimed or paused step by hand.
     forPerson(r("POST", "/v1/steps/:id/park", "member", async (c, a) => c.json({ step: await svc.parkStep(a, param(c, "id"), (await body(c, StepPark)).reason) }), "goals:decide"), { required: true }),
+    // RL-58: a person closes a step as overridden (it becomes skipped); resume undoes it.
+    forPerson(r("POST", "/v1/steps/:id/close", "member", async (c, a) => c.json(await svc.closeStep(a, param(c, "id"), (await body(c, StepClose)).reason)), "goals:decide"), { required: true }),
     r("POST", "/v1/steps/:id/take", "member", async (c, a) => c.json(await svc.takeStep(a, param(c, "id"), (await body(c, ClaimRequest)).sid))),
     // RL-26: park a step and stop the headless run that holds it.
     forPerson(r("POST", "/v1/steps/:id/stop-run", "member", async (c, a) => c.json(await svc.stopRun(a, param(c, "id"), (await body(c, StopRun)).reason)), "goals:decide")),

@@ -561,15 +561,16 @@ export function stepCommand(c: CliEnv): Command {
     '  mesh step reject <step> --reopen a,b [--comment "…"]         a gate step, reopening steps',
     '  mesh step resume <step> [--comment "…"]                      a parked (or failed) step',
     "  mesh step park <step> <reason…>                              stop work on a claimed or paused step until a person resumes it",
+    '  mesh step close <step> --reason "…"                          close a ready, blocked, failed, parked or paused step as overridden (skipped)',
   ].join("\n");
   return {
     name: "step",
     help: usage,
-    summary: "decide gates, park and resume steps: mesh step approve|reject|resume|park <step>",
+    summary: "decide gates, park, close and resume steps: mesh step approve|reject|resume|park|close <step>",
     async run(args) {
       const [sub, id, ...rest] = args;
-      const a = parseArgs(rest, ["comment", "rule", "reopen"]);
-      if (!id || !["approve", "reject", "resume", "park"].includes(sub ?? "")) {
+      const a = parseArgs(rest, ["comment", "rule", "reopen", "reason"]);
+      if (!id || !["approve", "reject", "resume", "park", "close"].includes(sub ?? "")) {
         c.io.err(usage);
         return 2;
       }
@@ -584,6 +585,17 @@ export function stepCommand(c: CliEnv): Command {
         }
         const r = await hub.post<{ step: Step }>(path, { reason });
         c.io.out(`${r.step.id} parked: ${r.step.parkedReason ?? ""}`);
+        return 0;
+      }
+      if (sub === "close") {
+        // RL-58: the step becomes skipped; resume undoes it.
+        const reason = a.str("reason")?.trim();
+        if (!reason) {
+          c.io.err('mesh step close needs a reason: mesh step close <step> --reason "…"');
+          return 2;
+        }
+        await hub.post<{ step: string; state: string }>(path, { reason });
+        c.io.out(`${id} closed (skipped); mesh step resume ${id} undoes it`);
         return 0;
       }
       const comment = a.str("comment") ?? (a.positional.length ? a.positional.join(" ") : undefined);
