@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { HelloEvent, LOCAL_EVENT_TYPES, type LocalEvent } from "../protocol/local-events.ts";
 import { secondsText } from "../core/aide-views.ts";
 import type { ActivityFeedView, PreviewView } from "../protocol/views.ts";
 import { KEY_HEADER, Proposal, SayResponse, type RunActivityView, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult, type TurnOrigin, type RestartCode } from "../protocol/index.ts";
@@ -341,6 +342,19 @@ export class DaemonClient {
   async inSession(pid: number): Promise<{ inSession: boolean; sid?: string | undefined }> {
     return this.parsed(InSessionReply, await this.call("GET", `/local/in-session?pid=${encodeURIComponent(String(pid))}`), "/local/in-session");
   }
+
+  // ---------- RL-58 WP3 GET /local/events ----------
+  /**
+   * Follow the daemon's event stream: `onEvent` gets `hello` (a full snapshot; replace all state),
+   * then changes in `rev` order. Reconnects with backoff after a dropped stream, a daemon restart, a
+   * `rev` gap, 35 s of silence or a clock jump (sleep), each time with a new `hello`. An older daemon
+   * (404) ends in state `unsupported` and a full one (429) is `busy` until a retry gets in: poll
+   * `/local/sessions` in both. Call `close()` to stop.
+   */
+  events(onEvent: (e: LocalEvent) => void, opts: EventsOptions = {}): EventsHandle {
+    return followEvents(this.base, this.key, onEvent, opts);
+  }
+  // ---------- end RL-58 WP3 ----------
 }
 
 /** RL-46 REQ-TP-1: a proposal as the routes give it (the `Proposal` of REQ-PR-1; unknown keys are left out). */
@@ -503,4 +517,177 @@ export interface DaemonStatus {
    * its `--help` lists `--remote-control` (missing from older daemons and before the first read).
    */
   claude?: { version: string; remoteControl: boolean };
+}
+
+// ---------- RL-58 WP3: the event stream client ----------
+
+/** `connecting`, `open` (a hello arrived), `down` (waiting to reconnect), `busy` (429), `unsupported` (404, final), `closed` (final). */
+export type EventsState = "connecting" | "open" | "down" | "busy" | "unsupported" | "closed";
+
+export interface EventsOptions {
+  /** Each state change; `detail` says why for `down`, `busy` and `unsupported`. */
+  onState?(state: EventsState, detail?: string): void;
+  /** First reconnect wait (default 500 ms), doubled per failure up to `maxBackoffMs` (default 10 s). */
+  minBackoffMs?: number;
+  maxBackoffMs?: number;
+  /** Wait after a 429 (default 30 s). */
+  busyRetryMs?: number;
+  /** No byte (event or heartbeat) for this long: reconnect (default 35 s). */
+  silenceMs?: number;
+  fetch?: typeof fetch;
+}
+
+export interface EventsHandle {
+  close(): void;
+  readonly state: EventsState;
+}
+
+/** Split an SSE buffer into complete frames; the rest stays for the next chunk. */
+export function sseFrames(buf: string): { frames: { event: string; data: string; comment: boolean }[]; rest: string } {
+  const frames: { event: string; data: string; comment: boolean }[] = [];
+  const text = buf.replace(/\r\n?/g, "\n");
+  let start = 0;
+  for (;;) {
+    const i = text.indexOf("\n\n", start);
+    if (i < 0) break;
+    const raw = text.slice(start, i);
+    start = i + 2;
+    let event = "message";
+    const data: string[] = [];
+    let comment = false;
+    for (const line of raw.split("\n")) {
+      if (line.startsWith(":")) comment = true;
+      else if (line.startsWith("event:")) event = line.slice(6).trim();
+      else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+    }
+    frames.push({ event, data: data.join("\n"), comment: comment && data.length === 0 });
+  }
+  return { frames, rest: text.slice(start) };
+}
+
+function followEvents(base: string, key: string, onEvent: (e: LocalEvent) => void, o: EventsOptions): EventsHandle {
+  const doFetch = o.fetch ?? fetch;
+  const minBackoff = o.minBackoffMs ?? 500;
+  const maxBackoff = o.maxBackoffMs ?? 10_000;
+  const busyRetry = o.busyRetryMs ?? 30_000;
+  const silenceMs = o.silenceMs ?? 35_000;
+  let state: EventsState = "connecting";
+  let closed = false;
+  let conn: AbortController | undefined;
+  let wakeSleep: (() => void) | undefined;
+  const set = (s: EventsState, detail?: string) => {
+    if (state === s && s !== "down") return;
+    state = s;
+    o.onState?.(s, detail);
+  };
+  const pause = (ms: number) =>
+    new Promise<void>((r) => {
+      const t = setTimeout(r, ms);
+      wakeSleep = () => {
+        clearTimeout(t);
+        r();
+      };
+    });
+  void (async () => {
+    let backoff = minBackoff;
+    while (!closed) {
+      set("connecting");
+      conn = new AbortController();
+      const ac = conn;
+      let why = "the stream ended";
+      let silence: ReturnType<typeof setTimeout> | undefined;
+      let clock: ReturnType<typeof setInterval> | undefined;
+      try {
+        const res = await doFetch(`${base}/local/events`, { headers: { [KEY_HEADER]: key, accept: "text/event-stream" }, signal: ac.signal });
+        if (res.status === 404) {
+          await res.body?.cancel().catch(() => undefined);
+          set("unsupported", "this daemon has no /local/events");
+          closed = true;
+          break;
+        }
+        if (res.status === 429) {
+          await res.body?.cancel().catch(() => undefined);
+          set("busy", "the daemon has its most event clients");
+          await pause(busyRetry);
+          continue;
+        }
+        if (!res.ok || !res.body) {
+          await res.body?.cancel().catch(() => undefined);
+          throw new Error(`daemon returned ${res.status}`);
+        }
+        const arm = () => {
+          if (silence) clearTimeout(silence);
+          silence = setTimeout(() => {
+            why = `no event or heartbeat for ${Math.round(silenceMs / 1000)} s`;
+            ac.abort();
+          }, silenceMs);
+        };
+        arm();
+        // Sleep: wall time jumps ahead of the timers; nothing held before it can be trusted.
+        let last = Date.now();
+        clock = setInterval(() => {
+          const now = Date.now();
+          if (now - last > 5_000 + silenceMs / 2) {
+            why = "the clock jumped (sleep?)";
+            ac.abort();
+          }
+          last = now;
+        }, 5_000);
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        let buf = "";
+        let rev: number | undefined;
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          arm();
+          buf += dec.decode(value, { stream: true });
+          const { frames, rest } = sseFrames(buf);
+          buf = rest;
+          for (const f of frames) {
+            if (f.comment || !(LOCAL_EVENT_TYPES as readonly string[]).includes(f.event)) continue;
+            const data = JSON.parse(f.data) as Record<string, unknown>;
+            let e: LocalEvent;
+            if (f.event === "hello") {
+              e = { type: "hello", ...HelloEvent.parse(data) };
+              rev = e.rev;
+            } else {
+              if (typeof data.rev !== "number" || rev === undefined || data.rev !== rev + 1) {
+                why = `rev gap (${rev ?? "none"} then ${String(data.rev)})`;
+                throw new Error(why);
+              }
+              rev = data.rev;
+              e = { type: f.event, ...data } as LocalEvent;
+            }
+            if (e.type === "hello") {
+              backoff = minBackoff;
+              set("open");
+            }
+            onEvent(e);
+          }
+        }
+      } catch (e) {
+        if (!ac.signal.aborted && why === "the stream ended") why = e instanceof Error ? e.message : String(e);
+      } finally {
+        if (silence) clearTimeout(silence);
+        if (clock) clearInterval(clock);
+        ac.abort();
+      }
+      if (closed) break;
+      set("down", why);
+      await pause(why.startsWith("rev gap") ? 0 : backoff);
+      backoff = Math.min(backoff * 2, maxBackoff);
+    }
+    if ((state as EventsState) !== "unsupported") set("closed");
+  })();
+  return {
+    close() {
+      closed = true;
+      conn?.abort();
+      wakeSleep?.();
+    },
+    get state() {
+      return state;
+    },
+  };
 }

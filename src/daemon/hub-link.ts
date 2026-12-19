@@ -95,6 +95,11 @@ export interface HubLinkDeps {
   /** A call queued while offline was sent (or refused) once the hub came back. */
   onReplayed?(call: PendingCall, result: unknown): void;
   onRejected?(call: PendingCall, error: HubRpcError): void;
+  /**
+   * RL-58 WP3: a hint from the hub's event stream: `hello` (connected, so earlier hints may be lost),
+   * `changed` (something changed at the hub) or `wake` (after the inbox pull it asked for).
+   */
+  onStreamHint?(type: "hello" | "changed" | "wake"): void;
   /** Call timeout; a blackholed hub costs at most this once, then the link is offline. */
   timeoutMs?: number;
 }
@@ -561,6 +566,9 @@ export class HubLink {
               const frame = buf.slice(0, i);
               buf = buf.slice(i + 2);
               if (/^event: wake$/m.test(frame)) await this.pullInbox();
+              // RL-58 WP3: forward the hint to the local event stream.
+              const hint = /^event: (hello|changed|wake)$/m.exec(frame)?.[1] as "hello" | "changed" | "wake" | undefined;
+              if (hint) this.hint(hint);
             }
           }
         } catch {
@@ -577,6 +585,15 @@ export class HubLink {
   stop(): void {
     this.stopped = true;
     this.streamAbort?.abort();
+  }
+
+  /** RL-58 WP3: a hub stream hint to the daemon; its errors never break the stream. */
+  private hint(type: "hello" | "changed" | "wake"): void {
+    try {
+      this.deps.onStreamHint?.(type);
+    } catch (e) {
+      this.deps.log(`stream hint ${type}: ${String(e)}`);
+    }
   }
 }
 

@@ -229,6 +229,39 @@ The hub calls of one read run at most 4 at a time. One read has a deadline of 20
 
 Every view also takes `limit`. `sessions` and `status` never call the hub.
 
+## The event stream GET /local/events
+
+A local client with the daemon key can follow the daemon's state as Server-Sent Events instead of
+polling `/local/sessions`. `DaemonClient.events()` is the client; an older daemon answers 404 on
+the route, and callers then keep polling.
+
+```
+GET /local/events            (header x-mesh-key, as every /local route)
+```
+
+| Event | Data | When |
+|---|---|---|
+| `hello` | `{rev, schema: 1, bootId, snapshot, status}` | on connect; `snapshot` is what `/local/sessions` returns, `status` what `/local/status` returns. Replace all state with it |
+| `session` | `{rev, session}` or `{rev, sid, gone: true}` | a session in the list changed (sent in full), or left the list |
+| `messages` | `{rev, messages, gone}` | messages added or changed (in full); `gone`: ids that left the list |
+| `status` | `{rev, status}` | login, hub link, update or Claude version changed |
+| `invalidate` | `{rev, what, aide?}` | re-read these views: `attention`, `offers`, `fleet`, `pulses`, `aide`, `goals`. `aide`: the aide's sids, when they changed |
+| `: ping` | (a comment) | every 15 s |
+
+- `rev` is one counter of the daemon. After `hello`, each event's `rev` is the one before plus
+  one. A jump, a new `bootId` (a restart) or a dropped stream is a gap: reconnect and take a new
+  `hello`. The daemon keeps no replay buffer.
+- Changes within about 25 ms go out together, so a burst of hooks is one `session` event. A
+  daemon with nothing happening sends only the ping.
+- The hub's own stream is forwarded: a hub `changed` (and a reconnect to the hub) becomes
+  `invalidate` of `attention`, `fleet`, `pulses` and `goals`; a `wake` becomes `offers` and
+  `attention`.
+- At most 16 clients. One more gets 429 `{error, code: "events-busy"}`; poll meanwhile. A client
+  more than 1 MiB behind is dropped and reconnects.
+- A client reconnects after 35 s without a byte, or when its clock jumps (sleep).
+- CTX and the last answer still come from the 30 s transcript sweep; the stream carries them when
+  the sweep changes them.
+
 ## --json on five other commands
 
 These commands read the hub as before. With `--json` they print the hub's body (escaped as above)
