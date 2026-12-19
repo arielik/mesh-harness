@@ -396,7 +396,8 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
     const bottomRow = chromeRow - 1;
     const midH = bottomRow - midRow;
     if (midH < 6) return asList();
-    const f = renderList({ ...v, bare: true, width: L, height: midH });
+    // One column of space before the divider (the region pads it).
+    const f = renderList({ ...v, bare: true, width: L - 1, height: midH });
     const r = th.glyph("rule");
     const top = th.fg("rule", r.repeat(L) + (th.ascii ? "+" : "┬")) + ruleLine(title.left, title.right, pw, th);
     const bottom = th.fg("rule", r.repeat(L) + (th.ascii ? "+" : "┴") + r.repeat(pw));

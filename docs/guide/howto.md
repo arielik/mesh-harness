@@ -133,10 +133,20 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
   - **Columns**: ⏎ chooses the columns: ↑↓ move, space shows or hides a column, `K`/`J` move it up
     or down, `d` restores the defaults, ⏎ saves the choice, Esc, `q` or `c` cancels.
   - **CTX**: `percent` (default) or `tokens`.
-  - **Layout**: `auto` (default), `list`, `band` or `detail`. This version draws the list in every
-    layout; the value is kept for the layouts to come. `mesh --layout <name>` or `MESH_TUI_LAYOUT`
+  - **Layout**: `auto` (default), `list`, `band` or `detail`. `list` is the list alone. `band` pins
+    FOR YOU under the header (at most a third of the height, `… N more` past that; one line
+    `─ FOR YOU · nothing waits on you ─` when empty). `detail` adds a read-only panel that follows
+    the cursor: what the row waits for, its last message in full, step and goal, messages to it,
+    context, run, Claude version, Remote Control, autopilot, and a live preview of its pane (the last
+    lines, read only while shown, at most twice a second). From 180 columns the panel is at the right
+    with your activity feed under it (read every 30 s while shown); below 180 it sits under the list,
+    full width. `auto` is `detail` from 180 columns, else `list`. **w** cycles list → band → detail
+    for this run; ⏎ on Layout here saves the one shown. `mesh --layout <name>` or `MESH_TUI_LAYOUT`
     chooses one for a run.
-  - **Aide**: `line` (default) or `off`, kept for a later version.
+  - **Aide**: `line` (default) or `off`. The aide line is the line above the hints: the aide's last
+    answer for 30 minutes (`◆ #14 12:31 …`), else `aide working 12s on #15 "…"`, else `aide idle`.
+    **t** turns that line into the prompt: ⏎ sends, Esc or ← go back (what you typed waits for the
+    next `t`), ↑ fills in your last question. With `off`, `t` opens the prompt on the hint line.
   - **Bell**: `off` (default), `needs-you` or `for-you`. With `needs-you` the list rings the
     terminal bell once when a session starts to need you (tmux then flags the window); `for-you`
     also rings for a new FOR YOU item. What already waits when the list starts does not ring.
@@ -144,7 +154,8 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
   Two keys are in the file only: `"mouse": "on"` (off by default; with it a click selects a row, a
   click on the selected row jumps, the wheel moves, and a plain drag no longer selects text) and
   `"ctxWindow"` (above). `MESH_TUI_ASCII=1` draws the icons in ASCII; `NO_COLOR` turns colour off;
-  `MESH_TUI_STATS=1` shows the time and bytes of each frame on the second line.
+  `MESH_TUI_STATS=1` shows the time and bytes of each frame (and `events open` or `poll`) on the second
+  line, or on the header line in band and detail.
 - **a** sets autopilot:
   - `nudge` (default): a session that stops mid-step gets "continue" twice, then mesh notifies you;
   - `chain`: when a step is done, the session takes the next ready one;
