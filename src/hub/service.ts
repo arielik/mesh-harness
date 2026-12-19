@@ -4337,7 +4337,10 @@ export class HubService {
         await this.emit({ type: "goal.reopened", user: actor.userId, goal: goal.id, step: step.id, payload: { from: "done", to: "in_progress", ...viaOf(actor) } });
       }
       const next: Step = { ...step, state: "blocked", updatedAt: now };
-      if (step.closed) delete next.summary;
+      if (step.closed) {
+        delete next.summary;
+        if (step.closed.summary !== undefined) next.summary = step.closed.summary;
+      }
       delete next.closed;
       delete next.parkedReason;
       delete next.parkedAt;
@@ -4424,7 +4427,7 @@ export class HubService {
       if (step.state === "claimed") throw refuse(409, "step-held", `${step.id} is claimed by @${step.holderUser ?? "?"}; park it (mesh step park ${step.id}) or stop its run first`);
       if (!CLOSABLE_STATES.has(step.state)) throw refuse(409, "step-not-closable", `${step.id} is ${step.state}; only a ready, blocked, failed, parked or paused step is closed`);
       const now = this.now();
-      const cur: Step = { ...step, closed: { by: actor.userId, reason, at: now, was: step.state } };
+      const cur: Step = { ...step, closed: { by: actor.userId, reason, at: now, was: step.state, ...(step.summary !== undefined ? { summary: step.summary } : {}) } };
       const skipped = await this.skipStage(actor.userId, cur, "closed", `closed by @${actor.userId}: ${reason}`, now, { text: reason, was: step.state, ...viaOf(actor) });
       if (!skipped) throw refuse(409, "step-changed", `${step.id} changed meanwhile; try again`);
       await this.store.addNote({ step: step.id, user: actor.userId, text: `Closed by ${actor.userId}: ${reason} (was: ${step.state})`, at: now });

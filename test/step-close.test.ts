@@ -166,6 +166,21 @@ describe("RL-58 close a step", () => {
     expect(c).not.toHaveProperty("summary");
   });
 
+  it("RL-58 AC-19 leaving a close gives the step back the summary it had before", async () => {
+    const { ak, G } = await world();
+    await ak.patch(`${G}.a`, { state: "failed", outcome: "fail", summary: "boom" });
+    await ak.patch(`${G}.c`, { state: "failed", outcome: "fail", summary: "lint red" });
+    for (const id of ["a", "c"]) expect((await close(ak, "ann", `${G}.${id}`)).status).toBe(200);
+    expect((await ak.step(`${G}.a`)).closed).toMatchObject({ was: "failed", summary: "boom" });
+    expect((await ak.call("ann", "POST", `/v1/steps/${G}.a/resume`, {})).status).toBe(200);
+    expect((await ak.step(`${G}.a`)).summary).toBe("boom");
+    const plan = [{ id: "a" }, { id: "b", deps: ["a"] }, { id: "c", brief: "changed" }, { id: "d", deps: ["c"] }];
+    expect((await ak.plan("ann", G, plan, true)).status).toBe(201);
+    const c = await ak.step(`${G}.c`);
+    expect(c).not.toHaveProperty("closed");
+    expect(c.summary).toBe("lint red");
+  });
+
   it("RL-58 AC-12 closing a debrief leaves its items' states", async () => {
     sk = await Sk.start();
     const R = await sk.run({ steps: [AUDIT, DEBRIEF({ may_set: ["accepted", "dismissed"] })] });

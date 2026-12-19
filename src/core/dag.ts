@@ -160,10 +160,12 @@ export interface Materialized {
   changedForHolder: Step[];
 }
 
-/** RL-58 review r1 F3: a closed step that leaves `skipped` loses its close and the close summary. */
+/** RL-58 review r1 F3, r2 N3: a closed step that leaves `skipped` loses its close; its summary is the one it had before. */
 function clearClose(s: Step): void {
+  const before = s.closed?.summary;
   delete s.closed;
   delete s.summary;
+  if (before !== undefined) s.summary = before;
 }
 
 /**
