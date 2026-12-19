@@ -4774,6 +4774,10 @@ export class HubService {
     return this.store.tx(async () => {
       const out: Attention[] = [];
       const goals = await this.store.listGoals();
+      // RL-58 REQ-NY-1: nothing of a done or dropped goal is listed.
+      const closedGoals = new Set(goals.filter((g) => g.state === "done" || g.state === "dropped").map((g) => g.id));
+      const stepGoal = new Map((await this.store.listSteps()).map((s) => [s.id, s.goal] as const));
+      const ofClosedGoal = (step: string | undefined) => step !== undefined && closedGoals.has(stepGoal.get(step) ?? "");
       for (const g of goals) {
         if (g.state === "awaiting_approval" && canApprove(viewer, g.ownerId)) {
           const plan = (await this.store.listPlans(g.id)).filter((p) => p.decision === "pending").at(-1);
@@ -4787,6 +4791,7 @@ export class HubService {
       };
       const myMachines = new Set(machines.filter((m) => m.userId === viewer.userId).map((m) => m.id));
       for (const s of await this.store.listSteps({ state: "ready" })) {
+        if (closedGoals.has(s.goal)) continue;
         const g = goals.find((x) => x.id === s.goal);
         if (s.kind === "gate" && g && canApprove(viewer, g.ownerId)) out.push({ kind: "approval", text: `Gate ${s.policy?.gate ?? s.id} for ${s.goal} "${g.title}" waits for a decision`, goal: s.goal, step: s.id, at: s.updatedAt });
         const o = s.offer;
@@ -4798,12 +4803,12 @@ export class HubService {
         }
       }
       for (const q of await this.store.openQuestions()) {
-        if (q.toUsers.includes(viewer.userId)) out.push({ kind: "question", text: `${q.fromUser} asks: ${q.text}`, step: q.step, sid: q.sid, question: q.id, at: q.at });
+        if (q.toUsers.includes(viewer.userId) && !ofClosedGoal(q.step)) out.push({ kind: "question", text: `${q.fromUser} asks: ${q.text}`, step: q.step, sid: q.sid, question: q.id, at: q.at });
       }
       const owned = new Set(goals.filter((g) => g.ownerId === viewer.userId).map((g) => g.id));
       for (const s of await this.store.listSteps()) {
         const mine = owned.has(s.goal) || s.holderUser === viewer.userId;
-        if (!mine) continue;
+        if (!mine || closedGoals.has(s.goal)) continue;
         if (s.state === "failed") out.push({ kind: "failed", text: `${s.id} failed: ${s.summary ?? ""}`, goal: s.goal, step: s.id, at: s.updatedAt });
         if (s.state === "paused") out.push({ kind: "paused", text: `${s.id} is paused (holder ${s.holderUser} went away)`, goal: s.goal, step: s.id, at: s.pausedAt ?? s.updatedAt });
         if (s.state === "parked") out.push({ kind: "parked", text: `${s.id} is parked: ${s.parkedReason ?? ""}`, goal: s.goal, step: s.id, at: s.parkedAt ?? s.updatedAt });
@@ -4822,7 +4827,7 @@ export class HubService {
         });
       }
       for (const hs of await this.store.listSessions()) {
-        if (hs.userId === viewer.userId && hs.session.state === "needs_you") {
+        if (hs.userId === viewer.userId && hs.session.state === "needs_you" && !ofClosedGoal(hs.session.step)) {
           out.push({ kind: "needs_you", text: `${hs.session.repo?.name ?? hs.session.name ?? hs.session.sid.slice(0, 8)}: ${needsLabel(hs.session)}`, step: hs.session.step, sid: hs.session.sid, at: hs.session.lastStopAt ?? hs.session.lastEventAt });
         }
       }
@@ -6196,6 +6201,9 @@ export class HubService {
       }
       for (const qu of await this.store.openQuestions()) {
         const s = qu.step ? stepById.get(qu.step) : undefined;
+        // RL-58 REQ-NY-2: a question on a step of a done or dropped goal is not listed.
+        const qg = s ? goalById.get(s.goal) : undefined;
+        if (qg?.state === "done" || qg?.state === "dropped") continue;
         add(
           "hub-question",
           { goal: s ? goalById.get(s.goal) : undefined, step: s, who: qu.toUsers[0], at: qu.at, text: `${qu.fromUser} asks: ${qu.text}`, key3: String(qu.id) },
