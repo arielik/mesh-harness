@@ -152,6 +152,8 @@ import { HttpError } from "./http-error.ts";
 import { isOutdated, readRunningVersion, remoteControlOf, type InstalledClaudeCache, type VersionFs } from "./claude-versions.ts";
 import { AideProposals, NextReadError, OfflineBeforeSend } from "./aide-proposals.ts";
 import { AideDigests } from "./aide-digest.ts";
+import { EventStream, type EventStreamOptions } from "./events.ts";
+import type { Invalidation } from "../protocol/local-events.ts";
 
 export interface DaemonDeps {
   listAgents(): Promise<AgentEntry[] | null>;
@@ -190,6 +192,8 @@ export interface DaemonDeps {
   scanRuns?(since: number): AgentRun[];
   /** Hub call timeout (tests use a short one). */
   hubTimeoutMs?: number;
+  /** RL-58 WP3: options of `GET /local/events` (tests set short timers). */
+  events?: EventStreamOptions;
   /**
    * Bash tool commands each of these Claude processes runs now (absent pid: unknown). A running
    * command keeps its session working (not idle, quiet or stalled). Default: none known.
@@ -499,6 +503,8 @@ export class Daemon {
   readonly updates: UpdateChecker;
   /** RL-33: `status.bootId`, new for every Daemon (a re-executed `mesh up` makes a new one). */
   private readonly bootId = randomUUID();
+  /** RL-58 WP3: `GET /local/events` (created at start, closed at stop). */
+  private events: EventStream | undefined;
   /** RL-55 REQ-FU-6: the checkout lines of the chooser and the staleness check, once per change. */
   private readonly choiceLog = new ChoiceLog(
     (l) => this.deps.log(l),
@@ -644,6 +650,7 @@ export class Daemon {
         onPaused: (p) => this.applyFleetPause(p),
         onAidePin: (p, seq) => this.aidePin?.onSync(p, seq),
         onPinForget: () => this.aidePin?.forget(),
+        onStreamHint: (type) => this.hubHint(type),
       });
     }
     const runner = this.deps.headless;
@@ -818,6 +825,7 @@ export class Daemon {
     else delete s.role;
     this.sessions = this.sessions.map((x, j) => (j === i ? s : x));
     this.store.saveSessions([s], this.deps.now());
+    this.events?.poke();
   }
 
   /**
@@ -985,6 +993,8 @@ export class Daemon {
     this.runs?.load();
     // RL-8: run sessions left live by a finished run (also by v0.1.21) end now.
     this.runs?.sweepLeftovers();
+    // RL-58 WP3: the local event stream.
+    this.events = new EventStream({ snapshot: () => this.snapshot(), status: () => this.status(), log: (l) => this.deps.log(l) }, { ...this.deps.events, bootId: this.bootId });
     this.server = createServer((req, res) => void this.handle(req, res));
     await new Promise<void>((resolve, reject) => {
       this.server?.once("error", reject);
@@ -1037,6 +1047,7 @@ export class Daemon {
     this.backfillTimer = undefined;
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
+    this.events?.close();
     if (this.server) {
       this.server.closeAllConnections();
       await new Promise<void>((r) => this.server?.close(() => r()));
@@ -1077,6 +1088,7 @@ export class Daemon {
       this.maybeNotify(before.get(s.sid), s);
       this.observe(before.get(s.sid), s);
     }
+    this.events?.poke();
   }
 
   /** Spool hub events for sessions that hold a step (others stay private, plan Q5). */
@@ -1389,7 +1401,10 @@ export class Daemon {
         return "handling";
       }
       if (m.kind !== "offer") return "unknown";
-      void this.handleOffer(m).catch((e) => this.deps.log(`offer ${m.id}: ${String(e)}`));
+      void this.handleOffer(m)
+        .catch((e) => this.deps.log(`offer ${m.id}: ${String(e)}`))
+        // RL-58 WP3: an offer arrived (or was handled): clients re-read their offers.
+        .finally(() => this.events?.invalidate(["offers", "attention"]));
       return "handling";
     }
     const s = this.sessions.find((x) => x.sid === m.toSid && x.state !== "ended");
@@ -2159,6 +2174,7 @@ export class Daemon {
       const s = this.sessions.find((x) => x.sid === m.sid);
       if (s?.step) this.link?.enqueue({ id: randomUUID(), at: this.deps.now(), type: "message.delivered", sid: s.sid, step: s.step, payload: { state, method: detail } });
     }
+    this.events?.poke();
   }
 
   private toolHost(): ToolHost {
@@ -2875,6 +2891,7 @@ export class Daemon {
     delete s.needs;
     this.sessions = this.sessions.map((x, j) => (j === i ? s : x));
     this.store.saveSessions([s], this.deps.now());
+    this.events?.poke();
   }
 
   snapshot(): SessionsResponse {
@@ -2893,6 +2910,13 @@ export class Daemon {
       this.guard(req);
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const path = url.pathname;
+      // ---------- RL-58 WP3 GET /local/events ----------
+      if (req.method === "GET" && path === "/local/events") {
+        if (!this.events) throw new HttpError(503, "the daemon is not started");
+        return this.events.attach(req, res);
+      }
+      if (req.method !== "GET") this.afterChange(res, path);
+      // ---------- end RL-58 WP3 ----------
       if (req.method === "POST" && path.startsWith("/mesh/hook/")) {
         const kind = hookKindFromSlug(path.slice("/mesh/hook/".length));
         if (!kind) throw new HttpError(404, "unknown hook");
@@ -3103,6 +3127,31 @@ export class Daemon {
     this.deps.log(`restart requested (user agent: ${agent}); restarting in place as pid ${process.pid}`);
     send(res, 202, { restarting: true, pid: process.pid });
     restart();
+  }
+
+  /**
+   * RL-58 WP3: once a request that may change state is answered, event clients get the change
+   * (`poke`) and, for routes behind a view the stream does not carry, an invalidation.
+   */
+  private afterChange(res: ServerResponse, path: string): void {
+    const what: Invalidation[] =
+      path === "/local/accept" || path === "/local/decline" || path === "/local/next"
+        ? ["offers", "attention", "goals"]
+        : path.startsWith("/local/aide") || path.startsWith("/local/proposal")
+          ? ["aide"]
+          : path === "/local/revert"
+            ? ["attention"]
+            : [];
+    res.once("finish", () => {
+      this.events?.poke();
+      if (what.length) this.events?.invalidate(what);
+    });
+  }
+
+  /** RL-58 WP3: the hub's event stream said something changed: event clients re-read the hub views. */
+  private hubHint(type: "hello" | "changed" | "wake"): void {
+    if (type === "wake") this.events?.invalidate(["offers", "attention"]);
+    else this.events?.invalidate(["attention", "fleet", "pulses", "goals"]);
   }
 
   /** Local requests only, from processes that know the key; never from a browser (plan §6.1). */
