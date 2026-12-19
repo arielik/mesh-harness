@@ -1179,12 +1179,13 @@ describe("RL-45 AC-8 t asks the aide", () => {
     expect(text).not.toContain("asked the aide (queued)");
   });
 
-  it("a pasted chunk with \\r and \\x1b adds neither; a tab is a space; the value stops at 4000 characters", async () => {
+  it("a paste with \\r and \\x1b adds neither; a tab is a space; the value stops at 4000 characters", async () => {
+    // RL-58 WP1: the TUI turns bracketed paste on, so a paste arrives wrapped and reaches the prompt as one key.
     const f = aideFake();
     const { t, stop } = await start(f);
-    await t.press("t", "ab\rc\x1bd\te", "\x1b[A", ENTER);
+    await t.press("t", "\x1b[200~ab\rc\x1bd\te\x1b[201~", "\x1b[A", ENTER);
     await sleep(60);
-    await t.press("t", "x".repeat(4100), ENTER);
+    await t.press("t", `\x1b[200~${"x".repeat(4100)}\x1b[201~`, ENTER);
     await sleep(80);
     await stop();
     const asks = argsOf(f, "aideAsk");
@@ -2056,5 +2057,52 @@ describe("RL-56 N opens a new Claude session", () => {
     const text = t.since();
     await stop();
     expect(text).toContain("tmux not found: jump and N (new session) need it");
+  });
+});
+
+describe("RL-58 WP1 TUI input", () => {
+  beforeEach(() => {
+    restore = [];
+  });
+
+  it("test_RL58_WP1_burst_in_one_chunk_reaches_the_tui", async () => {
+    // test_AC18_u_reverts with the two Down keys and u written as one chunk.
+    const f = fakeClient();
+    const { t, stop } = await start(f);
+    await t.press("o");
+    await sleep(120);
+    t.mark();
+    await t.press(`${DOWN}${DOWN}u`);
+    await sleep(150);
+    const text = t.since();
+    await stop();
+    expect(f.revert).toHaveBeenCalledTimes(1);
+    expect(f.revert).toHaveBeenCalledWith("G2.debrief", FP);
+    expect(text).toContain(`Reverted ${FP} to open.`);
+  });
+
+  it("test_RL58_WP1_paste_outside_a_prompt_is_ignored", async () => {
+    const f = fakeClient();
+    const { t, stop } = await start(f);
+    // A paste of "o" would open the panel if it were typed.
+    t.mark();
+    await t.press("\x1b[200~o\x1b[201~");
+    await sleep(120);
+    const text = t.since();
+    await stop();
+    expect(text).not.toContain("ASSIGNED TO YOU");
+  });
+
+  it("test_RL58_WP1_escape_hint_shown_once", async () => {
+    const t = fakeTerminal();
+    const markShown = vi.fn();
+    const done = runTui(fakeClient().client, { header: "mesh test", env: {}, escapeHint: async () => ({ text: "tmux escape-time is 500 ms", markShown }) });
+    done.catch(() => undefined);
+    await sleep(150);
+    const text = t.since();
+    t.input.write("q");
+    await Promise.race([done.catch(() => 0), sleep(500)]);
+    expect(text).toContain("tmux escape-time is 500 ms");
+    expect(markShown).toHaveBeenCalledTimes(1);
   });
 });
