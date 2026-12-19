@@ -1,0 +1,51 @@
+# Programme ledger: RL-58 TUI redesign and performance
+
+Owner brief (2026-12-19): "start all the proposals given, defer for now making ctx faster we're ok with the
+30s, be as parallel as possible loop until done and drive it unattended and take your recommendations to go
+forward without interrupting me".
+
+Sources: docs/analysis/2026-12-19-tui-redesign-v2.md (layouts List / Band / Detail, one cursor, FOR YOU rows,
+aide line, key map, five settings, build order 0-8) and docs/analysis/2026-12-19-tui-performance-stack.md
+(input fix, startup and memory, startup snapshot, screen layer, theme, event stream, hub push, regions and
+preview). Recommendations taken as decided where the analysis left a question open:
+
+- Default layout `auto` (Detail at 180+ columns, else List). Mouse off by default. `ctx: percent` default.
+- Plan approval from the TUI: yes, with the plan version you saw and a stale check (v2 step 6).
+- Activity scope: "mine" (your goals and machine).
+- Remote Control on the aide: stays off (RL-57 REQ-RC-5); voice is a separate spike, not in this programme.
+- `mesh jump --next` tmux key: `prefix + J` in the `mesh` tmux session only, when free.
+- Out of scope: a fresher CTX (no transcript read on hooks; the 30 s sweep stays), one MCP endpoint in the
+  daemon, a native rewrite (decide again 2027-05).
+
+Base: branch feat/tui-programme (RC column 4bb40d1, docs d52f704).
+
+## Wave 1 (parallel; each WP owns its files)
+
+| WP | What | Owns |
+|---|---|---|
+| WP1 input | `splitKeys` (CSI/SS3/UTF-8, carry buffer), serial key queue, lone Esc at once; `mesh doctor` reports tmux `escape-time` > 50 ms; one-time hint | new src/cli/tui/keys.ts; tui.ts input plumbing only (onData/onKey dispatch); doctor in src/cli/mesh-commands.ts |
+| WP2 startup | lazy `import()` per command, inline deps, no CA merge for local commands, compile cache; startup snapshot for the TUI and `mesh jump` built at setup/first run, keyed by Node version, plain fallback | src/main.ts, tsdown.config.ts, src/cli/index.ts dispatch, new src/cli/snapshot*.ts, package.json scripts |
+| WP3 events | daemon `GET /local/events` (SSE: session upserts/removes, messages, status, invalidations), client cap, restart/sleep gaps; hub `changed` forwarded as `attention`/`fleet`/`pulses` invalidations; client `events()` with poll fallback on 404 | new src/daemon/events.ts; daemon.ts route + emit points; hub-link.ts forward; src/cli/client.ts `events()` |
+| WP4 act | hub: `planVersion` and stable `key` in the personal attention form; daemon `POST /local/act` (approve plan with version, pass gate, resume step, answer question; allowlist, `surface: "tui"`, stale check, `rev`); client `act()` | src/hub/service.ts attention form, src/hub/app.ts if needed, new src/daemon/act.ts, daemon.ts route, client.ts `act()` |
+| WP5 next | shared "what waits on you" order (needs-you sessions, FOR YOU items, unread) in core; `mesh jump --next`; tmux `prefix + J` in the `mesh` session when free | new src/core/waiting.ts, jump command in src/cli/mesh-commands.ts, tmux setup code |
+| WP6 screen | screen layer (line diff, one write per frame in mode 2026, full frame on resize, regions, 0 bytes when unchanged); theme (named truecolor palette, 256/16 fallback, NO_COLOR, tinted selection); mouse SGR parser (off by default) | new src/cli/tui/screen.ts, theme.ts, mouse.ts (+ tests); no tui.ts/render.ts edits |
+| WP7 views | daemon read views `activity` (from hub `/v1/live`, mine, cached 30 s) and `preview` (tmux capture-pane of a session, last 20 lines); client methods | new src/daemon/views.ts, daemon.ts routes, client.ts methods |
+
+## Wave 2 (TUI track, in order, on the merged wave 1)
+
+| WP | What |
+|---|---|
+| T1 | screen layer in draw, viewport that follows the cursor, `?` overlay, hint line, `/` find, CTX % with colour, settings panel `c` (layout, columns, ctx, aide, bell) + tui.json + `--layout`/`MESH_TUI_LAYOUT`, theme, mouse setting, `MESH_TUI_STATS`; events client in the refresh loop (poll fallback) |
+| T2 | `i` (next that waits), unread ✓ + seen file, `z`/`Z`, bell |
+| T3 | FOR YOU rows (read-only), then decisions: offers, aide proposals, instructions (4b), plan/gate/resume/answer via `/local/act` (step 6); `o` alias; opened item ⏎ / y / d / s / v |
+| T4 | aide line + `t` in place; Band; Detail + activity + preview; `auto`; `w` cycle |
+
+Then: full suite, review, smoke in a private tmux, release, hub deploy, upgrade both users.
+
+## Queue
+- [ ] wave 1 launched
+- [ ] wave 1 merged into feat/tui-programme
+- [ ] T1 · T2 · T3 · T4
+- [ ] review, smoke, release, hub deploy, upgrades
+
+## RESUME
