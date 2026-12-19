@@ -506,7 +506,7 @@ export function doctorCommand(c: CliEnv): Command {
       }
       if ((await runner("tmux", ["-V"], { timeoutMs: 5_000 })).code === 0) {
         ok("tmux");
-        // RL-58 WP1: Esc waits escape-time in tmux (500 ms before tmux 3.5); read only when a tmux server runs.
+        // RL-59 WP1: Esc waits escape-time in tmux (500 ms before tmux 3.5); read only when a tmux server runs.
         const escMs = await tmuxEscapeTime(runner);
         if (escMs !== undefined && escMs > ESCAPE_TIME_MAX_MS) warn(escapeTimeText(escMs));
       } else warn("tmux not found: jump and typing into sessions need it");
@@ -711,7 +711,7 @@ export function jumpCommand(c: CliEnv): Command {
     name: "jump",
     summary: "switch to a session's tmux pane, or attach a background session; --next: the next one that waits on you",
     async run(args) {
-      // RL-58 WP5: --next goes to the next session that waits on you (src/cli/jump-next.ts).
+      // RL-59 WP5: --next goes to the next session that waits on you (src/cli/jump-next.ts).
       if (args.includes("--next")) return jumpNext(c, args);
       const [target] = args;
       if (!target) {
@@ -725,7 +725,7 @@ export function jumpCommand(c: CliEnv): Command {
       }
       const r = await jump(s, c.env);
       if (r.message) (r.ok ? c.io.out : c.io.err)(r.message);
-      // RL-58 T2: a session you jumped to is seen (its ✓ in the TUI goes).
+      // RL-59 T2: a session you jumped to is seen (its ✓ in the TUI goes).
       if (r.ok && c.paths.stateDir) {
         try {
           markSeenFile(c.paths.stateDir, [s.sid], Date.now(), process.pid);
@@ -774,7 +774,7 @@ export function tuiCommand(c: CliEnv): Command {
         return 2;
       }
       let columns: ColumnKey[] | undefined;
-      // RL-58 T1: the saved settings; --layout, then MESH_TUI_LAYOUT, over the saved layout for this run.
+      // RL-59 T1: the saved settings; --layout, then MESH_TUI_LAYOUT, over the saved layout for this run.
       const settings = loadSettings(c.paths.configDir);
       let layout: Layout;
       try {
@@ -834,7 +834,7 @@ export function tuiCommand(c: CliEnv): Command {
         home: c.env.HOME,
         cwd: c.cwd,
         initialStatus,
-        // RL-58 WP1: a one-time hint when tmux holds Esc too long (shown once, recorded in tui.json).
+        // RL-59 WP1: a one-time hint when tmux holds Esc too long (shown once, recorded in tui.json).
         escapeHint: () => escapeTimeHint({ configDir: c.paths.configDir, runner: c.runner ?? runProgram, inTmux: Boolean(c.env.TMUX) }),
       });
     },
@@ -1018,7 +1018,7 @@ export function runCommand(c: CliEnv): Command {
         }
         if (!a.has("no-bind")) {
           await bindReturnKey(sessionName, "m", tmux);
-          await bindNextKey(c.self, c.env, tmux); // RL-58 WP5: prefix + J, only when free
+          await bindNextKey(c.self, c.env, tmux); // RL-59 WP5: prefix + J, only when free
         }
       }
       const untrusted: string[] = [];

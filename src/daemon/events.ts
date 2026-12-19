@@ -4,7 +4,7 @@ import type { Message, Session, SessionsResponse } from "../protocol/index.ts";
 import { LOCAL_EVENTS_SCHEMA, type Invalidation } from "../protocol/local-events.ts";
 
 /**
- * RL-58 WP3: `GET /local/events`, a Server-Sent Events stream of the daemon's state.
+ * RL-59 WP3: `GET /local/events`, a Server-Sent Events stream of the daemon's state.
  *
  * On connect a client gets `hello` (rev, bootId, the `/local/sessions` snapshot and the status);
  * then `session`, `messages`, `status` and `invalidate` events. The daemon calls `poke()` at its
@@ -30,7 +30,7 @@ export interface EventStreamOptions {
   sweepMs?: number;
   /** A client whose unsent output passes this is dropped; it reconnects and re-lists (default 1 MiB). */
   maxBufferBytes?: number;
-  /** RL-58 F1 S5: after a snapshot that failed, the flush is tried again this much later (default 1 s). */
+  /** RL-59 F1 S5: after a snapshot that failed, the flush is tried again this much later (default 1 s). */
   retryMs?: number;
 }
 
@@ -95,7 +95,7 @@ export class EventStream {
       return;
     }
     // Changes made before this client came are sent to the others first, so the hello below is
-    // exactly the state every client holds at this rev. RL-58 F1 S5: when that flush fails, the others
+    // exactly the state every client holds at this rev. RL-59 F1 S5: when that flush fails, the others
     // would miss those changes once the hello below re-baselines: they are ended, so they reconnect
     // and take a hello of their own.
     if (this.clients.size > 0) {
@@ -163,7 +163,7 @@ export class EventStream {
 
   /**
    * Send what changed since the last flush or hello. False when the snapshot failed: nothing was sent,
-   * the change stays due (dirty) and a flush is tried again after `retryMs` (RL-58 F1 S5).
+   * the change stays due (dirty) and a flush is tried again after `retryMs` (RL-59 F1 S5).
    */
   flush(): boolean {
     if (this.flushTimer) clearTimeout(this.flushTimer);

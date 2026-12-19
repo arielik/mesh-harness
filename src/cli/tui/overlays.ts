@@ -1,5 +1,5 @@
 /**
- * RL-58 T1: the `?` keys overlay and the `c` settings panel (docs/analysis/2026-12-19-tui-redesign-v2.md
+ * RL-59 T1: the `?` keys overlay and the `c` settings panel (docs/analysis/2026-12-19-tui-redesign-v2.md
  * sections 2-4). Pure: lines in, lines out, so both can be snapshot-tested.
  */
 import { cell, textWidth } from "./columns.ts";
@@ -46,7 +46,7 @@ export function keyLines(width: number): string[] {
   return out;
 }
 
-/** RL-58 T1: the `?` overlay: every key. `top`: lines scrolled (j/k). Exactly `height` lines. */
+/** RL-59 T1: the `?` overlay: every key. `top`: lines scrolled (j/k). Exactly `height` lines. */
 export function renderKeys(v: Frame & { top?: number | undefined }): string[] {
   const th = themeOf(v);
   const fit = (t: string) => cell(t, v.width).trimEnd();
@@ -68,7 +68,7 @@ export function renderKeys(v: Frame & { top?: number | undefined }): string[] {
 
 const LABELS: Record<SettingRow, string> = { columns: "Columns", ctx: "CTX", layout: "Layout", aide: "Aide", bell: "Bell" };
 
-/** RL-58 T1: the `c` panel: five settings, the cursor on one, then the file-only keys. Exactly `height` lines. */
+/** RL-59 T1: the `c` panel: five settings, the cursor on one, then the file-only keys. Exactly `height` lines. */
 export function renderSettings(p: SettingsPanel, s: TuiSettings, v: Frame & { layoutNote?: string | undefined }): string[] {
   const th = themeOf(v);
   const fit = (t: string) => cell(t, v.width);

@@ -20,16 +20,16 @@ export const TMUX_LOOP_NOTICE = "started by mesh in tmux, but TMUX is not set; j
 /** Rule 5: tmux is not installed. */
 export const NO_TMUX_NOTICE = "tmux not found: jump and N (new session) need it; install tmux, or hide this with mesh --no-tmux";
 
-/** RL-58 WP5: the key (`prefix + J`) that runs `mesh jump --next`; not `n`, tmux's next-window. */
+/** RL-59 WP5: the key (`prefix + J`) that runs `mesh jump --next`; not `n`, tmux's next-window. */
 export const NEXT_KEY = "J";
 
 /**
- * RL-58 F1 N3: the marker at the start of the command mesh binds (a shell variable, harmless when it
+ * RL-59 F1 N3: the marker at the start of the command mesh binds (a shell variable, harmless when it
  * runs). Only a binding that holds it is mesh's own and may be refreshed; any other is the user's.
  */
 export const NEXT_KEY_MARK = "mesh_key=jump-next";
 
-/** RL-58 F1 N3: a `list-keys` line of the binding mesh made (its run-shell command starts with the marker). */
+/** RL-59 F1 N3: a `list-keys` line of the binding mesh made (its run-shell command starts with the marker). */
 export function isOurNextKey(binding: string): boolean {
   return /\brun-shell\b/.test(binding) && new RegExp(`["' ]${NEXT_KEY_MARK} `).test(binding);
 }
@@ -47,7 +47,7 @@ export function nextKeyCommand(self: readonly string[]): string[] {
 }
 
 /**
- * RL-58 WP5: bind `prefix + J` (or MESH_NEXT_KEY) to `mesh jump --next` when that key is free on the
+ * RL-59 WP5: bind `prefix + J` (or MESH_NEXT_KEY) to `mesh jump --next` when that key is free on the
  * server, never over a binding of yours; a binding mesh made earlier is refreshed. The prefix table is
  * the whole tmux server's, so the key works in every session of that server (like `prefix + m`). MESH_NEXT_KEY=off
  * binds nothing. Never throws: the key is a convenience, not a reason for the setup to fail.
@@ -183,7 +183,7 @@ export async function bootstrapTmux(o: {
   } catch (e) {
     return fallback(e instanceof Error ? e.message : String(e));
   }
-  // RL-58 WP5: prefix + J goes to the next session that waits on you, when J is free on this server.
+  // RL-59 WP5: prefix + J goes to the next session that waits on you, when J is free on this server.
   await bindNextKey(o.self, o.env, t);
   const argv = attachArgv(o.session, TUI_TMUX_WINDOW);
   argv[0] = tmuxPath;

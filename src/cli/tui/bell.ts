@@ -1,4 +1,4 @@
-// RL-58 T2: the terminal bell (setting `bell`: off | needs-you | for-you). A BEL is written once when
+// RL-59 T2: the terminal bell (setting `bell`: off | needs-you | for-you). A BEL is written once when
 // a session newly enters needs-you, and with `for-you` also when a new FOR YOU item appears. Never on
 // the first load (what already waits when the TUI starts does not ring). Pure: the TUI writes the BEL.
 
@@ -23,7 +23,7 @@ export class BellWatch {
   }
 
   /**
-   * The FOR YOU items now (their stable keys; RL-58 T3 calls this): true when the bell should ring
+   * The FOR YOU items now (their stable keys; RL-59 T3 calls this): true when the bell should ring
    * (`for-you` mode, a key not seen before; not the first call).
    */
   forYouItems(keys: Iterable<string>, mode: BellMode): boolean {

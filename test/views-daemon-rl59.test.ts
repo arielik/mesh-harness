@@ -1,4 +1,4 @@
-// RL-58 WP7: the daemon routes of the Detail layout's read views, GET /local/views/activity and
+// RL-59 WP7: the daemon routes of the Detail layout's read views, GET /local/views/activity and
 // GET /local/views/preview, and the client methods activityFeed() and preview(). A fake hub link and a
 // fake tmux runner: no real hub, no real tmux.
 
@@ -83,7 +83,7 @@ afterEach(async () => {
   await daemon.stop();
 });
 
-describe("RL-58 WP7 GET /local/views/activity", () => {
+describe("RL-59 WP7 GET /local/views/activity", () => {
   it("merges the hub's 'mine' events with local ones, newest first, and caches the hub part 30 s", async () => {
     fakeLink();
     const v = await client.activityFeed();
@@ -116,7 +116,7 @@ describe("RL-58 WP7 GET /local/views/activity", () => {
   });
 });
 
-describe("RL-58 WP7 GET /local/views/preview", () => {
+describe("RL-59 WP7 GET /local/views/preview", () => {
   it("returns the last lines of the session's pane with SGR only", async () => {
     const v = await client.preview("s1", 20);
     expect(t.tmux).toEqual([["tmux", "-S", "/tmp/tmux-1/default", "capture-pane", "-p", "-e", "-S", "-20", "-t", "%7"]]);

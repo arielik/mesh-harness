@@ -125,7 +125,7 @@ describe("bootstrapTmux (plan §3.2)", () => {
     const t = fakeTmux({ has: false });
     const b = boot(t);
     expect(await b.p).toEqual({ kind: "attached", code: 3 });
-    // RL-58 WP5: then prefix + J (list-keys shows it free, so bind-key).
+    // RL-59 WP5: then prefix + J (list-keys shows it free, so bind-key).
     expect(t.subs()).toEqual(["has-session", "new-session", "bind-key", "list-keys", "bind-key"]);
     expect(t.calls[0]?.args).toEqual(["has-session", "-t", "=mesh"]);
     expect(t.calls[1]?.args).toEqual([

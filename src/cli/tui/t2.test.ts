@@ -1,4 +1,4 @@
-// RL-58 T2: the event stream in the TUI (polls give way, fallback, invalidations, one paint per burst),
+// RL-59 T2: the event stream in the TUI (polls give way, fallback, invalidations, one paint per burst),
 // seen / unread (✓, z, Z, the seen file), `i`, the bell. Driven through `runTui` with a fake terminal and a
 // fake DaemonClient; the 404 / 429 fallbacks go through the real stream client with a fake fetch.
 
@@ -197,8 +197,8 @@ function realStream(fetchFn: typeof fetch, busyRetryMs = 300) {
 
 const helloFrame = (sessions: Session[]) => `event: hello\ndata: ${JSON.stringify({ rev: 1, schema: 1, bootId: "b", snapshot: { sessions, messages: [] }, status: { hub: "ok", mode: "team", version: "test" } })}\n\n`;
 
-describe("RL-58 T2 events in the TUI", () => {
-  it("test_RL58_T2_events_replace_polling: with the stream open there is no /local/sessions call every second", async () => {
+describe("RL-59 T2 events in the TUI", () => {
+  it("test_RL59_T2_events_replace_polling: with the stream open there is no /local/sessions call every second", async () => {
     const f = fakeClient([sess(1), sess(2)], { stream: "fake" });
     const s = await start([sess(1), sess(2)], {}, f);
     const offersAtOpen = s.count("offers");
@@ -217,7 +217,7 @@ describe("RL-58 T2 events in the TUI", () => {
     expect(s.f.stream.closed).toBe(true);
   }, 10_000);
 
-  it("test_RL58_T2_fallback_404: an older daemon (404) keeps the 1 s poll", async () => {
+  it("test_RL59_T2_fallback_404: an older daemon (404) keeps the 1 s poll", async () => {
     const fetchFn = (async () => new Response("{}", { status: 404 })) as unknown as typeof fetch;
     const f = fakeClient([sess(1)], { stream: realStream(fetchFn) });
     const s = await start([sess(1)], {}, f);
@@ -228,7 +228,7 @@ describe("RL-58 T2 events in the TUI", () => {
     expect(after - before).toBeGreaterThanOrEqual(2);
   }, 10_000);
 
-  it("test_RL58_T2_fallback_429: a busy daemon (429) is polled until a retry gets in, then the stream takes over", async () => {
+  it("test_RL59_T2_fallback_429: a busy daemon (429) is polled until a retry gets in, then the stream takes over", async () => {
     let n = 0;
     // The first try is refused (429); the retry gets a stream that stays open after its hello.
     const fetchFn = (async (_u: unknown, init?: RequestInit) => {
@@ -266,7 +266,7 @@ describe("RL-58 T2 events in the TUI", () => {
     expect(openAfter).toBe(openAt);
   }, 10_000);
 
-  it("test_RL58_T2_invalidate_rereads_only_named: offers re-reads offers; fleet, pulses and goals only while open", async () => {
+  it("test_RL59_T2_invalidate_rereads_only_named: offers re-reads offers; fleet, pulses and goals only while open", async () => {
     const f = fakeClient([sess(1)], { stream: "fake" });
     const s = await start([sess(1)], {}, f);
     const base = { offers: s.count("offers"), aide: s.count("aide"), fleet: s.count("fleet"), pulses: s.count("pulses"), goals: s.count("goals"), sessions: s.count("sessions") };
@@ -292,7 +292,7 @@ describe("RL-58 T2 events in the TUI", () => {
     expect(fleetAfter).toBe(fleetOpen + 1);
   }, 10_000);
 
-  it("test_RL58_T2_burst_paints_once: 30 session events in one tick are one frame", async () => {
+  it("test_RL59_T2_burst_paints_once: 30 session events in one tick are one frame", async () => {
     const list = [sess(1), sess(2), sess(3)];
     const f = fakeClient(list, { stream: "fake" });
     const s = await start(list, {}, f);
@@ -308,10 +308,10 @@ describe("RL-58 T2 events in the TUI", () => {
   }, 10_000);
 });
 
-describe("RL-58 T2 seen / unread in the TUI", () => {
+describe("RL-59 T2 seen / unread in the TUI", () => {
   const idle = (i: number, stop: number) => sess(i, { lastStopAt: stop });
 
-  it("test_RL58_T2_unread_marks: ✓ for a stop after the seen time, ○ otherwise, a count on the IDLE head", async () => {
+  it("test_RL59_T2_unread_marks: ✓ for a stop after the seen time, ○ otherwise, a count on the IDLE head", async () => {
     const dir = tempState({ s001: NOW - 10_000, s002: NOW - 10_000 });
     const s = await start([idle(1, NOW - 5_000), idle(2, NOW - 20_000)], { stateDir: dir, events: false });
     const screen = s.t.screen();
@@ -321,7 +321,7 @@ describe("RL-58 T2 seen / unread in the TUI", () => {
     expect(screen).toContain("○ sess2");
   }, 10_000);
 
-  it("test_RL58_T2_first_start_baseline: with no seen file, old stops are not unread and the file is written", async () => {
+  it("test_RL59_T2_first_start_baseline: with no seen file, old stops are not unread and the file is written", async () => {
     const dir = tempState();
     const s = await start([idle(1, NOW - 5_000)], { stateDir: dir, events: false });
     const screen = s.t.screen();
@@ -331,7 +331,7 @@ describe("RL-58 T2 seen / unread in the TUI", () => {
     expect(JSON.parse(readFileSync(join(dir, "tui-seen.json"), "utf8"))).toEqual({ s001: NOW - 5_000 });
   }, 10_000);
 
-  it("test_RL58_T2_z_marks_row_read and Z marks all; the file has them after quit", async () => {
+  it("test_RL59_T2_z_marks_row_read and Z marks all; the file has them after quit", async () => {
     const dir = tempState({ s001: 1, s002: 1, s003: 1 });
     const list = [idle(1, NOW - 5_000), idle(2, NOW - 6_000), idle(3, NOW - 7_000)];
     const s = await start(list, { stateDir: dir, events: false });
@@ -350,7 +350,7 @@ describe("RL-58 T2 seen / unread in the TUI", () => {
     for (const sid of ["s001", "s002", "s003"]) expect(file[sid]).toBeGreaterThanOrEqual(NOW - 5_000);
   }, 10_000);
 
-  it("test_RL58_T2_prompt_marks_seen: a prompt typed after the stop (humanPrompts grew) clears the ✓", async () => {
+  it("test_RL59_T2_prompt_marks_seen: a prompt typed after the stop (humanPrompts grew) clears the ✓", async () => {
     const dir = tempState({ s001: 1 });
     const f = fakeClient([idle(1, NOW - 5_000)], { stream: "fake" });
     const s = await start([idle(1, NOW - 5_000)], { stateDir: dir }, f);
@@ -364,7 +364,7 @@ describe("RL-58 T2 seen / unread in the TUI", () => {
     expect(after).toContain("○ sess1");
   }, 10_000);
 
-  it("test_RL58_T2_jump_next_mark_picked_up: a mark another process writes (mesh jump --next) clears the ✓ on the next data", async () => {
+  it("test_RL59_T2_jump_next_mark_picked_up: a mark another process writes (mesh jump --next) clears the ✓ on the next data", async () => {
     const dir = tempState({ s001: 1 });
     const f = fakeClient([idle(1, NOW - 5_000)], { stream: "fake" });
     const s = await start([idle(1, NOW - 5_000)], { stateDir: dir }, f);
@@ -380,8 +380,8 @@ describe("RL-58 T2 seen / unread in the TUI", () => {
   }, 10_000);
 });
 
-describe("RL-58 T2 i: the next thing that waits on you", () => {
-  it("test_RL58_T2_i_order_and_cycling: needs-you oldest first, then unread, then around again", async () => {
+describe("RL-59 T2 i: the next thing that waits on you", () => {
+  it("test_RL59_T2_i_order_and_cycling: needs-you oldest first, then unread, then around again", async () => {
     const dir = tempState({ s003: 1, s004: NOW });
     const list = [
       sess(1, { state: "needs_you", needs: "permission", stateSince: NOW - 1_000 }),
@@ -409,7 +409,7 @@ describe("RL-58 T2 i: the next thing that waits on you", () => {
     expect(unreadRow).toBe(true);
   }, 10_000);
 
-  it("test_RL58_T2_i_nothing_waits: a short status line; FOR YOU items (T3 hook) come after needs-you", async () => {
+  it("test_RL59_T2_i_nothing_waits: a short status line; FOR YOU items (T3 hook) come after needs-you", async () => {
     const s = await start([sess(1, { state: "working" })], { events: false });
     await s.t.press("i");
     const nothing = s.t.screen();
@@ -425,7 +425,7 @@ describe("RL-58 T2 i: the next thing that waits on you", () => {
     expect(forYou).toContain("plan G7 waits for your approval");
   }, 10_000);
 
-  it("test_RL58_T2_keys_listed: ? and the hint line name i, z and Z", () => {
+  it("test_RL59_T2_keys_listed: ? and the hint line name i, z and Z", () => {
     const text = keyLines(120).join("\n");
     expect(text).toMatch(/i next thing that waits on you/);
     expect(text).toMatch(/z mark this row read · Z mark every row read/);
@@ -435,8 +435,8 @@ describe("RL-58 T2 i: the next thing that waits on you", () => {
   });
 });
 
-describe("RL-58 T2 bell", () => {
-  it("test_RL58_T2_bell_needs_you: once when a session newly needs you, never on the first load", async () => {
+describe("RL-59 T2 bell", () => {
+  it("test_RL59_T2_bell_needs_you: once when a session newly needs you, never on the first load", async () => {
     const f = fakeClient([sess(1, { state: "needs_you", stateSince: NOW }), sess(2)], { stream: "fake" });
     const s = await start([sess(1, { state: "needs_you", stateSince: NOW }), sess(2)], { settings: { bell: "needs-you" } }, f);
     const firstLoad = s.bells();
@@ -450,7 +450,7 @@ describe("RL-58 T2 bell", () => {
     expect(after).toBe(1);
   }, 10_000);
 
-  it("test_RL58_T2_bell_off_and_for_you: off never rings; for-you rings for a new FOR YOU key, needs-you does not", async () => {
+  it("test_RL59_T2_bell_off_and_for_you: off never rings; for-you rings for a new FOR YOU key, needs-you does not", async () => {
     const f = fakeClient([sess(1)], { stream: "fake" });
     const s = await start([sess(1)], {}, f);
     s.f.stream.emit({ type: "session", rev: 2, session: sess(1, { state: "needs_you", stateSince: NOW }) } as LocalEvent);

@@ -76,7 +76,7 @@ export interface ProposalHost {
   findCheckout(repo: string): Promise<CheckoutChoice | undefined>;
   /** RL-52: the `staleCheckout` key of daemon.json, with its defaults. */
   staleCheckout(): StaleCheckout;
-  /** RL-58 F1 M2: a proposal was stored or changed state (event clients re-read the aide). */
+  /** RL-59 F1 M2: a proposal was stored or changed state (event clients re-read the aide). */
   changed?(): void;
   /** RL-55 REQ-FU-6: a checkout line that repeats is logged once (absent: `log`). */
   logChoice?(key: string, line: string): void;

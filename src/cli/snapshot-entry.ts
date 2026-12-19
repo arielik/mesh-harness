@@ -1,4 +1,4 @@
-// RL-58 WP2: the entry of the startup snapshot (src/cli/snapshot.ts), bundled as dist/snapshot.cjs.
+// RL-59 WP2: the entry of the startup snapshot (src/cli/snapshot.ts), bundled as dist/snapshot.cjs.
 //
 // `node --build-snapshot dist/snapshot.cjs` runs this file once: it loads the whole CLI (that is the
 // point: the loaded heap is what the snapshot keeps) and registers main() to run when a process starts
@@ -18,7 +18,7 @@ import { quietWarnings, trustSystemCaOnFirstRemoteFetch } from "./startup.ts";
 async function main(): Promise<void> {
   // A re-exec (Ctrl+R upgrade, U) must run the plain bundle of whatever mesh is installed then.
   process.execArgv.splice(0, process.execArgv.length, ...withoutSnapshotFlags(process.execArgv));
-  // RL-58 F1 N2: the hand-off left the preloads of NODE_OPTIONS out (they ran before it); children get them.
+  // RL-59 F1 N2: the hand-off left the preloads of NODE_OPTIONS out (they ran before it); children get them.
   restoreNodeOptions(process.env);
   exitQuietlyOnClosedPipe(process);
   quietWarnings(process);

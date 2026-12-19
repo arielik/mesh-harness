@@ -86,7 +86,7 @@ export interface AideHostDeps {
   /** RL-48 REQ-PIN-7: the claim of the aide pin (the ticket route's check 6); absent: go on. */
   claimPin?(): Promise<{ ok: true } | { ok: false; error: string }>;
   /**
-   * RL-58 F1 M2: something `GET /local/aide` shows changed (a launch's state, a turn opened or
+   * RL-59 F1 M2: something `GET /local/aide` shows changed (a launch's state, a turn opened or
    * closed, a turn's text or answer). The daemon sends event clients an `aide` invalidation.
    */
   changed?(): void;
@@ -392,7 +392,7 @@ export class AideHost {
     if (!store || (kind !== "UserPromptSubmit" && kind !== "Stop")) return undefined;
     const launch = this.boundLaunchOf(sid);
     if (!launch) return undefined;
-    // RL-58 F1 M2: a turn of the role session opens or closes (the aide line leaves "working").
+    // RL-59 F1 M2: a turn of the role session opens or closes (the aide line leaves "working").
     this.deps.changed?.();
     const now = this.deps.now();
     const open = store.openTurnOf(launch.id);

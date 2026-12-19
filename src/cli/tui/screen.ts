@@ -1,5 +1,5 @@
 /**
- * RL-58 WP6: the screen layer. It keeps the last frame it painted and writes only the lines that changed, with
+ * RL-59 WP6: the screen layer. It keeps the last frame it painted and writes only the lines that changed, with
  * cursor addressing, as one write wrapped in synchronized output (mode 2026). A frame that did not change writes
  * nothing. The caller builds frames as before (lines of text with SGR colour codes); this layer only decides
  * which bytes reach the terminal.

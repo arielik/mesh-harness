@@ -1,4 +1,4 @@
-// RL-58 T1: a small terminal for TUI tests. The screen layer writes only the lines that changed, at cursor
+// RL-59 T1: a small terminal for TUI tests. The screen layer writes only the lines that changed, at cursor
 // positions, so a test reads what the screen shows now instead of the bytes of one frame. It knows what
 // src/cli/tui/screen.ts and the TUI write: CUP (H), ED (J, 2J), EL (K, 2K), SGR and private modes (ignored),
 // OSC (skipped), CR and LF. Wide characters take two cells.

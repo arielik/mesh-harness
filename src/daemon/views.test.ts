@@ -1,4 +1,4 @@
-// RL-58 WP7: the read views of the Detail layout (src/daemon/views.ts): the activity feed (scope
+// RL-59 WP7: the read views of the Detail layout (src/daemon/views.ts): the activity feed (scope
 // "mine", order, cache, offline) and the pane preview (SGR only, limits, refusals). Fake hub and tmux.
 
 import { describe, expect, it } from "vitest";
@@ -30,7 +30,7 @@ function live(o: Partial<LiveView> = {}): LiveView {
   };
 }
 
-describe("RL-58 WP7 activity: scope mine", () => {
+describe("RL-59 WP7 activity: scope mine", () => {
   it("keeps your events and events on goals you own or hold a step of; drops the rest", () => {
     const v = live({
       activity: [
@@ -89,7 +89,7 @@ describe("RL-58 WP7 activity: scope mine", () => {
   });
 });
 
-describe("RL-58 WP7 activity: cache and offline", () => {
+describe("RL-59 WP7 activity: cache and offline", () => {
   function feed(o: { live?: () => Promise<LiveView> | undefined; offline?: boolean } = {}) {
     const t = { now: 1_000, reads: 0, offline: o.offline ?? false, sessions: [session({ sid: "s1", name: "a", lastStopAt: 5 })] };
     const f = new ActivityFeed({
@@ -145,7 +145,7 @@ describe("RL-58 WP7 activity: cache and offline", () => {
   });
 });
 
-describe("RL-58 WP7 preview", () => {
+describe("RL-59 WP7 preview", () => {
   function tmux(stdout: string, code = 0) {
     const calls: { cmd: string; args: readonly string[]; opts?: RunOptions | undefined }[] = [];
     const runner = async (cmd: string, args: readonly string[], opts?: RunOptions): Promise<RunResult> => {

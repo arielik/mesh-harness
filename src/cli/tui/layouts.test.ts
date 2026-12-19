@@ -1,4 +1,4 @@
-// RL-58 T4: the aide line, the layouts (list, band, detail, auto), `w`, the detail panel's preview and activity
+// RL-59 T4: the aide line, the layouts (list, band, detail, auto), `w`, the detail panel's preview and activity
 // pollers. Pure functions are checked at the three sizes of docs/analysis/2026-12-19-tui-redesign-v2.md (100x30,
 // 140x40, 200x50); the keys go through `runTui` with a fake terminal and a fake DaemonClient.
 
@@ -142,11 +142,11 @@ function checkFrame(f: LayoutFrame, width: number, height: number): string[] {
   return screen.map((r) => r.join("").trimEnd());
 }
 
-describe("RL-58 T4 aide line", () => {
+describe("RL-59 T4 aide line", () => {
   const base: AideView = { enabled: true, state: "idle", turnsToday: 4, packs: [], openProposals: 0 } as unknown as AideView;
   const answered: AideTurn = { id: 14, at: NOW - 120_000, origin: "person", question: "what waits?", answer: "3 sessions wait on you; the oldest is auth-fix (12m, permission).", state: "answered", views: [], endedAt: NOW - 60_000 } as AideTurn;
 
-  it("test_RL58_T4_aide_line_states: answer for 30 minutes, then idle; working with the question; digest and failed turns", () => {
+  it("test_RL59_T4_aide_line_states: answer for 30 minutes, then idle; working with the question; digest and failed turns", () => {
     const a = { ...base, lastTurn: { id: 14, state: "answered", endedAt: answered.endedAt, origin: "person" } } as AideView;
     const ans = aideLineState(a, { last: answered }, NOW);
     expect(ans).toMatchObject({ kind: "answer", id: 14 });
@@ -175,7 +175,7 @@ describe("RL-58 T4 aide line", () => {
     }
   });
 
-  it("test_RL58_T4_aide_line_turns: each turn is read once; a turn read while running is read again when it ends", async () => {
+  it("test_RL59_T4_aide_line_turns: each turn is read once; a turn read while running is read again when it ends", async () => {
     const reads: number[] = [];
     let state = "running";
     const t = new AideLineTurns(async (id) => {
@@ -195,7 +195,7 @@ describe("RL-58 T4 aide line", () => {
     expect(await failing.sync({ ...base, lastTurn: { id: 1, state: "answered" } } as AideView)).toBe(false);
   });
 
-  it("test_RL58_T4_aide_line_in_chrome: the line sits right above the hints in every layout", () => {
+  it("test_RL59_T4_aide_line_in_chrome: the line sits right above the hints in every layout", () => {
     for (const [w, h] of [[100, 30], [140, 40], [200, 50]] as const) {
       const chrome = listChrome(view(w, h));
       const i = chrome.findIndex((l) => l.startsWith("◆ aide idle"));
@@ -206,10 +206,10 @@ describe("RL-58 T4 aide line", () => {
   });
 });
 
-describe("RL-58 T4 layouts at 100x30, 140x40, 200x50", () => {
+describe("RL-59 T4 layouts at 100x30, 140x40, 200x50", () => {
   const sizes = [[100, 30], [140, 40], [200, 50]] as const;
 
-  it("test_RL58_T4_list_layout: one region, today's screen plus the aide line", () => {
+  it("test_RL59_T4_list_layout: one region, today's screen plus the aide line", () => {
     for (const [w, h] of sizes) {
       const f = composeLayout({ view: view(w, h), layout: "list", forYou });
       expect(f.regions.map((r) => r.name)).toEqual(["main"]);
@@ -221,7 +221,7 @@ describe("RL-58 T4 layouts at 100x30, 140x40, 200x50", () => {
     }
   });
 
-  it("test_RL58_T4_band_layout: FOR YOU pinned under the header, then SESSIONS, the column header and the groups", () => {
+  it("test_RL59_T4_band_layout: FOR YOU pinned under the header, then SESSIONS, the column header and the groups", () => {
     for (const [w, h] of sizes) {
       const f = composeLayout({ view: view(w, h), layout: "band", forYou });
       expect(f.regions.map((r) => r.name)).toEqual(["head", "band", "list", "chrome"]);
@@ -247,7 +247,7 @@ describe("RL-58 T4 layouts at 100x30, 140x40, 200x50", () => {
     }
   });
 
-  it("test_RL58_T4_band_cap_and_empty: '… N more' past a third of the height; one line when nothing waits", () => {
+  it("test_RL59_T4_band_cap_and_empty: '… N more' past a third of the height; one line when nothing waits", () => {
     const many = Array.from({ length: 30 }, (_, i) => ({ ...forYou[0]!, key: `k${i}`, name: `G${i}` }));
     const v = view(100, 30);
     const lines = bandLines(v, many, 12, plain);
@@ -265,7 +265,7 @@ describe("RL-58 T4 layouts at 100x30, 140x40, 200x50", () => {
     expect(checkFrame(f, 140, 40)[1]).toMatch(/^─ FOR YOU · nothing waits on you ─+$/);
   });
 
-  it("test_RL58_T4_detail_right_at_200x50: list 120, divider, panel 79; rules ┬ and ┴; activity under the panel", () => {
+  it("test_RL59_T4_detail_right_at_200x50: list 120, divider, panel 79; rules ┬ and ┴; activity under the panel", () => {
     const f = composeLayout({ view: view(200, 50), layout: "detail", forYou, activity: { feed: activity }, preview: { sid: "s001", lines: ["$ pnpm test --filter auth", "\x1b[32m✓ 12 passed\x1b[0m"], pane: "%3" } });
     expect(f.panel).toBe("right");
     const byName = Object.fromEntries(f.regions.map((r) => [r.name, r]));
@@ -299,7 +299,7 @@ describe("RL-58 T4 layouts at 100x30, 140x40, 200x50", () => {
     expect(f.shows.preview).toBeGreaterThanOrEqual(3);
   });
 
-  it("test_RL58_T4_detail_bottom_at_140x40_and_100x30: full-width panel above the bottom lines; never a side panel under 180", () => {
+  it("test_RL59_T4_detail_bottom_at_140x40_and_100x30: full-width panel above the bottom lines; never a side panel under 180", () => {
     for (const [w, h] of [[140, 40], [100, 30], [179, 40]] as const) {
       const f = composeLayout({ view: view(w, h), layout: "detail", forYou, activity: { feed: activity } });
       expect(f.panel).toBe("bottom");
@@ -324,7 +324,7 @@ describe("RL-58 T4 layouts at 100x30, 140x40, 200x50", () => {
     expect(composeLayout({ view: view(DETAIL_SIDE_MIN, 40), layout: "detail", forYou }).panel).toBe("right");
   });
 
-  it("test_RL58_T4_detail_follows_the_cursor: a FOR YOU item shows its full text", () => {
+  it("test_RL59_T4_detail_follows_the_cursor: a FOR YOU item shows its full text", () => {
     const f = composeLayout({ view: view(100, 30, { selected: "q:7" }), layout: "detail", forYou: [{ ...forYou[2]!, body: ["Which branch should the hotfix for the token check go on: main or release/2.3?", "The release branch still has the old middleware."] }] });
     const s = checkFrame(f, 100, 30).join("\n");
     expect(s).toContain("─ #7 @bob · G12.api: which branch for the hotfix? ─");
@@ -333,7 +333,7 @@ describe("RL-58 T4 layouts at 100x30, 140x40, 200x50", () => {
     expect(f.shows.preview).toBe(0);
   });
 
-  it("test_RL58_T4_auto_and_w_cycle: auto is detail from 180 columns, else list; w goes list → band → detail → list", () => {
+  it("test_RL59_T4_auto_and_w_cycle: auto is detail from 180 columns, else list; w goes list → band → detail → list", () => {
     expect(drawnLayout("auto", 179)).toBe("list");
     expect(drawnLayout("auto", 180)).toBe("detail");
     expect(drawnLayout("band", 100)).toBe("band");
@@ -346,15 +346,15 @@ describe("RL-58 T4 layouts at 100x30, 140x40, 200x50", () => {
     expect(settingsKey({ cursor: 2 }, { columns: [], ctx: "percent", layout: "band", aide: "line", bell: "off", mouse: "off", ctxWindow: {} }, ENTER)).toEqual({ kind: "set", change: { layout: "band" } });
   });
 
-  it("test_RL58_T4_small_terminals: band and detail fall back to the list when they cannot fit", () => {
+  it("test_RL59_T4_small_terminals: band and detail fall back to the list when they cannot fit", () => {
     expect(composeLayout({ view: view(100, 7), layout: "detail", forYou }).layout).toBe("list");
     expect(composeLayout({ view: view(60, 12), layout: "detail", forYou }).layout).toBe("list");
     for (const [w, h] of [[60, 20], [80, 24]] as const) for (const l of ["band", "detail"] as const) checkFrame(composeLayout({ view: view(w, h), layout: l, forYou }), w, h);
   });
 });
 
-describe("RL-58 T4 regions cost nothing when unchanged", () => {
-  it("test_RL58_T4_unchanged_panel_region_writes_0_bytes", () => {
+describe("RL-59 T4 regions cost nothing when unchanged", () => {
+  it("test_RL59_T4_unchanged_panel_region_writes_0_bytes", () => {
     const writes: string[] = [];
     const out = { columns: 200, rows: 50, write: (d: string) => writes.push(d) };
     const screen = new Screen(out, { sync: false });
@@ -418,8 +418,8 @@ class HttpErr extends Error {
   }
 }
 
-describe("RL-58 T4 preview and activity pollers", () => {
-  it("test_RL58_T4_preview_rate_limit: at most one read per 500 ms; a read only when the session or its version changes", async () => {
+describe("RL-59 T4 preview and activity pollers", () => {
+  it("test_RL59_T4_preview_rate_limit: at most one read per 500 ms; a read only when the session or its version changes", async () => {
     const clock = fakeClock();
     const asked: string[] = [];
     let changes = 0;
@@ -450,7 +450,7 @@ describe("RL-58 T4 preview and activity pollers", () => {
     expect(asked).toHaveLength(3);
   });
 
-  it("test_RL58_T4_preview_errors: 429 keeps the lines and waits; 409 says no pane; 404 without a code stops asking", async () => {
+  it("test_RL59_T4_preview_errors: 429 keeps the lines and waits; 409 says no pane; 404 without a code stops asking", async () => {
     const clock = fakeClock();
     const replies: (Error | string)[] = ["one", new HttpErr(429, { code: "rate-limited" }), "two", new HttpErr(409, { code: "no-pane" }), new HttpErr(404)];
     let n = 0;
@@ -493,7 +493,7 @@ describe("RL-58 T4 preview and activity pollers", () => {
     expect(s).toContain("reading…");
   });
 
-  it("test_RL58_T4_activity_polled_only_while_shown: every 30 s while shown, nothing while hidden", async () => {
+  it("test_RL59_T4_activity_polled_only_while_shown: every 30 s while shown, nothing while hidden", async () => {
     const clock = fakeClock();
     let n = 0;
     const a = new ActivityPoller(async () => (n++, activity), () => undefined, clock);
@@ -614,8 +614,8 @@ async function start(size: [number, number], o: Partial<TuiOptions> = {}, sessio
   };
 }
 
-describe("RL-58 T4 keys through runTui", () => {
-  it("test_RL58_T4_t_in_place: t turns the aide line into the prompt; Esc or ← return with the draft kept; ↑ the last question; ⏎ sends", async () => {
+describe("RL-59 T4 keys through runTui", () => {
+  it("test_RL59_T4_t_in_place: t turns the aide line into the prompt; Esc or ← return with the draft kept; ↑ the last question; ⏎ sends", async () => {
     const s = await start([120, 30], { layout: "list" });
     const before = s.t.screen().split("\n");
     await s.t.press("t");
@@ -646,7 +646,7 @@ describe("RL-58 T4 keys through runTui", () => {
     expect(sent).toEqual([["what waits on me?", "tui"]]);
   });
 
-  it("test_RL58_T4_w_cycles_and_invalidates: list → band → detail → list, each a full repaint; activity read only while shown", async () => {
+  it("test_RL59_T4_w_cycles_and_invalidates: list → band → detail → list, each a full repaint; activity read only while shown", async () => {
     const s = await start([140, 40], { layout: "list" });
     const listScreen = s.t.screen();
     const n0 = s.t.frames.length;
@@ -683,7 +683,7 @@ describe("RL-58 T4 keys through runTui", () => {
     expect(n3).toBe(n2);
   });
 
-  it("test_RL58_T4_auto_wide_reads_preview: auto at 200 columns draws Detail at the right and reads the selected pane", async () => {
+  it("test_RL59_T4_auto_wide_reads_preview: auto at 200 columns draws Detail at the right and reads the selected pane", async () => {
     const s = await start([200, 50]);
     await sleep(300);
     const screen = s.t.screen();
@@ -696,7 +696,7 @@ describe("RL-58 T4 keys through runTui", () => {
     expect(previews.length).toBeLessThanOrEqual(2);
   });
 
-  it("test_RL58_T4_for_you_hook: the items of setForYou (T3) fill the band and the detail panel", async () => {
+  it("test_RL59_T4_for_you_hook: the items of setForYou (T3) fill the band and the detail panel", async () => {
     let set: ((items: ForYouRow[]) => void) | undefined;
     const s = await start([140, 40], { layout: "band", forYou: (f) => (set = f) });
     set?.([{ key: "plan:G14", kind: "plan", label: "plan v2 waits for your approval", at: NOW - 9 * 60_000 }]);
@@ -707,7 +707,7 @@ describe("RL-58 T4 keys through runTui", () => {
     expect(band).toMatch(/ {2}◇ plan:G14 +plan v2 waits for your approval +9m/);
   });
 
-  it("test_RL58_T4_aide_off: no aide line; t opens the prompt on the hint line as before", async () => {
+  it("test_RL59_T4_aide_off: no aide line; t opens the prompt on the hint line as before", async () => {
     const s = await start([120, 30], { layout: "list", settings: { aide: "off" } });
     const before = s.t.screen();
     await s.t.press("t");

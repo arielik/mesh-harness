@@ -138,41 +138,41 @@ export interface View {
   claudeNotice?: string | undefined;
   /** RL-57 REQ-R-16: the hints name `U upgrade` (only while the older-Claude notice shows). */
   upgradeKey?: boolean | undefined;
-  /** RL-58 T1: the colours and icons (default: 16 colours, or none without `color`). */
+  /** RL-59 T1: the colours and icons (default: 16 colours, or none without `color`). */
   theme?: Theme | undefined;
-  /** RL-58 T1: CTX as a percent of the window (default) or in tokens. */
+  /** RL-59 T1: CTX as a percent of the window (default) or in tokens. */
   ctx?: "percent" | "tokens" | undefined;
-  /** RL-58 T1: the `ctxWindow` setting. */
+  /** RL-59 T1: the `ctxWindow` setting. */
   ctxWindow?: Readonly<Record<string, number>> | undefined;
-  /** RL-58 T1: the viewport's first item of the last frame (`ListFrame.top`), so the list scrolls only when it must. */
+  /** RL-59 T1: the viewport's first item of the last frame (`ListFrame.top`), so the list scrolls only when it must. */
   top?: number | undefined;
-  /** RL-58 T1: the find text; only the sessions it matches show. Undefined: no find. */
+  /** RL-59 T1: the find text; only the sessions it matches show. Undefined: no find. */
   find?: string | undefined;
-  /** RL-58 T4: the aide line (aideline.ts), always the line above the hints; undefined: none. */
+  /** RL-59 T4: the aide line (aideline.ts), always the line above the hints; undefined: none. */
   aideLine?: string | undefined;
-  /** RL-58 T4: a hint line in place of the list's hints (the aide line is the prompt). */
+  /** RL-59 T4: a hint line in place of the list's hints (the aide line is the prompt). */
   hints?: string | undefined;
-  /** RL-58 T4: only the scrolled part (column header and rows; the find line when a find is on): a layout draws the header and the bottom lines itself. */
+  /** RL-59 T4: only the scrolled part (column header and rows; the find line when a find is on): a layout draws the header and the bottom lines itself. */
   bare?: boolean | undefined;
-  /** RL-58 T2: idle sessions whose last turn ended after you saw them: `✓` for `○`, a count on the IDLE head. */
+  /** RL-59 T2: idle sessions whose last turn ended after you saw them: `✓` for `○`, a count on the IDLE head. */
   unread?: ReadonlySet<string> | undefined;
   /**
-   * RL-58 T3: the FOR YOU rows (the first group of the list; the header counts them). Undefined: no FOR YOU
+   * RL-59 T3: the FOR YOU rows (the first group of the list; the header counts them). Undefined: no FOR YOU
    * (the header counts offers as before). The band draws them itself and passes none to its list.
    */
   forYou?: readonly ForYouRow[] | undefined;
-  /** RL-58 T3: the FOR YOU row that is open (its key) and the lines it shows under its row (already wrapped). */
+  /** RL-59 T3: the FOR YOU row that is open (its key) and the lines it shows under its row (already wrapped). */
   openKey?: string | undefined;
   openLines?: readonly string[] | undefined;
-  /** RL-58 T3: FOR YOU items snoozed with `z` (counted on the FOR YOU head). */
+  /** RL-59 T3: FOR YOU items snoozed with `z` (counted on the FOR YOU head). */
   snoozed?: number | undefined;
-  /** RL-58 T3: the cursor is on a closed FOR YOU row: the hints say `⏎ open` and `z snooze 1h`. */
+  /** RL-59 T3: the cursor is on a closed FOR YOU row: the hints say `⏎ open` and `z snooze 1h`. */
   onItem?: boolean | undefined;
 }
 
 /**
  * One FOR YOU row (v2 M6: plan approvals, gates, questions, offers, failed steps, aide proposals, undelivered
- * messages; never a session). RL-58 T3 builds them (foryou.ts); the list, the band and the detail panel draw them.
+ * messages; never a session). RL-59 T3 builds them (foryou.ts); the list, the band and the detail panel draw them.
  */
 export interface ForYouRow extends ForYouInput {
   /** decision ◇, question ?, offer →, aide ◆, failed ✗ (default: from `kind`, else ◇). */
@@ -216,7 +216,7 @@ export function forYouLine(row: ForYouRow, selected: boolean, v: View, th: Theme
   return at < 0 ? line : line.slice(0, at) + th.icon(r.icon) + line.slice(at + g.length);
 }
 
-/** RL-58 T3: the FOR YOU rows a find shows (name or text, any case). */
+/** RL-59 T3: the FOR YOU rows a find shows (name or text, any case). */
 export function findForYou(rows: readonly ForYouRow[], query: string | undefined): ForYouRow[] {
   const q = query?.trim().toLowerCase();
   if (!q) return [...rows];
@@ -226,7 +226,7 @@ export function findForYou(rows: readonly ForYouRow[], query: string | undefined
   });
 }
 
-/** RL-58 T3: the FOR YOU group's head: `FOR YOU (6)` and, at the right, how to act on a row. */
+/** RL-59 T3: the FOR YOU group's head: `FOR YOU (6)` and, at the right, how to act on a row. */
 export function forYouHead(n: number, snoozed: number, width: number, th: Theme): string {
   const left = `FOR YOU (${n})${snoozed ? ` · ${snoozed} snoozed` : ""}`;
   const right = "⏎ opens · decide inside";
@@ -278,19 +278,19 @@ const INDENT = 4;
 
 const C = { reset: "\x1b[0m", bold: "\x1b[1m", dim: "\x1b[2m", inverse: "\x1b[7m", yellow: "\x1b[33m", green: "\x1b[32m", red: "\x1b[31m" };
 
-/** RL-58 T1: the theme of a view that did not bring one: 16 colours, or none. */
+/** RL-59 T1: the theme of a view that did not bring one: 16 colours, or none. */
 const THEMES = { on: createTheme({}, { depth: "16", ascii: false }), off: createTheme({}, { depth: "none", ascii: false }) };
 export function themeOf(v: { theme?: Theme | undefined; color: boolean }): Theme {
   return v.theme ?? (v.color ? THEMES.on : THEMES.off);
 }
 
-/** RL-58 T1: the state icon of each group (theme.ts). */
+/** RL-59 T1: the state icon of each group (theme.ts). */
 export const GROUP_ICON: Record<Group, IconName | undefined> = { AIDE: "aide", "NEEDS YOU": "needsYou", WORKING: "working", "STALLED / QUIET": "stalled", IDLE: "idle", ENDED: undefined };
 
-/** RL-58 T1: columns drawn dim (metadata); NAME, STATUS and the counters keep the text colour, CTX its own. */
+/** RL-59 T1: columns drawn dim (metadata); NAME, STATUS and the counters keep the text colour, CTX its own. */
 const PLAIN_COLUMNS: ReadonlySet<ColumnKey> = new Set(["name", "status", "ctx", "msg", "shells"]);
 
-/** RL-58 T1: a session matches the find text: in its name, repo (or folder), step or a label; case-insensitive. */
+/** RL-59 T1: a session matches the find text: in its name, repo (or folder), step or a label; case-insensitive. */
 export function findMatch(s: Session, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
@@ -298,12 +298,12 @@ export function findMatch(s: Session, query: string): boolean {
   return fields.some((f) => f !== undefined && f.toLowerCase().includes(q));
 }
 
-/** RL-58 T1: the sessions the find text leaves (all of them with no find). */
+/** RL-59 T1: the sessions the find text leaves (all of them with no find). */
 export function findFilter(sessions: readonly Session[], query: string | undefined): Session[] {
   return query?.trim() ? sessions.filter((s) => findMatch(s, query)) : [...sessions];
 }
 
-/** RL-58 T1: the part of a scrolled list that shows. Markers (`↑ N more`, `↓ N more`) take one line each. */
+/** RL-59 T1: the part of a scrolled list that shows. Markers (`↑ N more`, `↓ N more`) take one line each. */
 export interface ViewportResult {
   /** The first item shown. */
   top: number;
@@ -315,7 +315,7 @@ export interface ViewportResult {
 }
 
 /**
- * RL-58 T1 (v2 M5): the viewport of a list of `total` items in `room` lines that keeps item `cursor` in view,
+ * RL-59 T1 (v2 M5): the viewport of a list of `total` items in `room` lines that keeps item `cursor` in view,
  * moving as little as it can from `prevTop` (so the list does not jump on every key). `lead`: items above the
  * cursor to show with it when the list scrolls up (its group head). Pure.
  */
@@ -355,17 +355,17 @@ export function viewport(total: number, cursor: number, room: number, prevTop = 
   return { top, shown, above: top, below: total - top - shown };
 }
 
-/** RL-58 T1: one hint of the hint line; lower `p` is kept first when the line is too narrow. */
+/** RL-59 T1: one hint of the hint line; lower `p` is kept first when the line is too narrow. */
 interface Hint {
   t: string;
   p: number;
 }
 
-/** RL-58 T1: the end of every hint line; never dropped. */
+/** RL-59 T1: the end of every hint line; never dropped. */
 export const HINT_TAIL = "? keys · q quit";
 
 /**
- * RL-58 T1: the hint line at a width: the hints that fit, by priority, in their order, then `? keys · q quit`
+ * RL-59 T1: the hint line at a width: the hints that fit, by priority, in their order, then `? keys · q quit`
  * (never dropped). Pure.
  */
 export function hintLine(hints: readonly Hint[], width: number): string {
@@ -381,7 +381,7 @@ export function hintLine(hints: readonly Hint[], width: number): string {
   return [...hints.filter((h) => keep.has(h)).map((h) => h.t), HINT_TAIL].join(sep);
 }
 
-/** RL-58 T1: the hints of the session list. */
+/** RL-59 T1: the hints of the session list. */
 export function listHints(v: Pick<View, "killKey" | "upgradeKey" | "loginKey" | "aideKeys" | "find" | "onItem">): Hint[] {
   // The order of 0.1.78, then `/ find`; `? keys · q quit` close the line (HINT_TAIL).
   const h: (Hint | false | undefined)[] = [
@@ -390,7 +390,7 @@ export function listHints(v: Pick<View, "killKey" | "upgradeKey" | "loginKey" | 
     v.upgradeKey && { t: "U upgrade", p: 0 },
     { t: v.onItem ? "⏎ open" : "⏎ jump", p: 1 },
     { t: "N new", p: 9 },
-    // RL-58 T3: the session keys do nothing on a FOR YOU row.
+    // RL-59 T3: the session keys do nothing on a FOR YOU row.
     !v.onItem && { t: "s say", p: 2 },
     !v.onItem && { t: "a autopilot", p: 7 },
     !v.onItem && { t: "L labels", p: 8 },
@@ -413,7 +413,7 @@ export function listHints(v: Pick<View, "killKey" | "upgradeKey" | "loginKey" | 
   return h.filter((x): x is Hint => !!x);
 }
 
-/** RL-58 T1: what renderList gives back besides the lines. */
+/** RL-59 T1: what renderList gives back besides the lines. */
 export interface ListFrame {
   lines: string[];
   /** The viewport's first item, for the next frame (`View.top`). */
@@ -431,7 +431,7 @@ export function render(v: View): string[] {
 }
 
 /**
- * The session list (RL-58 T1: a viewport that follows the cursor, rows built only for the lines that show,
+ * The session list (RL-59 T1: a viewport that follows the cursor, rows built only for the lines that show,
  * theme colours, CTX percent, the find, a hint line that keeps `?` and `q`). Exactly `height` lines.
  */
 export function renderList(v: View): ListFrame {
@@ -445,7 +445,7 @@ export function renderList(v: View): ListFrame {
   const all = ordered(v.sessions);
   const list = v.find !== undefined ? all.filter((s) => findMatch(s, v.find ?? "")) : all;
   if (!v.bare || v.find !== undefined) lines.push(v.find !== undefined ? th.fg("accent", fit(`  / ${v.find} · ${list.length} of ${all.length} · Esc or ← clears`, v.width).trimEnd()) : "");
-  // RL-58 T3: the FOR YOU rows the find shows (the first group).
+  // RL-59 T3: the FOR YOU rows the find shows (the first group).
   const fy = v.forYou ? findForYou(v.forYou, v.find) : [];
   if (all.length === 0) lines.push("  No Claude Code sessions yet. Start one with `claude` or `mesh run <repo>`.");
   else if (list.length === 0) lines.push(fit(`  No session matches "${v.find ?? ""}" (name, repo, step, label).`, v.width).trimEnd());
@@ -488,7 +488,7 @@ export function renderList(v: View): ListFrame {
     items.push({ k: "row", s, g });
   });
 
-  // RL-58 T4: the bottom lines (notices, aide line, hints) in listChrome; none in a bare list.
+  // RL-59 T4: the bottom lines (notices, aide line, hints) in listChrome; none in a bare list.
   const chrome = v.bare ? [] : listChrome(v);
   const room = Math.max(0, v.height - chrome.length - lines.length);
   if (!lead) lead = cursor > 0 && (items[cursor - 1]?.k === "head" || items[cursor - 1]?.k === "fyhead") ? 1 : 0;
@@ -522,16 +522,16 @@ export function renderList(v: View): ListFrame {
   return { lines: [...body, ...chrome].slice(0, Math.max(0, v.height)), top: vp.top, sidAt: sidAt.slice(0, body.length), order: list };
 }
 
-/** RL-58 T4: the list's header line (the title, who needs you, offers, the aide part). */
+/** RL-59 T4: the list's header line (the title, who needs you, offers, the aide part). */
 export function listHeadLine(v: View): string {
   const needs = v.sessions.filter((s) => s.state === "needs_you").length;
-  // RL-58 T3 (v2 M6): with FOR YOU, offers are FOR YOU rows: `3 need you · 6 for you`, each counted once.
+  // RL-59 T3 (v2 M6): with FOR YOU, offers are FOR YOU rows: `3 need you · 6 for you`, each counted once.
   const second = v.forYou !== undefined ? (v.forYou.length ? `  ·  ${v.forYou.length} for you` : "") : v.offers ? `  ·  ${v.offers} offered to you` : "";
   return headLine(`${v.header}${needs ? `  ·  ${needs} need you` : ""}${second}`, v.aide, v.width, v.color);
 }
 
 /**
- * RL-58 T4: the bottom lines of the session list in every layout: the notices (or one empty line), the aide line,
+ * RL-59 T4: the bottom lines of the session list in every layout: the notices (or one empty line), the aide line,
  * then the hints (or the prompt, or a confirm), failed deliveries and the status.
  */
 export function listChrome(v: View): string[] {
@@ -541,14 +541,14 @@ export function listChrome(v: View): string[] {
   else if (v.confirm) footer.push(th.bold(fit(v.confirm, v.width)));
   // Cut to the width: a wrapped hint line scrolls the title off the screen.
   else footer.push(th.dim(v.hints !== undefined ? fit(v.hints, v.width).trimEnd() : hintLine(listHints(v), v.width)));
-  // RL-58 T3: with FOR YOU, an undelivered message is a FOR YOU row instead of this line.
+  // RL-59 T3: with FOR YOU, an undelivered message is a FOR YOU row instead of this line.
   const failedDeliveries = v.forYou !== undefined ? [] : v.messages.filter((m) => messageStage(m) === "failed delivery");
   if (failedDeliveries.length) footer.push(th.fg("bad", fit(`${failedDeliveries.length} message(s) could not be delivered: ${failedDeliveries.map((m) => m.error ?? "?").slice(0, 2).join("; ")}`, v.width)));
   if (v.status) footer.push(fit(v.status, v.width));
   return [...noticeSlot(v), ...(v.aideLine !== undefined ? [v.aideLine] : []), ...footer];
 }
 
-/** RL-58 T1: one session row: cursor mark, state icon, cells; metadata dim, CTX coloured; the selected row tinted. */
+/** RL-59 T1: one session row: cursor mark, state icon, cells; metadata dim, CTX coloured; the selected row tinted. */
 function sessionRow(
   s: Session,
   g: Group,
@@ -592,7 +592,7 @@ export function renderPicker(p: Picker, v: { width: number; height: number; head
     const col = COLUMNS[k];
     const on = p.on.has(k) || k === "status";
     const row = fit(`  ${on ? "[x]" : "[ ]"} ${col.header.padEnd(8)} ${col.width ? String(col.width).padStart(2) : " *"}  ${col.about}`, v.width);
-    // RL-58 T1: the cursor row is tinted and marked, not inverse.
+    // RL-59 T1: the cursor row is tinted and marked, not inverse.
     return first + j === p.cursor ? themeOf(v).selected(`${themeOf(v).glyph("cursor")}${row.slice(1)}`, v.width) : row;
   });
   const lines = [...head, ...rows, ...tail];

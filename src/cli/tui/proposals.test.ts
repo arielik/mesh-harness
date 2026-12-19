@@ -33,7 +33,7 @@ interface Term {
   input: PassThrough & { isTTY?: boolean; setRawMode?: (b: boolean) => unknown; isRaw?: boolean };
   frames: string[];
   since(): string;
-  /** RL-58 T1: what the screen shows now. */
+  /** RL-59 T1: what the screen shows now. */
   screen(): string;
   mark(): void;
   press(...keys: string[]): Promise<void>;
@@ -53,7 +53,7 @@ function fakeTerminal(columns: number): Term {
   (input as unknown as { ref: () => void; unref: () => void }).unref = () => undefined;
   const frames: string[] = [];
   const out = process.stdout as unknown as Record<string, unknown>;
-  // RL-58 T1: the screen layer writes changed lines only; `since` reads the screen as it is now, then the text written.
+  // RL-59 T1: the screen layer writes changed lines only; `since` reads the screen as it is now, then the text written.
   const vt = new VtScreen(() => ({ width: Number(out.columns ?? 80), height: Number(out.rows ?? 24) }));
   const saved = { isTTY: out.isTTY, columns: out.columns, rows: out.rows };
   const stdinDesc = Object.getOwnPropertyDescriptor(process, "stdin");

@@ -1,4 +1,4 @@
-// RL-58 WP2: startup budget. What each command loads is checked with a module-load probe (a
+// RL-59 WP2: startup budget. What each command loads is checked with a module-load probe (a
 // module.registerHooks load hook), not with timing alone, so a static import that drags the hub, the
 // MCP SDK, OIDC or pg into every command fails here on any machine. The timing check is generous: it
 // catches a return to eager loading (about 350 ms before WP2), not noise.
@@ -62,7 +62,7 @@ function offenders(files: string[], rules: RegExp[]): string[] {
   return files.filter((f) => rules.some((r) => r.test(f)));
 }
 
-describe.skipIf(!hasHooks)(`what each command loads (RL-58 WP2)${hasHooks ? "" : ": skipped, this Node has no module.registerHooks"}`, () => {
+describe.skipIf(!hasHooks)(`what each command loads (RL-59 WP2)${hasHooks ? "" : ": skipped, this Node has no module.registerHooks"}`, () => {
   it("mesh --version loads only the lean entry files, no package", { timeout: 30_000 }, async () => {
     const files = await loaded(["--version"]);
     expect(files.filter((f) => f.startsWith("node_modules/"))).toEqual([]);
@@ -92,7 +92,7 @@ describe.skipIf(!hasHooks)(`what each command loads (RL-58 WP2)${hasHooks ? "" :
   });
 });
 
-describe("startup time budget (RL-58 WP2)", () => {
+describe("startup time budget (RL-59 WP2)", () => {
   it("mesh --version starts well under the old 350 ms (budget: 1.5 s here, median of 5, from source)", { timeout: 60_000 }, () => {
     const times: number[] = [];
     for (let i = 0; i < 5; i++) {

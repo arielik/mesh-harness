@@ -51,7 +51,7 @@ export async function sendKeyToPane(pane: string, key: string, o: TmuxOpts = {})
  * on a failure, `error` is the trimmed stderr of `switch-client`, else `exit <code>`.
  */
 export async function jumpToPane(pane: string, o: TmuxOpts = {}, client?: string): Promise<{ ok: true } | { ok: false; error: string }> {
-  // RL-58 WP5: `client` (a tmux client name, e.g. from a key binding's #{client_name}) picks the client to switch.
+  // RL-59 WP5: `client` (a tmux client name, e.g. from a key binding's #{client_name}) picks the client to switch.
   const r = await tmux(o, ["switch-client", ...(client ? ["-c", client] : []), "-t", pane]);
   if (r.code !== 0) return { ok: false, error: r.stderr.trim() || `exit ${r.code}` };
   await tmux(o, ["select-window", "-t", pane]);
@@ -119,7 +119,7 @@ export async function bindReturnKey(session: string, key: string, o: TmuxOpts = 
 }
 
 /**
- * RL-58 WP5: bind `prefix + key` to `command` only when the key is free on the server (`list-keys` shows no
+ * RL-59 WP5: bind `prefix + key` to `command` only when the key is free on the server (`list-keys` shows no
  * binding) or already holds a binding `ours` recognises (then it is refreshed). Never overrides a user's
  * binding. "kept": the key holds another binding; "failed": tmux could not tell (no server, an error).
  */
@@ -132,15 +132,15 @@ export async function bindKeyIfFree(key: string, command: readonly string[], our
 }
 
 /**
- * RL-58 WP5: show a line in a tmux client's status line (`display-message -c`); true on exit 0. tmux
- * expands formats (`#{...}`, `#[...]`, `#(...)`) in the text, so every `#` is doubled (RL-58 F1 S2):
+ * RL-59 WP5: show a line in a tmux client's status line (`display-message -c`); true on exit 0. tmux
+ * expands formats (`#{...}`, `#[...]`, `#(...)`) in the text, so every `#` is doubled (RL-59 F1 S2):
  * text that agents wrote shows as it is. The caller removes control characters.
  */
 export async function displayMessage(client: string, text: string, o: TmuxOpts = {}): Promise<boolean> {
   return (await tmux(o, ["display-message", "-c", client, escapeFormat(text)])).code === 0;
 }
 
-/** RL-58 F1 S2: text tmux shows literally where it expands formats (`#` doubled). */
+/** RL-59 F1 S2: text tmux shows literally where it expands formats (`#` doubled). */
 export function escapeFormat(text: string): string {
   return text.replace(/#/g, "##");
 }

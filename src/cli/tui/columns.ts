@@ -54,9 +54,9 @@ export interface CellInput {
   home?: string | undefined;
   /** The REPO column is shown: NAME then shows only a name the session was given. */
   repoShown?: boolean | undefined;
-  /** RL-58 T1: CTX as a percent of the window (the TUI's default) or in tokens (`mesh ls`, the `ctx` setting). */
+  /** RL-59 T1: CTX as a percent of the window (the TUI's default) or in tokens (`mesh ls`, the `ctx` setting). */
   ctx?: "percent" | "tokens" | undefined;
-  /** RL-58 T1: the `ctxWindow` setting: the window per model. */
+  /** RL-59 T1: the `ctxWindow` setting: the window per model. */
   ctxWindow?: Readonly<Record<string, number>> | undefined;
 }
 
@@ -135,12 +135,12 @@ export const COLUMNS: Readonly<Record<ColumnKey, Column>> = {
   sid: { key: "sid", header: "SID", width: 8, about: "the mesh session id (start)", cell: (s) => s.sid.slice(0, 8) },
 };
 
-/** RL-58 T1: the default context window, and the one a session has once it went past it. */
+/** RL-59 T1: the default context window, and the one a session has once it went past it. */
 export const CTX_WINDOW = 200_000;
 export const CTX_WINDOW_1M = 1_000_000;
 
 /**
- * RL-58 T1 (v2 S4/S5): the context window of a session: `ctxWindow[model]` (the model with or without its
+ * RL-59 T1 (v2 S4/S5): the context window of a session: `ctxWindow[model]` (the model with or without its
  * `claude-` prefix), else 1M once its context went past 200k, else 200k. Known gap: a 1M session under 200k
  * counts against 200k (Claude Code's session file names no window).
  */
@@ -152,7 +152,7 @@ export function ctxWindowOf(s: Pick<Session, "model" | "ctxTokens">, windows?: R
   return (s.ctxTokens ?? 0) > CTX_WINDOW ? CTX_WINDOW_1M : CTX_WINDOW;
 }
 
-/** RL-58 T1: the context in use as a percent of its window, or undefined when unknown. */
+/** RL-59 T1: the context in use as a percent of its window, or undefined when unknown. */
 export function ctxPercent(s: Pick<Session, "model" | "ctxTokens">, windows?: Readonly<Record<string, number>>): number | undefined {
   if (s.ctxTokens === undefined) return undefined;
   return (100 * s.ctxTokens) / ctxWindowOf(s, windows);

@@ -1,4 +1,4 @@
-// RL-58 T2: the seen file (docs/analysis/2026-12-19-tui-redesign-v2.md S6). A session is unread when
+// RL-59 T2: the seen file (docs/analysis/2026-12-19-tui-redesign-v2.md S6). A session is unread when
 // its turn ended (`lastStopAt`) after the time you last saw it. You saw it when you jumped to it from
 // mesh (⏎ in the TUI, `mesh jump`, `mesh jump --next`), when a prompt was typed after the stop, or
 // when you marked it read (`z` / `Z`). The times live in <stateDir>/tui-seen.json, sid -> ms.
@@ -22,7 +22,7 @@ export function seenPath(stateDir: string): string {
 }
 
 /**
- * RL-58 F1 N6: `"$based": 0` in the file says the TUI has not set its baseline yet (every stop it finds
+ * RL-59 F1 N6: `"$based": 0` in the file says the TUI has not set its baseline yet (every stop it finds
  * counts as seen): `mesh jump` writes it when it makes the file. A file without the key is based (the
  * TUI's own writes, and files of before the key). Not a sid (sids hold no `$`); readers leave it out.
  */
@@ -154,7 +154,7 @@ export class SeenStore {
   private readonly o: SeenStoreOptions;
   private loaded = false;
   private based = false;
-  /** RL-58 F1 N6: the map holds the TUI's baseline (read from the file's flag, or applied here). */
+  /** RL-59 F1 N6: the map holds the TUI's baseline (read from the file's flag, or applied here). */
   private baselined = false;
   private stamp: string | undefined;
   private timer: unknown;
@@ -181,7 +181,7 @@ export class SeenStore {
 
   /**
    * Every new snapshot or session change: load at first, then the prompt rule; the first call with no
-   * baseline yet (no file, or a file only `mesh jump` wrote, RL-58 F1 N6) marks every current stop
+   * baseline yet (no file, or a file only `mesh jump` wrote, RL-59 F1 N6) marks every current stop
    * seen, and the file records it. Returns true when the map changed.
    */
   update(sessions: readonly Session[], now: number): boolean {

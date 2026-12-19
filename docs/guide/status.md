@@ -278,7 +278,7 @@ instead of the text; without it their output does not change.
 ## Decisions through the daemon: POST /local/act
 
 Each item of the personal attention form (`GET /v1/attention`, the `attention` view with
-`format=json`) has, from hub 0.1.79 on, these optional fields:
+`format=json`) has, from hub 0.1.80 on, these optional fields:
 
 - `key`: stable while the item is the same: `<kind>:<goal|->:<step|->:<question|sid|->`, for example
   `approval:G1:-:-` (a plan), `approval:G2:G2.gate:-` (a gate), `question:-:G2.a:12`,

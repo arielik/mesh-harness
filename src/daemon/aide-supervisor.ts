@@ -112,7 +112,7 @@ export interface SupervisorDeps {
   claimPin?(): Promise<PinClaim>;
   /** RL-55 REQ-FU-4: the reconcile's pane check of the launching sessions; absent: no read. */
   checkLaunches?(): Promise<void>;
-  /** RL-58 F1 M2: the supervisor's state changed (down, stopped, a restart time): event clients re-read the aide. */
+  /** RL-59 F1 M2: the supervisor's state changed (down, stopped, a restart time): event clients re-read the aide. */
   changed?(): void;
 }
 

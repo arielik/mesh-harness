@@ -28,7 +28,7 @@ interface Term {
   frames: string[];
   /** The text written since the last `mark()`, ANSI sequences removed. */
   since(): string;
-  /** RL-58 T1: what the screen shows now. */
+  /** RL-59 T1: what the screen shows now. */
   screen(): string;
   mark(): void;
   press(...keys: string[]): Promise<void>;
@@ -52,7 +52,7 @@ function fakeTerminal(): Term {
   (input as unknown as { ref: () => void; unref: () => void }).unref = () => undefined;
   const frames: string[] = [];
   const out = process.stdout as unknown as Record<string, unknown>;
-  // RL-58 T1: the screen layer writes changed lines only; `since` reads the screen as it is now, then the text written.
+  // RL-59 T1: the screen layer writes changed lines only; `since` reads the screen as it is now, then the text written.
   const vt = new VtScreen(() => ({ width: Number(out.columns ?? 80), height: Number(out.rows ?? 24) }));
   const saved = { isTTY: out.isTTY, columns: out.columns, rows: out.rows };
   const stdinDesc = Object.getOwnPropertyDescriptor(process, "stdin");
@@ -154,7 +154,7 @@ function fakeClient(o: { debriefs?: () => Promise<unknown>; revert?: (step: stri
 }
 
 /** Start the TUI on a fake terminal; returns the term and a stop function (q, then wait). */
-/** RL-58 T4: the RL-45 prompt and notice on the hint line, as with the `aide` setting `off` (the aide line has its own tests in layouts.test.ts). */
+/** RL-59 T4: the RL-45 prompt and notice on the hint line, as with the `aide` setting `off` (the aide line has its own tests in layouts.test.ts). */
 const LEGACY_AIDE: Partial<TuiOptions> = { settings: { aide: "off" } };
 
 async function start(f: Fake, extra: Partial<TuiOptions> = {}): Promise<{ t: Term; stop: () => Promise<void> }> {
@@ -308,7 +308,7 @@ describe("RL-4 AC-18 TUI keys", () => {
     await sleep(150);
     const text = t.since();
     await stop();
-    // RL-58 T3: offers and debriefs are FOR YOU rows; the header counts them.
+    // RL-59 T3: offers and debriefs are FOR YOU rows; the header counts them.
     expect(text).toContain("2 for you");
     // When debriefs() fails the badge counts offers only.
     const g = fakeClient({
@@ -609,7 +609,7 @@ describe("RL-33 update notice and Ctrl+R", () => {
     expect(text).toContain("Upgraded to mesh 0.1.52. 3 open sessions keep their old hooks until you restart them.");
     expect("MESH_UPGRADED_FROM" in env).toBe(false);
     expect(process.env.MESH_UPGRADED_FROM).toBeUndefined();
-    // RL-58 T1: the screen layer's reset (\x1b[0m) on a full repaint is not colour.
+    // RL-59 T1: the screen layer's reset (\x1b[0m) on a full repaint is not colour.
     // eslint-disable-next-line no-control-regex -- colour codes
     expect(raw).not.toMatch(/\x1b\[(?!0?m)[0-9;]*m/);
     // With colour (no NO_COLOR) the same TUI paints.
@@ -621,7 +621,7 @@ describe("RL-33 update notice and Ctrl+R", () => {
     const dumb = d.t.frames.join("");
     await d.stop();
     expect(dumb).toContain(AVAILABLE);
-    // eslint-disable-next-line no-control-regex -- colour codes (RL-58 T1: the screen layer's reset is not colour)
+    // eslint-disable-next-line no-control-regex -- colour codes (RL-59 T1: the screen layer's reset is not colour)
     expect(dumb).not.toMatch(/\x1b\[(?!0?m)[0-9;]*m/);
   });
 
@@ -894,7 +894,7 @@ describe("login notice and l", () => {
     const raw = s.t.frames.join("");
     expect(s.seen[0]?.hub).toBe("https://hub.example/mesh");
     expect(s.t.since()).toContain("Logging in to https://hub.example. Ctrl+C cancels.");
-    // RL-58 T1: the screen layer clears the screen itself (\x1b[2J); the user's name never carries it.
+    // RL-59 T1: the screen layer clears the screen itself (\x1b[2J); the user's name never carries it.
     expect(raw).not.toContain("ann\x1b[2J");
     await s.t.press("x");
     await sleep(100);
@@ -1192,7 +1192,7 @@ describe("RL-45 AC-8 t asks the aide", () => {
   });
 
   it("a paste with \\r and \\x1b adds neither; a tab is a space; the value stops at 4000 characters", async () => {
-    // RL-58 WP1: the TUI turns bracketed paste on, so a paste arrives wrapped and reaches the prompt as one key.
+    // RL-59 WP1: the TUI turns bracketed paste on, so a paste arrives wrapped and reaches the prompt as one key.
     const f = aideFake();
     const { t, stop } = await start(f);
     await t.press("t", "\x1b[200~ab\rc\x1bd\te\x1b[201~", "\x1b[A", ENTER);
@@ -1476,7 +1476,7 @@ describe("RL-45-diff-tui r2: a short terminal, the old turns route, a failed tur
     const { t, stop } = await start(f);
     await t.press("T");
     await sleep(80);
-    // RL-58 T1: the screen layer writes changed lines only; read the screen.
+    // RL-59 T1: the screen layer writes changed lines only; read the screen.
     const before = t.screen();
     fail = true;
     await t.press(DOWN, ENTER, "n");
@@ -2073,12 +2073,12 @@ describe("RL-56 N opens a new Claude session", () => {
   });
 });
 
-describe("RL-58 WP1 TUI input", () => {
+describe("RL-59 WP1 TUI input", () => {
   beforeEach(() => {
     restore = [];
   });
 
-  it("test_RL58_WP1_burst_in_one_chunk_reaches_the_tui", async () => {
+  it("test_RL59_WP1_burst_in_one_chunk_reaches_the_tui", async () => {
     // test_AC18_u_reverts with the two Down keys and u written as one chunk.
     const f = fakeClient();
     const { t, stop } = await start(f);
@@ -2094,7 +2094,7 @@ describe("RL-58 WP1 TUI input", () => {
     expect(text).toContain(`Reverted ${FP} to open.`);
   });
 
-  it("test_RL58_WP1_paste_outside_a_prompt_is_ignored", async () => {
+  it("test_RL59_WP1_paste_outside_a_prompt_is_ignored", async () => {
     const f = fakeClient();
     const { t, stop } = await start(f);
     // A paste of "o" would open the panel if it were typed.
@@ -2106,7 +2106,7 @@ describe("RL-58 WP1 TUI input", () => {
     expect(text).not.toContain("ASSIGNED TO YOU");
   });
 
-  it("test_RL58_WP1_escape_hint_shown_once", async () => {
+  it("test_RL59_WP1_escape_hint_shown_once", async () => {
     const t = fakeTerminal();
     const markShown = vi.fn();
     const done = runTui(fakeClient().client, { header: "mesh test", env: {}, escapeHint: async () => ({ text: "tmux escape-time is 500 ms", markShown }) });

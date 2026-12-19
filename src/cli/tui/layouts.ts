@@ -1,5 +1,5 @@
 /**
- * RL-58 T4: the layouts of the session list (docs/analysis/2026-12-19-tui-redesign-v2.md section 2: Option 1 List,
+ * RL-59 T4: the layouts of the session list (docs/analysis/2026-12-19-tui-redesign-v2.md section 2: Option 1 List,
  * Option 2 Band, Option 3 Detail; S7: no side panel under 180 columns; S8/S9: activity polled only while shown),
  * drawn as screen regions (screen.ts) so that a part whose key did not change costs nothing.
  *
@@ -33,7 +33,7 @@ export function drawnLayout(l: Layout, width: number): DrawnLayout {
   return l === "auto" ? (width >= DETAIL_SIDE_MIN ? "detail" : "list") : l;
 }
 
-/** RL-58 T3: the width of the Detail panel's text at a terminal width (right from DETAIL_SIDE_MIN, else the full width). */
+/** RL-59 T3: the width of the Detail panel's text at a terminal width (right from DETAIL_SIDE_MIN, else the full width). */
 export function detailPanelWidth(width: number): number {
   return width >= DETAIL_SIDE_MIN ? Math.min(100, Math.max(60, Math.floor(width * 0.4))) - 1 : width;
 }
@@ -100,9 +100,9 @@ export function ruleLine(left: string, right: string, width: number, th: Theme):
   return `${l ? th.fg("rule", r) + th.bold(l.slice(r.length)) : ""}${th.fg("rule", r.repeat(fill))}${rt ? th.dim(rt.slice(0, -r.length)) + th.fg("rule", r) : ""}`;
 }
 
-/** RL-58 T4: the band (v2 Option 2): FOR YOU, at most a third of the height, then the SESSIONS rule. */
+/** RL-59 T4: the band (v2 Option 2): FOR YOU, at most a third of the height, then the SESSIONS rule. */
 export function bandLines(v: View, rows: readonly ForYouRow[], sessions: number, th: Theme): string[] {
-  // RL-58 T3: an open item's lines show under its row; the band grows by them.
+  // RL-59 T3: an open item's lines show under its row; the band grows by them.
   const open = rows.some((r) => r.key === v.openKey && r.key === v.selected) ? (v.openLines ?? []) : [];
   const cap = Math.max(1, Math.floor(v.height / 3)) + open.length;
   const out: string[] = [];
@@ -256,7 +256,7 @@ function factLines(label: string, text: string, width: number, max: number, th: 
 /** The panel lines of the row under the cursor (a session, a FOR YOU item, or nothing). */
 export function detailBody(v: View, item: ForYouRow | undefined, s: Session | undefined, c: DetailContext, width: number, bottom: boolean, th: Theme): string[] {
   if (item) {
-    // RL-58 T3: an open item shows its lines (full text and the keys it offers).
+    // RL-59 T3: an open item shows its lines (full text and the keys it offers).
     if (v.openKey === item.key && v.openLines?.length) return v.openLines.map((l) => cell(l, width).trimEnd());
     const paras = item.body ?? [forYouView(item).text];
     const lines = paras.flatMap((p) => wrapText(cleanLine(p), Math.max(8, width - 4)).map((l) => `  ${l}`));
@@ -314,7 +314,7 @@ function placeSids(sidAt: readonly (string | undefined)[], row: number, height: 
 }
 
 /**
- * RL-58 T4: the frame of a layout as screen regions. Every line is at most its region's width; the regions cover
+ * RL-59 T4: the frame of a layout as screen regions. Every line is at most its region's width; the regions cover
  * the screen exactly once. Band and Detail fall back to List when the terminal is too small for them.
  */
 export function composeLayout(inp: LayoutInput): LayoutFrame {
@@ -354,7 +354,7 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
   const s = item ? undefined : v.sessions.find((x) => x.sid === v.selected);
   const c: DetailContext = { now: v.now, messages: v.messages, installed: inp.installed, home: v.home, ctxWindow: v.ctxWindow };
   const title = item ? { left: item.title ?? `${forYouView(item).name} · ${cleanLine(forYouView(item).text)}`, right: v.openKey === item.key ? "open" : "" } : s ? sessionTitle(s, v.home) : { left: "DETAIL", right: "" };
-  // RL-58 T3: in Detail an open item is marked open; its lines are in the panel, not under its row.
+  // RL-59 T3: in Detail an open item is marked open; its lines are in the panel, not under its row.
   const lv: View = { ...v, openLines: undefined };
 
   if (W >= DETAIL_SIDE_MIN) {

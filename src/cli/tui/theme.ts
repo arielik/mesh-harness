@@ -1,5 +1,5 @@
 /**
- * RL-58 WP6: the theme. One named palette of eight roles in truecolor, with 256-colour and 16-colour fallbacks
+ * RL-59 WP6: the theme. One named palette of eight roles in truecolor, with 256-colour and 16-colour fallbacks
  * chosen from COLORTERM and TERM, and no colour at all under NO_COLOR or TERM=dumb. Helpers draw a selected row as a
  * background tint (not inverse video), dim metadata, and the state icons of the v2 design, which MESH_TUI_ASCII=1
  * swaps for ASCII.

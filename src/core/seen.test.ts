@@ -1,4 +1,4 @@
-// RL-58 T2: the seen file and the unread rule (core/seen.ts).
+// RL-59 T2: the seen file and the unread rule (core/seen.ts).
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,8 +41,8 @@ function manualTimers() {
   };
 }
 
-describe("RL-58 T2 seen file", () => {
-  it("test_RL58_T2_seen_write_read: atomic write (no temp file left), read back; a bad file reads as empty; no file is undefined", () => {
+describe("RL-59 T2 seen file", () => {
+  it("test_RL59_T2_seen_write_read: atomic write (no temp file left), read back; a bad file reads as empty; no file is undefined", () => {
     const d = temp();
     expect(readSeen(d)).toBeUndefined();
     writeSeen(d, { a: 1, b: 2 }, 42);
@@ -54,7 +54,7 @@ describe("RL-58 T2 seen file", () => {
     expect(readSeen(d)).toEqual({ a: 5 });
   });
 
-  it("test_RL58_T2_seen_prune: ended and gone sessions leave the map, also from the file at the next write", () => {
+  it("test_RL59_T2_seen_prune: ended and gone sessions leave the map, also from the file at the next write", () => {
     expect(pruneSeen({ a: 1, b: 2, c: 3 }, [s("a"), s("b", { state: "ended" })])).toEqual({ a: 1 });
     const d = temp();
     writeSeen(d, { a: 1, gone: 2 });
@@ -66,7 +66,7 @@ describe("RL-58 T2 seen file", () => {
     expect(JSON.parse(readFileSync(join(d, "tui-seen.json"), "utf8"))).toEqual({ a: 1 });
   });
 
-  it("test_RL58_T2_seen_debounce: a burst of marks is one write, after the debounce; flush writes at once", () => {
+  it("test_RL59_T2_seen_debounce: a burst of marks is one write, after the debounce; flush writes at once", () => {
     const d = temp();
     writeSeen(d, {});
     const t = manualTimers();
@@ -91,7 +91,7 @@ describe("RL-58 T2 seen file", () => {
     expect(store.writes).toBe(2);
   });
 
-  it("test_RL58_T2_seen_merge_other_process: a write keeps a mark mesh jump --next made; sync picks it up", () => {
+  it("test_RL59_T2_seen_merge_other_process: a write keeps a mark mesh jump --next made; sync picks it up", () => {
     const d = temp();
     writeSeen(d, { a: 1 });
     const t = manualTimers();
@@ -107,7 +107,7 @@ describe("RL-58 T2 seen file", () => {
     expect(mergeSeen({ a: 1, b: 9 }, { a: 3, c: 1 })).toEqual({ a: 3, b: 9, c: 1 });
   });
 
-  it("test_RL58_T2_seen_baseline: the first data with no file marks every current stop seen; with a based file it does not", () => {
+  it("test_RL59_T2_seen_baseline: the first data with no file marks every current stop seen; with a based file it does not", () => {
     const store = new SeenStore({});
     store.update([s("a", { lastStopAt: 10 }), s("b")], 100);
     expect(unreadSids([s("a", { lastStopAt: 10 })], store.map).size).toBe(0);
@@ -119,14 +119,14 @@ describe("RL-58 T2 seen file", () => {
     expect([...unreadSids([s("a", { lastStopAt: 10 })], withFile.map)]).toEqual(["a"]);
   });
 
-  it("test_RL58_T2_unread_rule: idle with lastStopAt after the seen time; working, suspended, no stop are not", () => {
+  it("test_RL59_T2_unread_rule: idle with lastStopAt after the seen time; working, suspended, no stop are not", () => {
     const seen = { a: 10, b: 30 };
     const list = [s("a", { lastStopAt: 20 }), s("b", { lastStopAt: 20 }), s("c", { lastStopAt: 5 }), s("d", { state: "working", lastStopAt: 50 }), s("e", { lastStopAt: 50, suspended: true }), s("f")];
     expect([...unreadSids(list, seen)]).toEqual(["a", "c"]);
     expect(list.filter((x) => isUnread(x, seen)).map((x) => x.sid)).toEqual(["a", "c"]);
   });
 
-  it("test_RL58_T2_prompt_rule: humanPrompts that grew after the stop mark it seen at the turn's start; a mesh-started turn does not", () => {
+  it("test_RL59_T2_prompt_rule: humanPrompts that grew after the stop mark it seen at the turn's start; a mesh-started turn does not", () => {
     const prompts = new Map<string, number>();
     const seen = { a: 1, b: 1 };
     // First look: the counts are the base.
@@ -135,15 +135,15 @@ describe("RL-58 T2 seen file", () => {
     expect(promptedSince(later, seen, prompts, 100)).toEqual({ a: 40 });
   });
 
-  it("test_RL58_T2_waiting_with_seen: the unread tier is in the order only with a seen map", () => {
+  it("test_RL59_T2_waiting_with_seen: the unread tier is in the order only with a seen map", () => {
     const list = [s("n", { state: "needs_you", stateSince: 5 }), s("u", { lastStopAt: 20 })];
     expect(waitingOrder({ sessions: list }).map((e) => e.key)).toEqual(["n"]);
     expect(waitingOrder({ sessions: list, seen: { u: 10 } }).map((e) => `${e.tier}:${e.key}`)).toEqual(["needs:n", "unread:u"]);
   });
 });
 
-describe("RL-58 F1 N6 the baseline flag", () => {
-  it("test_RL58_F1_N6_jump_wrote_the_file_first: the TUI still sets its baseline once and records it", () => {
+describe("RL-59 F1 N6 the baseline flag", () => {
+  it("test_RL59_F1_N6_jump_wrote_the_file_first: the TUI still sets its baseline once and records it", () => {
     const d = temp();
     // `mesh jump` ran before any TUI: the file exists, with no baseline.
     markSeenFile(d, ["a"], 10);

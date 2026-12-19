@@ -1,4 +1,4 @@
-// RL-58 WP1: the input layer (keys.ts): splitKeys, the reader's carry and wait, the serial key queue, and
+// RL-59 WP1: the input layer (keys.ts): splitKeys, the reader's carry and wait, the serial key queue, and
 // the tmux escape-time check with a fake runner. Nothing here starts tmux.
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -22,28 +22,28 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("RL-58 WP1 splitKeys", () => {
-  it("test_RL58_WP1_burst_of_three_down_arrows", () => {
+describe("RL-59 WP1 splitKeys", () => {
+  it("test_RL59_WP1_burst_of_three_down_arrows", () => {
     expect(splitKeys(DOWN + DOWN + DOWN)).toEqual({ keys: [DOWN, DOWN, DOWN], carry: "" });
     expect(splitKeys("jjj").keys).toEqual(["j", "j", "j"]);
     expect(splitKeys(`${DOWN}u\r`).keys).toEqual([DOWN, "u", "\r"]);
   });
 
-  it("test_RL58_WP1_csi_ss3_alt_and_mouse", () => {
+  it("test_RL59_WP1_csi_ss3_alt_and_mouse", () => {
     expect(splitKeys("\x1b[5~\x1b[6~\x1bOA\x1b[1;5C").keys).toEqual(["\x1b[5~", "\x1b[6~", "\x1bOA", "\x1b[1;5C"]);
     expect(splitKeys("\x1b[<0;12;5M\x1b[<0;12;5m\x1b[<64;3;4M").keys).toEqual(["\x1b[<0;12;5M", "\x1b[<0;12;5m", "\x1b[<64;3;4M"]);
-    // RL-58 fix N5: ESC then a key is Esc, then the key (no Alt bindings).
+    // RL-59 fix N5: ESC then a key is Esc, then the key (no Alt bindings).
     expect(splitKeys("\x1bxy").keys).toEqual([ESC, "x", "y"]);
     expect(splitKeys("\x03\x12\x7f").keys).toEqual(["\x03", "\x12", "\x7f"]);
     expect(splitKeys("\x1b\x1b[A").keys).toEqual([ESC, UP]);
   });
 
-  it("test_RL58_WP1_utf8_characters", () => {
+  it("test_RL59_WP1_utf8_characters", () => {
     expect(splitKeys("é漢😀a").keys).toEqual(["é", "漢", "😀", "a"]);
     expect(splitKeys("\x1bé").keys).toEqual([ESC, "é"]);
   });
 
-  it("test_RL58_WP1_paste_is_one_key", () => {
+  it("test_RL59_WP1_paste_is_one_key", () => {
     const paste = `${PASTE_START}ab\rc\x1bd\te${PASTE_END}`;
     const r = splitKeys(`j${paste}k`);
     expect(r.keys).toEqual(["j", paste, "k"]);
@@ -52,7 +52,7 @@ describe("RL-58 WP1 splitKeys", () => {
     expect(isPaste("j")).toBe(false);
   });
 
-  it("test_RL58_WP1_split_sequences_carry", () => {
+  it("test_RL59_WP1_split_sequences_carry", () => {
     let r = splitKeys("j\x1b[");
     expect(r).toEqual({ keys: ["j"], carry: "\x1b[" });
     r = splitKeys("B", r.carry);
@@ -73,7 +73,7 @@ describe("RL-58 WP1 splitKeys", () => {
     expect(splitKeys("", `${PASTE_START}ab`, true).keys).toEqual([`${PASTE_START}ab${PASTE_END}`]);
   });
 
-  it("test_RL58_T3_fix_N5_esc_then_key_in_one_chunk", () => {
+  it("test_RL59_T3_fix_N5_esc_then_key_in_one_chunk", () => {
     // Esc then q pressed fast (one chunk over SSH): Esc closes, then q runs; neither is lost.
     expect(splitKeys("\x1bq").keys).toEqual([ESC, "q"]);
     expect(splitKeys("\x1bj\x1b[B").keys).toEqual([ESC, "j", DOWN]);
@@ -81,22 +81,22 @@ describe("RL-58 WP1 splitKeys", () => {
     expect(splitKeys("\x1b[A\x1bOB").keys).toEqual([UP, "\x1bOB"]);
   });
 
-  it("test_RL58_WP1_lone_esc_at_once", () => {
+  it("test_RL59_WP1_lone_esc_at_once", () => {
     expect(splitKeys(ESC)).toEqual({ keys: [ESC], carry: "" });
     // ESC at the end of a longer chunk may start a split sequence: carried.
     expect(splitKeys("j\x1b")).toEqual({ keys: ["j"], carry: ESC });
   });
 });
 
-describe("RL-58 WP1 createKeyReader", () => {
-  it("test_RL58_WP1_reader_lone_esc_needs_no_timer", () => {
+describe("RL-59 WP1 createKeyReader", () => {
+  it("test_RL59_WP1_reader_lone_esc_needs_no_timer", () => {
     const got: string[] = [];
     const r = createKeyReader((k) => got.push(...k));
     r.feed(Buffer.from(ESC));
     expect(got).toEqual([ESC]);
   });
 
-  it("test_RL58_WP1_reader_utf8_split_across_chunks", () => {
+  it("test_RL59_WP1_reader_utf8_split_across_chunks", () => {
     const got: string[] = [];
     const r = createKeyReader((k) => got.push(...k));
     const b = Buffer.from("漢😀");
@@ -106,7 +106,7 @@ describe("RL-58 WP1 createKeyReader", () => {
     expect(got).toEqual(["漢", "😀"]);
   });
 
-  it("test_RL58_WP1_reader_split_sequence_and_wait", () => {
+  it("test_RL59_WP1_reader_split_sequence_and_wait", () => {
     vi.useFakeTimers();
     const got: string[] = [];
     const r = createKeyReader((k) => got.push(...k), { partialMs: 30 });
@@ -129,8 +129,8 @@ describe("RL-58 WP1 createKeyReader", () => {
   });
 });
 
-describe("RL-58 WP1 createKeyQueue", () => {
-  it("test_RL58_WP1_serial_queue_order", async () => {
+describe("RL-59 WP1 createKeyQueue", () => {
+  it("test_RL59_WP1_serial_queue_order", async () => {
     const log: string[] = [];
     let release: () => void = () => undefined;
     const gate = new Promise<void>((r) => (release = r));
@@ -149,7 +149,7 @@ describe("RL-58 WP1 createKeyQueue", () => {
     expect(log).toEqual(["start a", "end a", "start b", "end b", "start c", "end c"]);
   });
 
-  it("test_RL58_WP1_queue_error_and_clear", async () => {
+  it("test_RL59_WP1_queue_error_and_clear", async () => {
     const log: string[] = [];
     const errors: unknown[] = [];
     let release: () => void = () => undefined;
@@ -176,10 +176,10 @@ describe("RL-58 WP1 createKeyQueue", () => {
   });
 });
 
-describe("RL-58 WP1 tmux escape-time", () => {
+describe("RL-59 WP1 tmux escape-time", () => {
   const fake = (stdout: string, code = 0) => vi.fn(async () => ({ code, stdout, stderr: "" }));
 
-  it("test_RL58_WP1_escape_time_read", async () => {
+  it("test_RL59_WP1_escape_time_read", async () => {
     const run = fake("500\n");
     expect(await tmuxEscapeTime(run)).toBe(500);
     expect(run).toHaveBeenCalledWith("tmux", ["show", "-sv", "escape-time"], { timeoutMs: 5_000 });
@@ -187,7 +187,7 @@ describe("RL-58 WP1 tmux escape-time", () => {
     expect(await tmuxEscapeTime(fake("no server running"))).toBeUndefined();
   });
 
-  it("test_RL58_WP1_escape_hint_once", async () => {
+  it("test_RL59_WP1_escape_hint_once", async () => {
     const dir = tmp();
     writeFileSync(join(dir, "tui.json"), JSON.stringify({ columns: ["name", "status"] }));
     expect(await escapeTimeHint({ configDir: dir, runner: fake("500"), inTmux: false })).toBeUndefined();

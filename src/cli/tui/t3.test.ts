@@ -1,4 +1,4 @@
-// RL-58 T3: FOR YOU rows and decisions (docs/analysis/2026-12-19-tui-redesign-v2.md M2-M4, M6, S10, S11),
+// RL-59 T3: FOR YOU rows and decisions (docs/analysis/2026-12-19-tui-redesign-v2.md M2-M4, M6, S10, S11),
 // and the review-1 fixes in the TUI (M1 key queue, M2 safety poll, S1 terminal restore). The TUI runs on a fake
 // terminal with a fake DaemonClient; nothing here talks to a daemon, a hub, tmux or claude.
 
@@ -232,8 +232,8 @@ async function cursorTo(s: Awaited<ReturnType<typeof start>>, text: string) {
 
 // ---------------------------------------------------------------------------------------------
 
-describe("RL-58 T3 FOR YOU rows", () => {
-  it("test_RL58_T3_rows_from_each_source: attention (no sessions, no offers), offers, proposals, instructions, undelivered messages; stable keys", () => {
+describe("RL-59 T3 FOR YOU rows", () => {
+  it("test_RL59_T3_rows_from_each_source: attention (no sessions, no offers), offers, proposals, instructions, undelivered messages; stable keys", () => {
     const b = buildForYou({
       attention: [PLAN, GATE, QUESTION, FAILED, NEEDS, OFFER_ATT, { kind: "stalled", text: "x", sid: "s009", at: 1 }],
       offers: [OFFER],
@@ -256,7 +256,7 @@ describe("RL-58 T3 FOR YOU rows", () => {
     expect(again.rows.map((r) => r.key)).toEqual([keyOf(PLAN), "offer:G15.ci"]);
   });
 
-  it("test_RL58_T3_counts_and_no_session_duplicates: the header counts each once; FOR YOU is the first group; no needs-you session in it", async () => {
+  it("test_RL59_T3_counts_and_no_session_duplicates: the header counts each once; FOR YOU is the first group; no needs-you session in it", async () => {
     const f = fakeClient({ messages: [FAILED_MSG] });
     const s = await start(f);
     const screen = s.t.screen();
@@ -271,7 +271,7 @@ describe("RL-58 T3 FOR YOU rows", () => {
     expect(screen).not.toContain("could not be delivered");
   });
 
-  it("test_RL58_T3_cursor_order: one cursor through FOR YOU and the sessions; the cursor starts on a session", async () => {
+  it("test_RL59_T3_cursor_order: one cursor through FOR YOU and the sessions; the cursor starts on a session", async () => {
     const f = fakeClient();
     const s = await start(f);
     const first = s.lineOf("sess1");
@@ -291,7 +291,7 @@ describe("RL-58 T3 FOR YOU rows", () => {
     expect(back).toContain("›");
   });
 
-  it("test_RL58_T3_cursor_order_band: in Band, j / ↓ go from the band into the sessions (no Tab)", async () => {
+  it("test_RL59_T3_cursor_order_band: in Band, j / ↓ go from the band into the sessions (no Tab)", async () => {
     const f = fakeClient();
     const s = await start(f, { layout: "band" });
     await s.t.press(UP);
@@ -305,7 +305,7 @@ describe("RL-58 T3 FOR YOU rows", () => {
     expect(inList).toContain("›");
   });
 
-  it("test_RL58_T3_open_close: ⏎ opens in place with only its keys in the hints; Esc closes; no decision on a closed row", async () => {
+  it("test_RL59_T3_open_close: ⏎ opens in place with only its keys in the hints; Esc closes; no decision on a closed row", async () => {
     const f = fakeClient();
     const s = await start(f);
     await cursorTo(s, "plan v2 waits");
@@ -327,8 +327,8 @@ describe("RL-58 T3 FOR YOU rows", () => {
   });
 });
 
-describe("RL-58 T3 decisions", () => {
-  it("test_RL58_T3_approve_with_version: y sends the plan version shown; the row leaves and the list is read again", async () => {
+describe("RL-59 T3 decisions", () => {
+  it("test_RL59_T3_approve_with_version: y sends the plan version shown; the row leaves and the list is read again", async () => {
     const f = fakeClient();
     const s = await start(f);
     await cursorTo(s, "plan v2 waits");
@@ -344,7 +344,7 @@ describe("RL-58 T3 decisions", () => {
     expect(f.count("attention")).toBeGreaterThan(reads);
   });
 
-  it("test_RL58_T3_stale_refused_shows_fresh: act-stale shows the new version, still open, nothing committed", async () => {
+  it("test_RL59_T3_stale_refused_shows_fresh: act-stale shows the new version, still open, nothing committed", async () => {
     const fresh = { ...PLAN, planVersion: 3, text: "plan v3 waits for your approval · 6 steps" };
     const f = fakeClient({ act: () => ({ ok: false, status: 409, code: "act-stale", error: "the item changed", item: fresh }) });
     const s = await start(f);
@@ -359,7 +359,7 @@ describe("RL-58 T3 decisions", () => {
     expect(screen).toContain("y approve v3 · v full text");
   });
 
-  it("test_RL58_T3_gone: act-gone removes the row with a short note", async () => {
+  it("test_RL59_T3_gone: act-gone removes the row with a short note", async () => {
     const f = fakeClient({ act: () => ({ ok: false, status: 409, code: "act-gone", error: "gone", item: null }) });
     f.st.attention = [GATE];
     const s = await start(f);
@@ -372,7 +372,7 @@ describe("RL-58 T3 decisions", () => {
     expect(screen).not.toContain("gate R1 waits");
   });
 
-  it("test_RL58_T3_hub_old: act-hub-old says the hub is too old and shows the CLI command", async () => {
+  it("test_RL59_T3_hub_old: act-hub-old says the hub is too old and shows the CLI command", async () => {
     const f = fakeClient({ act: () => ({ ok: false, status: 409, code: "act-hub-old", error: "older hub", item: PLAN }) });
     const s = await start(f);
     await cursorTo(s, "plan v2 waits");
@@ -384,7 +384,7 @@ describe("RL-58 T3 decisions", () => {
     expect(screen).toContain("plan v2 waits");
   });
 
-  it("test_RL58_T3_gate_reject_shows_command: d on a gate shows the exact command and calls nothing", async () => {
+  it("test_RL59_T3_gate_reject_shows_command: d on a gate shows the exact command and calls nothing", async () => {
     const f = fakeClient();
     const s = await start(f);
     await cursorTo(s, "gate R1");
@@ -397,7 +397,7 @@ describe("RL-58 T3 decisions", () => {
     expect(f.args("act")).toEqual([[{ action: "pass-gate", key: keyOf(GATE) }]]);
   });
 
-  it("test_RL58_T3_answer: s on a question opens a prompt; ⏎ sends the answer through act", async () => {
+  it("test_RL59_T3_answer: s on a question opens a prompt; ⏎ sends the answer through act", async () => {
     const f = fakeClient();
     const s = await start(f);
     await cursorTo(s, "which branch");
@@ -415,7 +415,7 @@ describe("RL-58 T3 decisions", () => {
     expect(screen).toContain("answered #7");
   });
 
-  it("test_RL58_T3_offer_accept_decline: y accepts, d declines, through the offer routes", async () => {
+  it("test_RL59_T3_offer_accept_decline: y accepts, d declines, through the offer routes", async () => {
     const f = fakeClient({ offers: [OFFER, { ...OFFER, step: "G15.docs", title: "docs" }] });
     const s = await start(f);
     await cursorTo(s, "move CI jobs");
@@ -432,7 +432,7 @@ describe("RL-58 T3 decisions", () => {
     expect(f.count("act")).toBe(0);
   });
 
-  it("test_RL58_T3_proposal_confirm_after_last_page: y is refused until the last page; the hold is taken and released", async () => {
+  it("test_RL59_T3_proposal_confirm_after_last_page: y is refused until the last page; the hold is taken and released", async () => {
     const long = Array.from({ length: 40 }, (_, i) => "word" + i + " of a long message that needs several pages to read").join(" ");
     const f = fakeClient({ attention: [], offers: [], proposals: [proposal(3, 'say to ratelimit "' + long + '"')] });
     const s = await start(f);
@@ -452,7 +452,7 @@ describe("RL-58 T3 decisions", () => {
     expect(f.args("proposalHold").some((a) => a[1] === true)).toBe(true);
   });
 
-  it("test_RL58_T3_instruction_keep_reject: y keeps a pending instruction", async () => {
+  it("test_RL59_T3_instruction_keep_reject: y keeps a pending instruction", async () => {
     const f = fakeClient({ attention: [], offers: [], instructions: [INSTRUCTION] });
     const s = await start(f);
     await cursorTo(s, "keep standing instruction");
@@ -464,7 +464,7 @@ describe("RL-58 T3 decisions", () => {
     expect(screen).toContain("i4 kept");
   });
 
-  it("test_RL58_T3_pager: v shows the plan's text from the goal read; Esc closes it", async () => {
+  it("test_RL59_T3_pager: v shows the plan's text from the goal read; Esc closes it", async () => {
     const f = fakeClient();
     const s = await start(f);
     await cursorTo(s, "plan v2 waits");
@@ -480,7 +480,7 @@ describe("RL-58 T3 decisions", () => {
     expect(back).toContain("y approves v2");
   });
 
-  it("test_RL58_T3_act_outcome: every refusal reads as one status line", () => {
+  it("test_RL59_T3_act_outcome: every refusal reads as one status line", () => {
     const item = buildForYou({ attention: [PLAN], now: NOW }).rows[0] as ForYouItem;
     expect(actOutcome({ ok: false, status: 409, code: "act-mismatch", error: "the key is another item" }, item)).toEqual({ status: "the key is another item", drop: false });
     expect(actOutcome({ ok: false, status: 400, code: "act-cli-only", error: "x", command: "mesh goal revise G14" }, item).status).toBe("not from the TUI; run: mesh goal revise G14");
@@ -489,8 +489,8 @@ describe("RL-58 T3 decisions", () => {
   });
 });
 
-describe("RL-58 T3 snooze, o, i, bell", () => {
-  it("test_RL58_T3_snooze: z hides a closed item for 1 h (in the TUI's state file) and counts it", async () => {
+describe("RL-59 T3 snooze, o, i, bell", () => {
+  it("test_RL59_T3_snooze: z hides a closed item for 1 h (in the TUI's state file) and counts it", async () => {
     const f = fakeClient();
     const dir = tempState();
     const s = await start(f, { stateDir: dir });
@@ -512,7 +512,7 @@ describe("RL-58 T3 snooze, o, i, bell", () => {
     expect(again).not.toContain("3 tests failed");
   });
 
-  it("test_RL58_T3_o_alias: o moves the cursor to the first offer; with none it says so; O keeps the panel", async () => {
+  it("test_RL59_T3_o_alias: o moves the cursor to the first offer; with none it says so; O keeps the panel", async () => {
     const f = fakeClient();
     const s = await start(f);
     await s.t.press("o");
@@ -531,7 +531,7 @@ describe("RL-58 T3 snooze, o, i, bell", () => {
     expect(none).toContain("no offer waits on you · O opens the offers and debriefs panel");
   });
 
-  it("test_RL58_T3_i_landing: i walks the needs-you sessions, then lands the cursor on each FOR YOU row", async () => {
+  it("test_RL59_T3_i_landing: i walks the needs-you sessions, then lands the cursor on each FOR YOU row", async () => {
     const f = fakeClient();
     const s = await start(f);
     // The cursor starts on sess1 (the only needs-you session): i goes on to FOR YOU, in its order.
@@ -546,7 +546,7 @@ describe("RL-58 T3 snooze, o, i, bell", () => {
     expect(three).toContain("›");
   });
 
-  it("test_RL58_T3_bell_baseline: what waits at start does not ring; a new item after an invalidation does", async () => {
+  it("test_RL59_T3_bell_baseline: what waits at start does not ring; a new item after an invalidation does", async () => {
     const f = fakeClient({ stream: true });
     const s = await start(f, { events: undefined, settings: { bell: "for-you" } });
     await sleep(100);
@@ -562,7 +562,7 @@ describe("RL-58 T3 snooze, o, i, bell", () => {
     expect(screen).toContain("lint failed");
   });
 
-  it("test_RL58_T3_hints_and_keys: the hints and the ? overlay name the FOR YOU keys", () => {
+  it("test_RL59_T3_hints_and_keys: the hints and the ? overlay name the FOR YOU keys", () => {
     const shown = keyLines(140).join("\n");
     for (const k of ["FOR YOU", "y does what it says", "d declines or rejects", "s answers", "v the full text", "z snoozes", "o the first offer", "O offers and debriefs"]) expect(shown).toContain(k);
     const h = listHints({ onItem: true }).map((x) => x.t);
@@ -571,7 +571,7 @@ describe("RL-58 T3 snooze, o, i, bell", () => {
     expect(listHints({}).map((x) => x.t)).toContain("o offer");
   });
 
-  it("test_RL58_T3_detail_marks_open: in Detail the panel shows the opened item with its keys; the row does not expand", () => {
+  it("test_RL59_T3_detail_marks_open: in Detail the panel shows the opened item with its keys; the row does not expand", () => {
     const rows = buildForYou({ attention: [PLAN], now: NOW }).rows;
     const lines = openLines(rows[0] as ForYouItem, 100);
     const v = { sessions: [sess(1)], messages: [], now: NOW, width: 100, height: 30, header: "mesh", color: false, selected: rows[0]?.key, forYou: rows, openKey: rows[0]?.key, openLines: lines };
@@ -582,8 +582,8 @@ describe("RL-58 T3 snooze, o, i, bell", () => {
   });
 });
 
-describe("RL-58 T3 aide line and review-1 fixes", () => {
-  it("test_RL58_T3_aide_line_follows_aide_session_events: a session event of the aide reads the aide again (no 5 s poll)", async () => {
+describe("RL-59 T3 aide line and review-1 fixes", () => {
+  it("test_RL59_T3_aide_line_follows_aide_session_events: a session event of the aide reads the aide again (no 5 s poll)", async () => {
     const aideS = sess(5, { role: "aide", state: "working" } as Partial<Session>);
     const f = fakeClient({ stream: true, sessions: [aideS, sess(2)] });
     const s = await start(f, { events: undefined });
@@ -596,7 +596,7 @@ describe("RL-58 T3 aide line and review-1 fixes", () => {
     expect(after).toBeGreaterThan(before);
   });
 
-  it("test_RL58_T3_fix_M1_restart_does_not_block_keys: with a restart that never resolves, ↓ moves and Ctrl+C quits", async () => {
+  it("test_RL59_T3_fix_M1_restart_does_not_block_keys: with a restart that never resolves, ↓ moves and Ctrl+C quits", async () => {
     const outdated = sess(1, { claudeVersion: "2.1.340", claudeOutdated: true, pane: "%7", pid: 4242 });
     const f = fakeClient({ attention: [], offers: [], sessions: [outdated, sess(2)] });
     (f.client as unknown as Record<string, unknown>).status = async () => ({ hub: "ok", mode: "team", version: "test", claude: { version: "2.1.352", remoteControl: true } });
@@ -616,7 +616,7 @@ describe("RL-58 T3 aide line and review-1 fixes", () => {
     expect(quit).toBe("quit");
   });
 
-  it("test_RL58_T3_fix_M2_safety_poll_reads_offers_and_aide: with the stream open, the 30 s safety timer reads offers and the aide", async () => {
+  it("test_RL59_T3_fix_M2_safety_poll_reads_offers_and_aide: with the stream open, the 30 s safety timer reads offers and the aide", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setInterval", "clearInterval", "Date"] });
     const f = fakeClient({ stream: true });
     const s = await start(f, { events: undefined });
@@ -632,7 +632,7 @@ describe("RL-58 T3 aide line and review-1 fixes", () => {
     expect(aide1).toBeGreaterThan(aide0);
   });
 
-  it("test_RL58_T3_fix_S1_terminal_restored_on_exit: an exit handler leaves the alternate screen; quit removes it", async () => {
+  it("test_RL59_T3_fix_S1_terminal_restored_on_exit: an exit handler leaves the alternate screen; quit removes it", async () => {
     const before = process.listeners("exit").length;
     const f = fakeClient({ attention: [], offers: [] });
     const s = await start(f);

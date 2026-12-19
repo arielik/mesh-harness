@@ -1,5 +1,5 @@
 /**
- * RL-58 WP6: mouse input in SGR 1006 form. enableMouse asks the terminal for press, release and wheel reports
+ * RL-59 WP6: mouse input in SGR 1006 form. enableMouse asks the terminal for press, release and wheel reports
  * (mode 1000) in SGR encoding (mode 1006); disableMouse turns both off. Off by default: once a program asks for the
  * mouse, a plain drag no longer selects text, so the TUI turns it on only as a setting.
  *

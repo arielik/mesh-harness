@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compileCacheDir, fetchNeedsCa, meshCacheDir, trustSystemCaOnFirstRemoteFetch } from "./startup.ts";
 
-describe("cache folder and compile cache (RL-58 WP2)", () => {
+describe("cache folder and compile cache (RL-59 WP2)", () => {
   it("MESH_CACHE_DIR, else XDG_CACHE_HOME/mesh, else ~/.cache/mesh", () => {
     expect(meshCacheDir({ MESH_CACHE_DIR: "/c" }, "/h")).toBe("/c");
     expect(meshCacheDir({ XDG_CACHE_HOME: "/x" }, "/h")).toBe("/x/mesh");
@@ -16,7 +16,7 @@ describe("cache folder and compile cache (RL-58 WP2)", () => {
   });
 });
 
-describe("system CA merge on the first remote https fetch (RL-58 WP2)", () => {
+describe("system CA merge on the first remote https fetch (RL-59 WP2)", () => {
   it("only https to a host other than loopback checks a certificate", () => {
     expect(fetchNeedsCa("http://127.0.0.1:7777/local/sessions")).toBe(false);
     expect(fetchNeedsCa("https://localhost:7700/x")).toBe(false);

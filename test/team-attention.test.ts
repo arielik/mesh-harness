@@ -153,7 +153,7 @@ describe("RL-22 AC-12 team rights", () => {
   });
 });
 
-describe("RL-22 AC-13 personal form unchanged (RL-58 WP4: but for its new optional fields)", () => {
+describe("RL-22 AC-13 personal form unchanged (RL-59 WP4: but for its new optional fields)", () => {
   it("test_AC13_personal_fixture", async () => {
     world = await attentionWorld();
     const { k } = world;
@@ -161,7 +161,7 @@ describe("RL-22 AC-13 personal form unchanged (RL-58 WP4: but for its new option
     for (const u of ["ann", "bob", "apu", "root"]) {
       const r = await k.call(u, "GET", "/v1/attention");
       expect(r.status, JSON.stringify(r.json)).toBe(200);
-      // RL-58 WP4 adds only optional fields to each item; the 0.1.41 fields stay as they were.
+      // RL-59 WP4 adds only optional fields to each item; the 0.1.41 fields stay as they were.
       const added = ["key", "planVersion", "act", "rejectCommand"];
       for (const a of r.json.attention as Json[]) expect(typeof a.key, JSON.stringify(a)).toBe("string");
       got[u] = { attention: (r.json.attention as Json[]).map((a) => Object.fromEntries(Object.entries(a).filter(([f]) => !added.includes(f)))) };

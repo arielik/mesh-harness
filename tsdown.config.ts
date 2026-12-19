@@ -33,7 +33,7 @@ function lazyBuiltins() {
   };
 }
 
-// RL-58 WP2: one npm package, bin dist/main.mjs.
+// RL-59 WP2: one npm package, bin dist/main.mjs.
 // - Dependencies are bundled into dist (a bundled module loads several times faster than the same package
 //   resolved file by file from node_modules), except pg, which only a Postgres hub loads.
 // - Every import() in src becomes its own chunk next to main.mjs, so a command loads only the chunks it

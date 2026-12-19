@@ -64,7 +64,7 @@ IDLE (1)
 Each column has a fixed width; STATUS takes the rest of the line. NAME is the name you gave
 the session (`mesh run --session`), REPO its repo or folder, CTX the context the session used on
 its last call (input and cache tokens, read from the end of its transcript; `—` until it made
-one) as a percent of its context window: 200k, or 1M once the session has gone past 200k (0.1.79 and
+one) as a percent of its context window: 200k, or 1M once the session has gone past 200k (0.1.80 and
 later; yellow from 70 %, red from 85 %). A session on a 1M model shows against 200k until it passes
 200k; set its window in `~/.config/mesh/tui.json` (`"ctxWindow": { "claude-opus-4-7": 1000000 }`),
 or show tokens with the `ctx` setting. STEP (not shown by default) is the mesh step the session holds,
@@ -81,7 +81,7 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
   has waited longest first), then the FOR YOU rows in their order, then an unread `✓` session
   (oldest stop first); press it again for the one after, and it wraps around. With nothing waiting
   the status line says `nothing waits on you`.
-- **FOR YOU** (0.1.79 and later) is the first group of the list: what waits on you that is not a
+- **FOR YOU** (0.1.80 and later) is the first group of the list: what waits on you that is not a
   session. Plan approvals and gates (`◇`), hub questions (`?`), offers to this machine and your
   debriefs (`→`), the aide's proposals and pending instructions (`◆`), failed, parked or paused steps
   and messages that could not be delivered (`✗`). A session that needs you is never a FOR YOU row
@@ -99,14 +99,14 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
     **v** shows the full text in a pager (a plan: the goal as `mesh show` prints it). Esc, ← or `q`
     close; ↑↓ move on (and close it).
   - Plan approvals, gates, resumes and answers go through the daemon (`/local/act`) as your hub login;
-    a hub older than 0.1.79 cannot say the plan version, so the status line says to run
+    a hub older than 0.1.80 cannot say the plan version, so the status line says to run
     `mesh goal approve <G>`. A debrief, a paused step or an undelivered message has nothing to
     decide here: it shows the command or the session to go to.
   - **z** on a closed FOR YOU row snoozes it for an hour, in this TUI only (`tui-snooze.json` next to
     the seen file); the head counts them (`FOR YOU (5) · 1 snoozed`).
   - **o** moves the cursor to the first offer. **O** opens the offers and debriefs panel of earlier
     releases (accept, decline, `u` reverts a debrief decision).
-- **✓ unread** (0.1.79 and later): an idle session whose turn ended after you last looked at it shows
+- **✓ unread** (0.1.80 and later): an idle session whose turn ended after you last looked at it shows
   `✓` instead of `○`, and the IDLE head counts them (`IDLE (3) · 2 unread`). You have looked at
   a session when you jumped to it from mesh (⏎, `mesh jump`, `mesh jump --next` or `prefix + J`)
   or typed a prompt into it after the stop. **z** marks the selected row read, **Z** every row. The
@@ -157,7 +157,7 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
 - **x** kills a suspended session's Claude after you press `y` (any other key cancels). Its
   conversation stays: `claude --resume <id>` brings it back.
 - **s** sends a message. It is typed into an idle session, or handed over when the session's turn ends.
-- **c** opens the settings (0.1.79 and later), saved at once in `~/.config/mesh/tui.json` (other keys
+- **c** opens the settings (0.1.80 and later), saved at once in `~/.config/mesh/tui.json` (other keys
   of the file stay): ↑↓ or `j`/`k` move, ←→ or space change a value, `c`, `q` or Esc close.
   - **Columns**: ⏎ chooses the columns: ↑↓ move, space shows or hides a column, `K`/`J` move it up
     or down, `d` restores the defaults, ⏎ saves the choice, Esc, `q` or `c` cancels.

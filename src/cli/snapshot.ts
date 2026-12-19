@@ -1,4 +1,4 @@
-// RL-58 WP2 (option A+): a V8 startup snapshot of the CLI for the TUI and `mesh jump`.
+// RL-59 WP2 (option A+): a V8 startup snapshot of the CLI for the TUI and `mesh jump`.
 //
 // The snapshot is a heap image with every module of the CLI already loaded (zod schemas built and all),
 // so a process started from it skips the 80-120 ms that loading costs. It is tied to the exact Node
@@ -89,7 +89,7 @@ export type SnapshotState =
   | { kind: "failed"; error: string } // the last build for this mesh and Node failed: retried once a day (stale)
   | { kind: "ready"; blob: string };
 
-/** RL-58 F1 N1: a failed build is tried again (as stale) once this long after it. */
+/** RL-59 F1 N1: a failed build is tried again (as stale) once this long after it. */
 export const SNAPSHOT_RETRY_MS = 24 * 60 * 60_000;
 
 /**
@@ -131,7 +131,7 @@ export function snapshotArgv(execPath: string, blob: string, script: string, arg
   return [execPath, "--snapshot-blob", blob, script, ...args];
 }
 
-/** RL-58 F1 N2: where the hand-off keeps the full NODE_OPTIONS while the snapshot process starts without its preloads. */
+/** RL-59 F1 N2: where the hand-off keeps the full NODE_OPTIONS while the snapshot process starts without its preloads. */
 export const SNAPSHOT_NODE_OPTIONS = "MESH_SNAPSHOT_NODE_OPTIONS";
 
 const PRELOAD_FLAGS = new Set(["--require", "-r", "--import", "--loader", "--experimental-loader"]);
@@ -160,7 +160,7 @@ function nodeOptionTokens(opts: string): string[] {
 }
 
 /**
- * RL-58 F1 N2: NODE_OPTIONS without its preload flags (--require/-r, --import, --loader,
+ * RL-59 F1 N2: NODE_OPTIONS without its preload flags (--require/-r, --import, --loader,
  * --experimental-loader, with their value); the other flags (--max-old-space-size and such) stay.
  */
 export function withoutPreloadFlags(opts: string): string {
@@ -189,7 +189,7 @@ function splitPreloads(opts: string): { kept: string; dropped: number } {
 }
 
 /**
- * RL-58 F1 N2: the env of the hand-off to the snapshot. The preloads of NODE_OPTIONS already ran in this
+ * RL-59 F1 N2: the env of the hand-off to the snapshot. The preloads of NODE_OPTIONS already ran in this
  * process, so the snapshot process starts without them (they would run twice); the full value is kept in
  * SNAPSHOT_NODE_OPTIONS, and `restoreNodeOptions` puts it back before any child process starts.
  */
@@ -201,7 +201,7 @@ export function snapshotEnv(env: Record<string, string | undefined>): Record<str
   return { ...env, NODE_OPTIONS: kept, [SNAPSHOT_NODE_OPTIONS]: opts };
 }
 
-/** RL-58 F1 N2: in the snapshot process, NODE_OPTIONS as the user set it (child processes inherit it). */
+/** RL-59 F1 N2: in the snapshot process, NODE_OPTIONS as the user set it (child processes inherit it). */
 export function restoreNodeOptions(env: Record<string, string | undefined>): void {
   const full = env[SNAPSHOT_NODE_OPTIONS];
   if (full === undefined) return;

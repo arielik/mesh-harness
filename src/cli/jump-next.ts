@@ -1,4 +1,4 @@
-// RL-58 WP5: `mesh jump --next`: go to the pane of the next session that waits on you
+// RL-59 WP5: `mesh jump --next`: go to the pane of the next session that waits on you
 // (docs/analysis/2026-12-19-tui-redesign-v2.md, N1). The order is core/waiting.ts; the tmux key
 // (`prefix + J`, bound on the whole tmux server of the mesh session, see tui-tmux.ts) runs it with --from and --client.
 
@@ -28,17 +28,17 @@ export function entryText(e: WaitingEntry): string {
 export interface JumpNextDeps {
   /** The live sessions (default: the daemon's /local/sessions). */
   sessions?: () => Promise<readonly Session[]>;
-  /** RL-58 T2: the state folder of the seen file (default the mesh state folder); "" leaves it out. */
+  /** RL-59 T2: the state folder of the seen file (default the mesh state folder); "" leaves it out. */
   stateDir?: string | undefined;
   /** The clock (default Date.now). */
   now?: () => number;
-  /** RL-58 T3: the personal attention list (default: the daemon's, when it answers within ATTENTION_WAIT_MS). */
+  /** RL-59 T3: the personal attention list (default: the daemon's, when it answers within ATTENTION_WAIT_MS). */
   attention?: () => Promise<readonly Attention[] | null>;
-  /** RL-58 F1 S3: whether stdin is a terminal (default process.stdin.isTTY); `claude attach` needs one. */
+  /** RL-59 F1 S3: whether stdin is a terminal (default process.stdin.isTTY); `claude attach` needs one. */
   isTTY?: boolean;
 }
 
-/** RL-58 T3: how long `mesh jump --next` waits for the attention list; slower, and the FOR YOU tier is left out. */
+/** RL-59 T3: how long `mesh jump --next` waits for the attention list; slower, and the FOR YOU tier is left out. */
 export const ATTENTION_WAIT_MS = 300;
 
 /** The attention list, or null when it is not there within `ms` (or fails): the key must stay fast. */
@@ -67,7 +67,7 @@ export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNex
   const server = serverFromEnv(c.env.TMUX);
   const t: TmuxOpts = { ...(server ?? {}), ...(c.runner ? { runner: c.runner } : {}) };
   const say = async (ok: boolean, text: string): Promise<number> => {
-    // RL-58 F1 S2: the text holds model output (a session's last message): no control characters.
+    // RL-59 F1 S2: the text holds model output (a session's last message): no control characters.
     if (tmuxClient && (await displayMessage(tmuxClient, `mesh: ${cleanLine(text)}`, t))) return 0;
     (ok ? c.io.out : c.io.err)(text);
     return tmuxClient ? 0 : ok ? 0 : 1;
@@ -75,7 +75,7 @@ export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNex
   let sessions: readonly Session[];
   let daemon: DaemonClient | undefined;
   const client = () => (daemon ??= new DaemonClient(loadConfig(c.paths)));
-  // RL-58 T3: the FOR YOU tier from the attention list, read beside the sessions (at most ATTENTION_WAIT_MS).
+  // RL-59 T3: the FOR YOU tier from the attention list, read beside the sessions (at most ATTENTION_WAIT_MS).
   // With injected sessions and no attention (tests), no daemon is asked.
   const attentionP = quickAttention(deps.attention ?? (deps.sessions ? async () => null : async () => client().attention()));
   try {
@@ -85,8 +85,8 @@ export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNex
   }
   // Only sessions on this tmux server (or of unknown server) can be jumped to from here.
   const reachable = sessions.filter((s) => s.state !== "ended" && !(server?.socketPath && s.tmuxSocket && s.tmuxSocket !== server.socketPath));
-  // RL-58 T2: the unread tier comes from the seen file; until the TUI set its baseline in it (no file,
-  // or one only `mesh jump` wrote, RL-58 F1 N6) it is left out, so old stops do not all count as unread.
+  // RL-59 T2: the unread tier comes from the seen file; until the TUI set its baseline in it (no file,
+  // or one only `mesh jump` wrote, RL-59 F1 N6) it is left out, so old stops do not all count as unread.
   const stateDir = deps.stateDir ?? (c.paths as { stateDir?: string } | undefined)?.stateDir;
   const file = stateDir ? readSeenFile(stateDir) : undefined;
   const seen = file?.based ? file.map : undefined;
@@ -96,11 +96,11 @@ export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNex
   const target = nextWaiting(list, here);
   if (!target) return say(true, NOTHING_WAITS);
   const more = list.length - 1;
-  // RL-58 T3: a FOR YOU item has no pane: say what it is and where to decide it.
+  // RL-59 T3: a FOR YOU item has no pane: say what it is and where to decide it.
   if (target.tier === "foryou") return say(true, `${entryText(target)} · open mesh to decide it (it has no pane)${more > 0 ? ` · ${more} more wait` : ""}`);
   if (target.key === here) return say(true, `only this session waits on you (${entryText(target)})`);
   const s = target.session;
-  // RL-58 F1 S3: a background session is attached with `claude attach`, which needs a terminal: from
+  // RL-59 F1 S3: a background session is attached with `claude attach`, which needs a terminal: from
   // the tmux key (run-shell, no TTY) or any other non-terminal, say the command; it is not seen yet.
   if (s.kind === "background" && s.bgId && (tmuxClient !== undefined || !(deps.isTTY ?? process.stdin.isTTY === true))) {
     return say(true, `${entryText(target)} runs in the background; attach with: ${attachCommand(s.bgId).join(" ")}`);
@@ -110,7 +110,7 @@ export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNex
       ? await jumpToPane(s.pane, t, tmuxClient).then((x) => (x.ok ? { ok: true, message: "" } : { ok: false, message: `could not switch to ${s.pane} (tmux: ${x.error})` }))
       : await jump(s, c.env, undefined, undefined, c.runner);
   if (!r.ok) return say(false, r.message || `could not jump to ${whoOf(s)}`);
-  // RL-58 T2: you have seen the session you landed on.
+  // RL-59 T2: you have seen the session you landed on.
   if (stateDir) {
     try {
       markSeenFile(stateDir, [s.sid], (deps.now ?? Date.now)(), process.pid);

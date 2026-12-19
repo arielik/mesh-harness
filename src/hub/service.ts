@@ -4787,7 +4787,7 @@ export class HubService {
         return m ? machineName(m) : id;
       };
       const myMachines = new Set(machines.filter((m) => m.userId === viewer.userId).map((m) => m.id));
-      // RL-58 F1 N4: the steps of a goal are read once per goal, not once per ready gate.
+      // RL-59 F1 N4: the steps of a goal are read once per goal, not once per ready gate.
       const goalSteps = new Map<string, Promise<Step[]>>();
       const stepsOf = (goal: string): Promise<Step[]> => {
         let p = goalSteps.get(goal);
@@ -4837,7 +4837,7 @@ export class HubService {
           out.push({ kind: "needs_you", text: `${hs.session.repo?.name ?? hs.session.name ?? hs.session.sid.slice(0, 8)}: ${needsLabel(hs.session)}`, step: hs.session.step, sid: hs.session.sid, at: hs.session.lastStopAt ?? hs.session.lastEventAt });
         }
       }
-      // RL-58 WP4: a stable key per item, and the act it allows.
+      // RL-59 WP4: a stable key per item, and the act it allows.
       return out
         .map((a) => {
           const act = attentionAct(a);

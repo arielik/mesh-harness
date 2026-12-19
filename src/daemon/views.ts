@@ -1,4 +1,4 @@
-// RL-58 WP7: the read views of the TUI's Detail layout. `activity`: recent events that concern you
+// RL-59 WP7: the read views of the TUI's Detail layout. `activity`: recent events that concern you
 // (scope "mine": your goals and this machine), from the hub's `/v1/live` merged with this machine's
 // session events, cached 30 s, local only when the hub is offline. `preview`: the last lines of a
 // session's tmux pane, colour kept, everything else stripped, rate-limited per session.

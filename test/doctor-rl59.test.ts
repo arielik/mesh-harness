@@ -1,4 +1,4 @@
-// RL-58 WP1: `mesh doctor` reports tmux escape-time above 50 ms, with a fake tmux runner (no tmux starts).
+// RL-59 WP1: `mesh doctor` reports tmux escape-time above 50 ms, with a fake tmux runner (no tmux starts).
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,26 +33,26 @@ async function doctor(tmux: (args: readonly string[]) => RunResult): Promise<{ o
   return { out: out.join("\n"), calls };
 }
 
-describe("RL-58 WP1 mesh doctor: tmux escape-time", () => {
-  it("test_RL58_WP1_doctor_warns_on_slow_escape_time", async () => {
+describe("RL-59 WP1 mesh doctor: tmux escape-time", () => {
+  it("test_RL59_WP1_doctor_warns_on_slow_escape_time", async () => {
     const { out, calls } = await doctor((args) => (args[0] === "-V" ? ok("tmux 3.4\n") : ok("500\n")));
     expect(calls).toContainEqual(["tmux", "show", "-sv", "escape-time"]);
     expect(out).toContain("! tmux escape-time is 500 ms: Esc waits that long in tmux; add `set -s escape-time 10` to ~/.tmux.conf");
   });
 
-  it("test_RL58_WP1_doctor_quiet_on_fast_escape_time", async () => {
+  it("test_RL59_WP1_doctor_quiet_on_fast_escape_time", async () => {
     const { out } = await doctor((args) => (args[0] === "-V" ? ok("tmux 3.5\n") : ok("10\n")));
     expect(out).toContain("✓ tmux");
     expect(out).not.toContain("escape-time");
   });
 
-  it("test_RL58_WP1_doctor_skips_without_a_tmux_server", async () => {
+  it("test_RL59_WP1_doctor_skips_without_a_tmux_server", async () => {
     const { out } = await doctor((args) => (args[0] === "-V" ? ok("tmux 3.4\n") : { code: 1, stdout: "", stderr: "no server running on /tmp/tmux-1/default\n" }));
     expect(out).toContain("✓ tmux");
     expect(out).not.toContain("escape-time");
   });
 
-  it("test_RL58_WP1_doctor_no_tmux_no_escape_check", async () => {
+  it("test_RL59_WP1_doctor_no_tmux_no_escape_check", async () => {
     const { out, calls } = await doctor(() => ({ code: 127, stdout: "", stderr: "not found" }));
     expect(out).toContain("! tmux not found");
     expect(calls).not.toContainEqual(["tmux", "show", "-sv", "escape-time"]);

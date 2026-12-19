@@ -82,7 +82,7 @@ import {
   type WatchState,
 } from "./render.ts";
 
-// RL-58 WP1: bracketed paste on with the alternate screen, so a paste reaches a prompt as one key.
+// RL-59 WP1: bracketed paste on with the alternate screen, so a paste reaches a prompt as one key.
 const ALT_ON = `\x1b[?1049h\x1b[?25l${PASTE_ON}`;
 const ALT_OFF = `${PASTE_OFF}\x1b[?25h\x1b[?1049l`;
 
@@ -114,7 +114,7 @@ export async function jump(s: Session, env: Record<string, string | undefined>, 
   if (s.kind === "background" && s.bgId) {
     beforeAttach?.();
     const [cmd, ...args] = attachCommand(s.bgId);
-    // RL-58 F1 S3: a failed attach (an exit code, or no claude) is a failure, not "back from".
+    // RL-59 F1 S3: a failed attach (an exit code, or no claude) is a failure, not "back from".
     const code = await new Promise<number | string>((resolve) => {
       const child = spawn(cmd as string, args, { stdio: "inherit" });
       child.on("close", (c, sig) => resolve(c ?? sig ?? 1));
@@ -211,26 +211,26 @@ export interface TuiOptions {
   /** RL-57 review r2 M1: the state folder, where `mesh run` keeps a step's settings (`restartSession`'s `stateDir`). */
   stateDir?: string | undefined;
   /**
-   * RL-58 WP1: the one-time hint about a slow tmux `escape-time` (`escapeTimeHint` of keys.ts, set by the
+   * RL-59 WP1: the one-time hint about a slow tmux `escape-time` (`escapeTimeHint` of keys.ts, set by the
    * `tui` command); shown on the status line when it is free, then marked shown.
    */
   escapeHint?: (() => Promise<{ text: string; markShown(): void } | undefined>) | undefined;
-  /** RL-58 T1: the saved settings (tui.json); `columns` above wins over `settings.columns`. */
+  /** RL-59 T1: the saved settings (tui.json); `columns` above wins over `settings.columns`. */
   settings?: Partial<TuiSettings> | undefined;
-  /** RL-58 T1: save a setting the `c` panel changed (tui.json, other keys kept). */
+  /** RL-59 T1: save a setting the `c` panel changed (tui.json, other keys kept). */
   saveSettings?: ((s: SavedSetting) => void) | undefined;
-  /** RL-58 T1: the layout of this run (`--layout`, MESH_TUI_LAYOUT, else the saved one). */
+  /** RL-59 T1: the layout of this run (`--layout`, MESH_TUI_LAYOUT, else the saved one). */
   layout?: Layout | undefined;
   /**
-   * RL-58 T2 hook for T3: called once at start with the setter of the FOR YOU items (stable keys). `i`
+   * RL-59 T2 hook for T3: called once at start with the setter of the FOR YOU items (stable keys). `i`
    * walks them after the sessions that need you; with bell `for-you` a new key rings.
    */
   forYou?: ((set: (items: ForYouInput[]) => void) => void) | undefined;
-  /** RL-58 T2: options of the daemon's event stream (tests); `false`: poll only. */
+  /** RL-59 T2: options of the daemon's event stream (tests); `false`: poll only. */
   events?: EventsOptions | false | undefined;
 }
 
-/** RL-58 T2: with the event stream open, the sessions are re-listed this often as a safety net. */
+/** RL-59 T2: with the event stream open, the sessions are re-listed this often as a safety net. */
 export const SAFETY_POLL_MS = 30_000;
 
 /** RL-57: the installed Claude Code the daemon status reports (`claude`, missing from older daemons). */
@@ -282,9 +282,9 @@ export const AIDE_NOTICE_MS = 10_000;
 
 /** RL-46 REQ-TP-3: how often an open proposal confirm renews its hold (the hold lasts 60 s). */
 export const PROPOSAL_HOLD_RENEW_MS = 20_000;
-/** RL-58 T3: the FOR YOU safety poll (attention and the aide's proposals and instructions) while the event stream is down. */
+/** RL-59 T3: the FOR YOU safety poll (attention and the aide's proposals and instructions) while the event stream is down. */
 export const FOR_YOU_POLL_MS = 30_000;
-/** RL-58 T3: `o` when no offer waits. */
+/** RL-59 T3: `o` when no offer waits. */
 export const NO_OFFER_TEXT = "no offer waits on you · O opens the offers and debriefs panel";
 
 /** RL-45 REQ-TU-6: a copy of the reply with `role: "aide"` on each live session whose sid is in `aide` (RL-44). */
@@ -425,7 +425,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   /** RL-56 F2: the new-session panel (`N`), and a start on its way (no key but Esc, N and Ctrl+C counts). */
   let newPanel: NewPanelState | undefined;
   let starting = false;
-  /** RL-58 T1: the settings, the layout of this run, the `c` panel, the `?` overlay and the `/` find. */
+  /** RL-59 T1: the settings, the layout of this run, the `c` panel, the `?` overlay and the `/` find. */
   let settings: TuiSettings = { ...DEFAULT_SETTINGS, ...opts.settings };
   let layout: Layout = opts.layout ?? settings.layout;
   let settingsPanel: SettingsPanel | undefined;
@@ -433,11 +433,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   let pickerFromSettings = false;
   let keysHelp: { top: number } | undefined;
   let find: string | undefined;
-  /** RL-58 T1: the list viewport's first item and the session on each screen line (mouse). */
+  /** RL-59 T1: the list viewport's first item and the session on each screen line (mouse). */
   let listTop = 0;
   let sidAt: (string | undefined)[] = [];
   /**
-   * RL-58 T4: the aide line's turns and draft, and the Detail layout's pollers. The band and the detail panel draw
+   * RL-59 T4: the aide line's turns and draft, and the Detail layout's pollers. The band and the detail panel draw
    * the FOR YOU items of `setForYou` (T2; a ForYouRow adds display fields), the cursor on one when `selected` is its key.
    */
   const aideTurns = new AideLineTurns(async (id) => (await client.aideTurn(id)).turn);
@@ -445,7 +445,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   let lastAsked: string | undefined;
   const previewPoll = new PreviewPoller((sid, n) => client.preview(sid, n), () => requestDraw());
   const activityPoll = new ActivityPoller(() => client.activityFeed(), () => requestDraw());
-  /** RL-58 T1: the screen layer (line diff, one write per frame, mode 2026), the theme, the stats corner. */
+  /** RL-59 T1: the screen layer (line diff, one write per frame, mode 2026), the theme, the stats corner. */
   const screen = new Screen(out);
   const theme = createTheme(opts.env);
   const stats = statsEnabled(opts.env);
@@ -479,7 +479,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
 
   const draw = () => {
     if (paused || stopped) return;
-    // RL-58 T4: the activity feed and the preview are read only while the list shows them.
+    // RL-59 T4: the activity feed and the preview are read only while the list shows them.
     if (watch || keysHelp || pager || picker || settingsPanel || newPanel || aideOpen || offersOpen || pulsesOpen || machines || goals) {
       activityPoll.show(false);
       previewPoll.stop();
@@ -556,9 +556,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const list = visibleOrder();
     const fyRows = visibleForYou();
     selected = followAide(list, selected, onAide);
-    // RL-58 T3: the cursor may be on a FOR YOU row; else it goes to the first session (the main pane), then the first row.
+    // RL-59 T3: the cursor may be on a FOR YOU row; else it goes to the first session (the main pane), then the first row.
     const onItem = selected !== undefined && fyRows.some((r) => r.key === selected);
-    // RL-58 T1: a find that shows nothing keeps the cursor for when it is cleared.
+    // RL-59 T1: a find that shows nothing keeps the cursor for when it is cleared.
     if (!onItem && list.length > 0 && !list.some((s) => s.sid === selected)) {
       selected = list[0]?.sid;
       onAide = list[0] !== undefined && groupOf(list[0]) === "AIDE";
@@ -570,7 +570,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     if (opened) opened.page = Math.min(opened.page, openPages - 1);
     // RL-57 REQ-V-7: the older-Claude notice, on the session list only (U acts there).
     const outdatedNotice = claudeNotice(outdatedCount(data.sessions), installedOf(daemonStatus)?.version, width, color);
-    // RL-58 T4: the aide line (setting `aide: line`); `t` turns it into the prompt.
+    // RL-59 T4: the aide line (setting `aide: line`); `t` turns it into the prompt.
     const aideLineOn = settings.aide === "line" && aide !== undefined && aideShown();
     const inLine = aideLineOn && prompt?.kind === "aide";
     const aideLine = !aide || !aideLineOn ? undefined : inLine && prompt ? renderAidePrompt(prompt.value, width, theme) : renderAideLine(aideLineState(aide, aideTurns, now), width, theme);
@@ -618,7 +618,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     paintFrame(frame.regions, t0);
   };
 
-  /** RL-58 T4: paint a layout's regions; one "main" region is a frame of lines (the stats corner on line 2). */
+  /** RL-59 T4: paint a layout's regions; one "main" region is a frame of lines (the stats corner on line 2). */
   const paintFrame = (regions: Region[], t0: number) => {
     const main = regions.length === 1 ? regions[0] : undefined;
     if (main?.name === "main") return paintLines([...main.lines], t0);
@@ -634,10 +634,10 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     screen.paint({ regions });
   };
 
-  /** RL-58 T1: the sessions the cursor moves through: display order, after the find. */
+  /** RL-59 T1: the sessions the cursor moves through: display order, after the find. */
   const visibleOrder = (): Session[] => findFilter(ordered(data.sessions), find);
 
-  /** RL-58 T1: paint a frame through the screen layer; with MESH_TUI_STATS=1, the stats corner on line 2. */
+  /** RL-59 T1: paint a frame through the screen layer; with MESH_TUI_STATS=1, the stats corner on line 2. */
   let buildMs = 0;
   const paintLines = (lines: string[], t0: number) => {
     buildMs = performance.now() - t0;
@@ -690,14 +690,14 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     }
   };
 
-  // ---------- RL-58 T2: events, seen / unread, bell, `i` ----------
+  // ---------- RL-59 T2: events, seen / unread, bell, `i` ----------
   const seenStore = new SeenStore({ stateDir: opts.stateDir, pid: process.pid });
   /** The idle sessions whose turn ended after you saw them (✓). */
   let unread: Set<string> = new Set();
   const bellWatch = new BellWatch();
-  /** RL-58 T3: the FOR YOU rows (built from the sources below; `opts.forYou` may set them instead). */
+  /** RL-59 T3: the FOR YOU rows (built from the sources below; `opts.forYou` may set them instead). */
   let forYou: ForYouRow[] = [];
-  /** RL-58 T3: the sources of FOR YOU besides offers and messages: the attention list (null: not read), the aide's proposals and notes. */
+  /** RL-59 T3: the sources of FOR YOU besides offers and messages: the attention list (null: not read), the aide's proposals and notes. */
   let attention: Attention[] | null = null;
   let fyProposals: AideProposal[] = [];
   let fyNotes: AideNotes | undefined;
@@ -708,7 +708,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   let forYouBased = false;
   const snoozeStore = new SnoozeStore({ stateDir: opts.stateDir, pid: process.pid });
   snoozeStore.load(Date.now());
-  /** RL-58 T3: the open FOR YOU item (its page, for a long proposal; the hold renewal), and the `v` pager. */
+  /** RL-59 T3: the open FOR YOU item (its page, for a long proposal; the hold renewal), and the `v` pager. */
   let opened: { key: string; page: number; timer?: NodeJS.Timeout | undefined; busy: boolean } | undefined;
   let pager: PagerState | undefined;
   /** The FOR YOU rows the find shows; the cursor goes through them, then the sessions. */
@@ -750,7 +750,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     if (i < 0) return undefined;
     return rows[i + 1]?.key ?? rows[i - 1]?.key ?? visibleOrder()[0]?.sid;
   };
-  /** RL-58 T3: build the FOR YOU rows from what was read; an open item that left closes with a note. */
+  /** RL-59 T3: build the FOR YOU rows from what was read; an open item that left closes with a note. */
   const rebuildForYou = () => {
     if (forYouExternal) return;
     // The aide's proposals and instructions only while the aide is on (RL-45: no aide, no aide items).
@@ -768,7 +768,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     requestDraw();
     if (forYouBased && bellWatch.forYouItems(forYou.map((x) => x.key), settings.bell)) ring();
   };
-  /** RL-58 T3: the attention list (`GET /local/read/attention?format=json`); an error or offline hub: none. */
+  /** RL-59 T3: the attention list (`GET /local/read/attention?format=json`); an error or offline hub: none. */
   const loadAttention = async () => {
     if (forYouExternal || typeof client.attention !== "function") return;
     try {
@@ -778,7 +778,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     }
     rebuildForYou();
   };
-  /** RL-58 T3: the aide's open proposals and pending instructions (FOR YOU rows); a daemon without them: none. */
+  /** RL-59 T3: the aide's open proposals and pending instructions (FOR YOU rows); a daemon without them: none. */
   const loadForYouAide = async () => {
     if (forYouExternal) return;
     if (typeof client.proposals === "function") {
@@ -797,7 +797,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     }
     rebuildForYou();
   };
-  /** RL-58 T3 fix: the aide line follows the aide session's own events (a turn ends through a hook, not an aide route). */
+  /** RL-59 T3 fix: the aide line follows the aide session's own events (a turn ends through a hook, not an aide route). */
   let aideReadQueued = false;
   const aideSoon = () => {
     if (aideReadQueued) return;
@@ -832,14 +832,14 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     if (full) seenStore.prune(data.sessions);
     unread = unreadSids(data.sessions, seenStore.map);
     if (bellWatch.sessions(data.sessions, settings.bell)) ring();
-    // RL-58 T3: undelivered messages are FOR YOU rows.
+    // RL-59 T3: undelivered messages are FOR YOU rows.
     if (forYou.some((r) => r.kind === "message") || data.messages.some((m) => m.state !== "pending" && m.state !== "delivered")) rebuildForYou();
   };
   const markSeen = (sids: Iterable<string>) => {
     if (seenStore.mark(sids, Date.now())) unread = unreadSids(data.sessions, seenStore.map);
   };
   /**
-   * RL-58 T3 hook: the FOR YOU items now (stable keys, see core/waiting.ts ForYouInput). `i` walks them
+   * RL-59 T3 hook: the FOR YOU items now (stable keys, see core/waiting.ts ForYouInput). `i` walks them
    * after the sessions that need you; with bell `for-you` a new key rings (the first call sets the base).
    */
   const setForYou = (items: ForYouRow[]) => {
@@ -847,7 +847,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     requestDraw();
     if (bellWatch.forYouItems(items.map((x) => x.key), settings.bell)) ring();
   };
-  /** RL-58 T3 hook: `i` landed on a FOR YOU item; T3 moves its cursor there. Until then: its label. */
+  /** RL-59 T3 hook: `i` landed on a FOR YOU item; T3 moves its cursor there. Until then: its label. */
   const showForYou = (e: Extract<WaitingEntry, { tier: "foryou" }>) => {
     closeOpened();
     selected = e.key;
@@ -905,7 +905,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       }
       data = withAideRole({ ...data, sessions });
       afterData(false);
-      // RL-58 T3: the aide session changed (a turn started or ended): the aide line reads the aide again.
+      // RL-59 T3: the aide session changed (a turn started or ended): the aide line reads the aide again.
       const changed = "session" in e ? e.session : undefined;
       if ((changed && isAide(changed)) || (aide?.sid !== undefined && sid === aide.sid)) aideSoon();
     } else if (e.type === "messages") {
@@ -920,15 +920,15 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     }
     requestDraw();
   };
-  // ---------- end RL-58 T2 data ----------
+  // ---------- end RL-59 T2 data ----------
 
-  /** RL-58 fix S4: set by the key loop: drop the keys typed while away (a jump, an attach) and reset the reader. */
+  /** RL-59 fix S4: set by the key loop: drop the keys typed while away (a jump, an attach) and reset the reader. */
   let dropTyped: (() => void) | undefined;
   const enter = () => {
     dropTyped?.();
     input.setRawMode(true);
     input.resume();
-    // RL-58 T1: mouse reports only with the setting on (off: a drag selects text).
+    // RL-59 T1: mouse reports only with the setting on (off: a drag selects text).
     out.write(mouseOn() ? ALT_ON + MOUSE_ON : ALT_ON);
     paused = false;
     // The alternate screen starts empty (or shows what another program left): paint all of it.
@@ -941,12 +941,12 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     previewPoll.stop();
     out.write(mouseOn() ? MOUSE_OFF + ALT_OFF : ALT_OFF);
     input.setRawMode(false);
-    // RL-58 fix S4: no key typed in another program (an attached session) reaches the TUI's queue.
+    // RL-59 fix S4: no key typed in another program (an attached session) reaches the TUI's queue.
     input.pause();
     dropTyped?.();
   };
 
-  /** RL-58 T3: one cursor over the FOR YOU rows, then the sessions (Band: from the band into the sessions). */
+  /** RL-59 T3: one cursor over the FOR YOU rows, then the sessions (Band: from the band into the sessions). */
   const move = (delta: number) => {
     const keys = cursorKeys();
     if (keys.length === 0) return;
@@ -959,7 +959,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     draw();
   };
 
-  /** The session under the cursor; RL-58 T1: only one the find shows. */
+  /** The session under the cursor; RL-59 T1: only one the find shows. */
   const current = () => (find?.trim() ? visibleOrder() : data.sessions).find((s) => s.sid === selected);
 
   const loadFleet = async () => {
@@ -1091,7 +1091,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       const wasOn = aide?.enabled !== false;
       aide = a;
       if (wasOn !== (a.enabled !== false)) rebuildForYou();
-      // RL-58 T4: the aide line reads the turns it names (once each).
+      // RL-59 T4: the aide line reads the turns it names (once each).
       if (settings.aide === "line") void aideTurns.sync(a).then((changed) => (changed ? draw() : undefined));
       return undefined;
     } catch (e) {
@@ -1148,9 +1148,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   return new Promise<number>((resolve) => {
     let timer: NodeJS.Timeout | undefined;
     let offersTimer: NodeJS.Timeout | undefined;
-    // ---------- RL-58 T2: the polls follow the event stream ----------
+    // ---------- RL-59 T2: the polls follow the event stream ----------
     let safetyTimer: NodeJS.Timeout | undefined;
-    /** RL-58 T3: the FOR YOU safety poll while the stream is down. */
+    /** RL-59 T3: the FOR YOU safety poll while the stream is down. */
     let forYouTimer: NodeJS.Timeout | undefined;
     let timersOn = false;
     /**
@@ -1165,7 +1165,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       timer = offersTimer = safetyTimer = forYouTimer = undefined;
       if (streamState === "open") {
         timer = setInterval(() => (loginPending ? void refresh() : requestDraw()), 1_000);
-        // RL-58 fix M2: the safety re-read also reads offers and the aide (an invalidation the daemon did not send).
+        // RL-59 fix M2: the safety re-read also reads offers and the aide (an invalidation the daemon did not send).
         safetyTimer = setInterval(() => {
           void refresh();
           void loadOffers();
@@ -1603,7 +1603,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       return draw();
     };
 
-    // ---------- RL-58 T3: decisions inside an opened FOR YOU item ----------
+    // ---------- RL-59 T3: decisions inside an opened FOR YOU item ----------
 
     /** After a decision: the row leaves at once (the cursor goes to the next one), then the source is read again. */
     const dropItem = (key: string) => {
@@ -1712,7 +1712,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       }
       draw();
     };
-    /** RL-58 T3 (v2 M2-M4): the keys of an opened item; only the ones it offers act. */
+    /** RL-59 T3 (v2 M2-M4): the keys of an opened item; only the ones it offers act. */
     const openedKey = async (key: string) => {
       const o = opened as NonNullable<typeof opened>;
       const item = itemOf(o.key);
@@ -1875,7 +1875,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           refilter(p, false);
         } else goUp(p);
       } else if (key === "\r") {
-        // RL-58 fix M1: the start runs beside the key queue (`starting` guards it), so Esc, N and Ctrl+C still work.
+        // RL-59 fix M1: the start runs beside the key queue (`starting` guards it), so Esc, N and Ctrl+C still work.
         if (row?.kind === "here") return void startNew(p.dir).catch(keyError);
         if (row?.kind === "folder") return void startNew(row.path).catch(keyError);
         if (row?.kind === "up") goUp(p);
@@ -1888,9 +1888,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       draw();
     };
 
-    // RL-58 WP1: a chunk is split into keys (a burst, a paste, a sequence split over two chunks), and the keys
+    // RL-59 WP1: a chunk is split into keys (a burst, a paste, a sequence split over two chunks), and the keys
     // run one at a time: a key never runs while the previous key's action still awaits.
-    /** RL-58 fix M1: an error of an action that runs beside the key queue goes to the status line. */
+    /** RL-59 fix M1: an error of an action that runs beside the key queue goes to the status line. */
     const keyError = (e: unknown) => {
       status = daemonErrorText(e);
       draw();
@@ -1910,7 +1910,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     );
     const keyReader = createKeyReader((keys) => {
       for (const k of keys) {
-        // RL-58 fix M1: Ctrl+C quits at once, past the keys still queued, unless a prompt, a confirm or a login takes it.
+        // RL-59 fix M1: Ctrl+C quits at once, past the keys still queued, unless a prompt, a confirm or a login takes it.
         if (k === "\x03" && !prompt && !confirm && !proposalConfirm && !loggingIn && !upgrading) {
           keyQueue.clear();
           quit();
@@ -1924,7 +1924,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       keyReader.reset();
       keyQueue.clear();
     };
-    /** RL-58 fix S1: a crash leaves no alternate screen, mouse reports or bracketed paste behind. */
+    /** RL-59 fix S1: a crash leaves no alternate screen, mouse reports or bracketed paste behind. */
     const restoreTerminal = () => {
       if (paused) return;
       try {
@@ -1934,7 +1934,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       }
     };
     process.once("exit", restoreTerminal);
-    /** RL-58 T1: a mouse report (only with the `mouse` setting on): on the list, a click selects, a click on the selected row jumps, the wheel moves. */
+    /** RL-59 T1: a mouse report (only with the `mouse` setting on): on the list, a click selects, a click on the selected row jumps, the wheel moves. */
     const onMouse = async (e: MouseEvent): Promise<void> => {
       if (!mouseOn() || prompt || confirm || proposalConfirm || picker || settingsPanel || keysHelp || newPanel || watch) return;
       if (aideOpen || offersOpen || machines || pulsesOpen || goals) return;
@@ -1951,7 +1951,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       }
       selected = sid;
       closeOpened();
-      // RL-58 T3: a FOR YOU row has a key, not a session.
+      // RL-59 T3: a FOR YOU row has a key, not a session.
       const hit = data.sessions.find((s) => s.sid === sid);
       onAide = hit !== undefined && groupOf(hit) === "AIDE";
       draw();
@@ -1963,7 +1963,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         if (e) await onMouse(e);
         return;
       }
-      // RL-58 T1: the `?` overlay takes its own keys; ?, q, Esc and ← close it.
+      // RL-59 T1: the `?` overlay takes its own keys; ?, q, Esc and ← close it.
       if (keysHelp) {
         const h = keysHelp;
         if (key === "?" || key === "q" || key === "\x1b" || key === "\x1b[D" || key === "\x1bOD") keysHelp = undefined;
@@ -1973,7 +1973,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         else return;
         return draw();
       }
-      // RL-58 T3: the `v` pager takes its own keys.
+      // RL-59 T3: the `v` pager takes its own keys.
       if (pager) {
         const p = pager;
         const page = Math.max(1, (out.rows ?? 30) - 5);
@@ -2034,7 +2034,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           }
           status = `killing ${c.who}…`;
           draw();
-          // RL-58 fix M1: the kill runs beside the key queue; the other keys stay live.
+          // RL-59 fix M1: the kill runs beside the key queue; the other keys stay live.
           void (async () => {
             try {
               const r = await client.kill(c.sid);
@@ -2046,13 +2046,13 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           })().catch(keyError);
           return;
         }
-        // RL-58 fix M1: a restart takes seconds; it runs beside the key queue (`restarting` guards it).
+        // RL-59 fix M1: a restart takes seconds; it runs beside the key queue (`restarting` guards it).
         if (c.kind === "upgrade") return void upgradeSession(c, key).catch(keyError);
         if (key === "\r") return await runUpgrade(c.kind);
         return draw();
       }
       if (prompt?.kind === "find") {
-        // RL-58 T1: the find filters while you type; ⏎ keeps it, Esc or Ctrl+C clears it, ↑↓ move.
+        // RL-59 T1: the find filters while you type; ⏎ keeps it, Esc or Ctrl+C clears it, ↑↓ move.
         if (key === "\r") {
           prompt = undefined;
           if (!find?.trim()) find = undefined;
@@ -2072,7 +2072,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         return draw();
       }
       if (prompt) {
-        // RL-58 T4: the aide line as the prompt: Esc or ← go back (the draft waits for the next t); ↑ your last question.
+        // RL-59 T4: the aide line as the prompt: Esc or ← go back (the draft waits for the next t); ↑ your last question.
         if (prompt.kind === "aide" && settings.aide === "line") {
           if (key === "\x1b" || key === "\x1b[D" || key === "\x1bOD") {
             aideDraft = prompt.value;
@@ -2089,7 +2089,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           const p = prompt;
           prompt = undefined;
           if (p.kind === "answer") {
-            // RL-58 T3: the answer to a hub question, sent through /local/act as you.
+            // RL-59 T3: the answer to a hub question, sent through /local/act as you.
             const item = itemOf(p.target);
             const text = p.value.trim();
             if (!item) status = "the question is gone; nothing was sent";
@@ -2119,7 +2119,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
             aideDraft = "";
             if (text) {
               lastAsked = text;
-              // RL-58 fix M1: the ask runs beside the key queue.
+              // RL-59 fix M1: the ask runs beside the key queue.
               void (async () => {
                 try {
                   const r = await client.aideAsk(text, "tui");
@@ -2134,7 +2134,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
             }
           } else if (p.value.trim()) {
             const value = p.value.trim();
-            // RL-58 fix M1: the say runs beside the key queue.
+            // RL-59 fix M1: the say runs beside the key queue.
             void (async () => {
               try {
                 const r = await client.say(p.target, value);
@@ -2180,7 +2180,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           picker = undefined;
           status = undefined;
         }
-        // RL-58 T1: a picker opened from the settings panel goes back to it.
+        // RL-59 T1: a picker opened from the settings panel goes back to it.
         if (!picker && pickerFromSettings) {
           pickerFromSettings = false;
           settingsPanel = { cursor: 0 };
@@ -2214,7 +2214,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         return draw();
       }
       if (newPanel) return await newPanelKey(newPanel, key);
-      // RL-58 T3: an opened FOR YOU item takes the keys it offers (y d s v; Esc ← q close).
+      // RL-59 T3: an opened FOR YOU item takes the keys it offers (y d s v; Esc ← q close).
       if (opened) return await openedKey(key);
       if (key === "\x12") return await ctrlR();
       // `l`, on every panel while the login notice offers it.
@@ -2225,7 +2225,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       if (key === "q" || key === "\x03") return quit();
       // RL-56 REQ-NS-1: `N` opens the new-session panel, on every panel.
       if (key === "N") return openNew();
-      // RL-58 T1: `?` shows every key, on every panel.
+      // RL-59 T1: `?` shows every key, on every panel.
       if (key === "?") {
         keysHelp = { top: 0 };
         return draw();
@@ -2272,7 +2272,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         return draw();
       }
       if (key === "o" && !offersOpen) {
-        // RL-58 T3 (v2 S11): `o` moves the cursor to the first offer in FOR YOU; `O` keeps the panel (debriefs, revert).
+        // RL-59 T3 (v2 S11): `o` moves the cursor to the first offer in FOR YOU; `O` keeps the panel (debriefs, revert).
         const first = visibleForYou().find((r) => r.kind === "offer");
         if (!first) {
           status = NO_OFFER_TEXT;
@@ -2407,14 +2407,14 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         return void refresh(true);
       }
       if (key === "w") {
-        // RL-58 T4: the next layout for this run (list → band → detail); `c` saves it.
+        // RL-59 T4: the next layout for this run (list → band → detail); `c` saves it.
         layout = nextLayout(layout, out.columns ?? 100);
         status = `layout: ${layout} for this run · c saves it`;
         screen.invalidate();
         return draw();
       }
       if (key === "c") {
-        // RL-58 T1: the settings panel (Columns opens the column picker).
+        // RL-59 T1: the settings panel (Columns opens the column picker).
         settingsPanel = { cursor: 0 };
         status = undefined;
         return draw();
@@ -2429,7 +2429,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         listTop = 0;
         return draw();
       }
-      // ---------- RL-58 T2: i (next that waits), Z (all read) ----------
+      // ---------- RL-59 T2: i (next that waits), Z (all read) ----------
       if (key === "i") return nextWaitingKey();
       if (key === "Z") {
         const n = unread.size;
@@ -2437,7 +2437,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         status = n ? `marked ${n} read` : "nothing unread";
         return draw();
       }
-      // RL-58 T3: a closed FOR YOU row: ⏎ or Space opens it, z snoozes it; no decision here (v2 M2).
+      // RL-59 T3: a closed FOR YOU row: ⏎ or Space opens it, z snoozes it; no decision here (v2 M2).
       const row = visibleForYou().find((r) => r.key === selected);
       if (row) {
         if (key === "\r" || key === " ") {
@@ -2464,7 +2464,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       const s = current();
       if (!s) return;
       if (key === "z") {
-        // RL-58 T2: mark this row's ✓ read (T3: on a FOR YOU item, z snoozes it).
+        // RL-59 T2: mark this row's ✓ read (T3: on a FOR YOU item, z snoozes it).
         const was = unread.has(s.sid);
         markSeen([s.sid]);
         status = was ? `marked read: ${whoOf(s)}` : `nothing unread: ${whoOf(s)}`;
@@ -2488,9 +2488,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         else {
           const r = await jump(target, opts.env, leave, enter);
           status = r.message || undefined;
-          // RL-58 T1: tmux switched panes; repaint all of it when this pane shows again.
+          // RL-59 T1: tmux switched panes; repaint all of it when this pane shows again.
           if (r.ok) screen.invalidate();
-          // RL-58 T2: a session you jumped to is seen.
+          // RL-59 T2: a session you jumped to is seen.
           if (r.ok) markSeen([target.sid]);
         }
         draw();
@@ -2550,7 +2550,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     enter();
     void refresh(true);
     void loadAide().then(draw);
-    // RL-58 T3: FOR YOU from every source; the first full load is the bell's baseline (no empty list first).
+    // RL-59 T3: FOR YOU from every source; the first full load is the bell's baseline (no empty list first).
     void Promise.allSettled([loadOffers(), loadAttention(), loadForYouAide()]).then(() => {
       if (forYouExternal || stopped) return;
       forYouBased = true;

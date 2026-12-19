@@ -96,7 +96,7 @@ export interface HubLinkDeps {
   onReplayed?(call: PendingCall, result: unknown): void;
   onRejected?(call: PendingCall, error: HubRpcError): void;
   /**
-   * RL-58 WP3: a hint from the hub's event stream: `hello` (connected, so earlier hints may be lost),
+   * RL-59 WP3: a hint from the hub's event stream: `hello` (connected, so earlier hints may be lost),
    * `changed` (something changed at the hub) or `wake` (after the inbox pull it asked for).
    */
   onStreamHint?(type: "hello" | "changed" | "wake"): void;
@@ -566,7 +566,7 @@ export class HubLink {
               const frame = buf.slice(0, i);
               buf = buf.slice(i + 2);
               if (/^event: wake$/m.test(frame)) await this.pullInbox();
-              // RL-58 WP3: forward the hint to the local event stream.
+              // RL-59 WP3: forward the hint to the local event stream.
               const hint = /^event: (hello|changed|wake)$/m.exec(frame)?.[1] as "hello" | "changed" | "wake" | undefined;
               if (hint) this.hint(hint);
             }
@@ -587,7 +587,7 @@ export class HubLink {
     this.streamAbort?.abort();
   }
 
-  /** RL-58 WP3: a hub stream hint to the daemon; its errors never break the stream. */
+  /** RL-59 WP3: a hub stream hint to the daemon; its errors never break the stream. */
   private hint(type: "hello" | "changed" | "wake"): void {
     try {
       this.deps.onStreamHint?.(type);

@@ -1043,23 +1043,23 @@ export interface Attention {
   question?: number | undefined;
   at: number;
   /**
-   * RL-58 WP4: stable while the item is the same: `<kind>:<goal|->:<step|->:<question|sid|->` (see
-   * `attentionKey`). Absent from a hub older than 0.1.79; a client then derives it with `attentionKey`.
+   * RL-59 WP4: stable while the item is the same: `<kind>:<goal|->:<step|->:<question|sid|->` (see
+   * `attentionKey`). Absent from a hub older than 0.1.80; a client then derives it with `attentionKey`.
    */
   key?: string | undefined;
-  /** RL-58 WP4: the plan version a plan approval is about (the newest pending plan). */
+  /** RL-59 WP4: the plan version a plan approval is about (the newest pending plan). */
   planVersion?: number | undefined;
-  /** RL-58 WP4: the one decision `POST /local/act` can take on this item, if any. */
+  /** RL-59 WP4: the one decision `POST /local/act` can take on this item, if any. */
   act?: AttentionAct | undefined;
-  /** RL-58 WP4: on a gate, the exact CLI line that rejects it (a reject needs the steps to reopen; not an act). */
+  /** RL-59 WP4: on a gate, the exact CLI line that rejects it (a reject needs the steps to reopen; not an act). */
   rejectCommand?: string | undefined;
 }
 
-/** RL-58 WP4: the decisions `POST /local/act` takes (an allowlist). */
+/** RL-59 WP4: the decisions `POST /local/act` takes (an allowlist). */
 export const ATTENTION_ACTS = ["approve-plan", "pass-gate", "resume-step", "answer-question"] as const;
 export type AttentionAct = (typeof ATTENTION_ACTS)[number];
 
-/** RL-58 WP4: the stable key of a personal attention item (the same rule as the team form's `key`). */
+/** RL-59 WP4: the stable key of a personal attention item (the same rule as the team form's `key`). */
 export function attentionKey(a: Pick<Attention, "kind" | "goal" | "step" | "sid" | "question">): string {
   const third = a.question !== undefined ? String(a.question) : a.kind === "needs_you" || a.kind === "stalled" ? (a.sid ?? "-") : "-";
   // A session's step can change while the session waits: the session is the item.
@@ -1067,7 +1067,7 @@ export function attentionKey(a: Pick<Attention, "kind" | "goal" | "step" | "sid"
   return `${a.kind}:${a.goal ?? "-"}:${step}:${third}`;
 }
 
-/** RL-58 WP4: the act an item allows (from its kind and ids, so an older hub's items work too). */
+/** RL-59 WP4: the act an item allows (from its kind and ids, so an older hub's items work too). */
 export function attentionAct(a: Pick<Attention, "kind" | "goal" | "step" | "question">): AttentionAct | undefined {
   if (a.kind === "approval") return a.step !== undefined ? "pass-gate" : a.goal !== undefined ? "approve-plan" : undefined;
   if ((a.kind === "failed" || a.kind === "parked") && a.step !== undefined) return "resume-step";
@@ -1075,14 +1075,14 @@ export function attentionAct(a: Pick<Attention, "kind" | "goal" | "step" | "ques
   return undefined;
 }
 
-/** RL-58 WP4: the CLI line that rejects gate `step`, reopening `reopen` (short or full ids). */
+/** RL-59 WP4: the CLI line that rejects gate `step`, reopening `reopen` (short or full ids). */
 export function gateRejectCommand(step: string, reopen: readonly string[]): string {
   const goal = step.includes(".") ? step.slice(0, step.indexOf(".")) : "";
   const short = reopen.map((r) => (goal && r.startsWith(`${goal}.`) ? r.slice(goal.length + 1) : r));
   return `mesh step reject ${step} --reopen ${short.length ? short.join(",") : "<steps>"} --comment "…"`;
 }
 
-// ---- RL-58 WP4: the body and replies of the daemon route `POST /local/act` (src/daemon/act.ts). ----
+// ---- RL-59 WP4: the body and replies of the daemon route `POST /local/act` (src/daemon/act.ts). ----
 
 /** The surfaces that may call `/local/act` (an allowlist; the CLI calls the hub itself). */
 export const ACT_SURFACES = ["tui"] as const;
@@ -1098,12 +1098,12 @@ export interface ActRequest {
   text?: string | undefined;
   surface: ActSurface;
   /**
-   * RL-58 F1 N7: one key per decision, made by the caller; a retry of the same decision sends the same
+   * RL-59 F1 N7: one key per decision, made by the caller; a retry of the same decision sends the same
    * key, and gets the first answer instead of deciding twice (8 to 128 of A-Z a-z 0-9 _ . : -).
    */
   idemKey?: string | undefined;
   /**
-   * RL-58 F1 N4: false: no read of the attention list after the act (`item` and `attention` are null);
+   * RL-59 F1 N4: false: no read of the attention list after the act (`item` and `attention` are null);
    * a caller that follows `/local/events` gets an `attention` invalidation instead. Default true.
    */
   reread?: boolean | undefined;

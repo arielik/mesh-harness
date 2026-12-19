@@ -1,4 +1,4 @@
-// RL-58 WP4: `POST /local/act`, the hub decisions a local surface (the TUI) may take through the
+// RL-59 WP4: `POST /local/act`, the hub decisions a local surface (the TUI) may take through the
 // daemon, as the daemon's hub login: approve a plan (the version seen), pass a gate, resume a failed
 // or parked step, answer a question. Before it commits, the daemon reads the item again from the hub
 // and refuses (409, with the fresh item) when it changed or went away. The caller never holds a hub
@@ -14,18 +14,18 @@ export interface ActDeps {
   /** A hub POST as the daemon's login, with an idempotency key. */
   post(path: string, body: unknown, idemKey: string): Promise<unknown>;
   log?(line: string): void;
-  /** RL-58 F1 N7: the answers of recent decisions by their idemKey (a retry gets the first answer). */
+  /** RL-59 F1 N7: the answers of recent decisions by their idemKey (a retry gets the first answer). */
   replies?: ActReplies;
   now?(): number;
 }
 
-/** RL-58 F1 N7: the form of a caller's idempotency key. */
+/** RL-59 F1 N7: the form of a caller's idempotency key. */
 export const ACT_IDEM_KEY = /^[A-Za-z0-9_.:-]{8,128}$/;
 
 type ActOutcome = { status: number; body: ActReply | ActRefusal };
 
 /**
- * RL-58 F1 N7: the outcome of each recent decision by its key, for `ttlMs`. A retry of a decision
+ * RL-59 F1 N7: the outcome of each recent decision by its key, for `ttlMs`. A retry of a decision
  * whose first try still runs waits for it; one that went through (or was refused) gets the same
  * answer, since the item is gone from the hub by then and a second read would say "gone". A try that
  * threw (no hub) is forgotten, so a retry runs again (the hub's idempotency key covers a try that
@@ -151,13 +151,13 @@ async function decide(req: ActRequest, deps: ActDeps): Promise<ActOutcome> {
   const call = hubCall(req, item);
   let result: unknown;
   try {
-    // RL-58 F1 N7: the caller's key, so the hub answers a repeat with the first answer.
+    // RL-59 F1 N7: the caller's key, so the hub answers a repeat with the first answer.
     result = await deps.post(call.path, call.body, req.idemKey ? `act:${req.action}:${req.idemKey}` : randomUUID());
   } catch (e) {
     throw readError(e);
   }
   deps.log?.(`act: ${req.action} ${req.key}${req.planVersion !== undefined ? ` v${req.planVersion}` : ""} (${req.surface})`);
-  // RL-58 F1 N4: `reread: false` saves the second read of the hub's attention (the event stream says it changed).
+  // RL-59 F1 N4: `reread: false` saves the second read of the hub's attention (the event stream says it changed).
   const after = req.reread === false ? null : await deps.attention().catch(() => null);
   return { status: 200, body: { ok: true, action: req.action, key: req.key, result, item: after?.find((a) => keyOf(a) === req.key) ?? null, attention: after } };
 }

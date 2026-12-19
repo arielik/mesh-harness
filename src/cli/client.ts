@@ -239,19 +239,19 @@ export class DaemonClient {
     return (await this.call("GET", `/local/activity?${p.toString()}`)) as RunActivityView;
   }
 
-  // ----- RL-58 WP7: the read views of the Detail layout (src/daemon/views.ts). -----
+  // ----- RL-59 WP7: the read views of the Detail layout (src/daemon/views.ts). -----
 
-  /** RL-58 WP7: recent events that concern you (scope "mine"), newest first, at most 50; the daemon caches the hub part 30 s. */
+  /** RL-59 WP7: recent events that concern you (scope "mine"), newest first, at most 50; the daemon caches the hub part 30 s. */
   async activityFeed(): Promise<ActivityFeedView> {
     return (await this.call("GET", "/local/views/activity")) as ActivityFeedView;
   }
 
-  /** RL-58 WP7: the last `lines` (1 to 200, default 20) lines of a session's tmux pane, SGR colour kept. */
+  /** RL-59 WP7: the last `lines` (1 to 200, default 20) lines of a session's tmux pane, SGR colour kept. */
   async preview(sid: string, lines = 20): Promise<PreviewView> {
     return (await this.call("GET", `/local/views/preview?${new URLSearchParams({ sid, lines: String(lines) }).toString()}`)) as PreviewView;
   }
 
-  // ----- RL-58 WP7 end -----
+  // ----- RL-59 WP7 end -----
 
   // ----- RL-45 begin (docs/specs/RL-45.md REQ-TU-1): the aide routes. -----
   // `aide`, `aideNotes` and `instructionDecide` are RL-44 routes (REQ-AD-13, REQ-AD-15), checked with
@@ -345,7 +345,7 @@ export class DaemonClient {
     return this.parsed(InSessionReply, await this.call("GET", `/local/in-session?pid=${encodeURIComponent(String(pid))}`), "/local/in-session");
   }
 
-  // ---------- RL-58 WP3 GET /local/events ----------
+  // ---------- RL-59 WP3 GET /local/events ----------
   /**
    * Follow the daemon's event stream: `onEvent` gets `hello` (a full snapshot; replace all state),
    * then changes in `rev` order. Reconnects with backoff after a dropped stream, a daemon restart, a
@@ -356,9 +356,9 @@ export class DaemonClient {
   events(onEvent: (e: LocalEvent) => void, opts: EventsOptions = {}): EventsHandle {
     return followEvents(this.base, this.key, onEvent, opts);
   }
-  // ---------- end RL-58 WP3 ----------
+  // ---------- end RL-59 WP3 ----------
 
-  // ----- RL-58 WP4: the attention list and `POST /local/act` (hub decisions through the daemon). -----
+  // ----- RL-59 WP4: the attention list and `POST /local/act` (hub decisions through the daemon). -----
 
   /** The personal attention list (`GET /local/read/attention?format=json`); null when the hub is offline. */
   async attention(): Promise<Attention[] | null> {
@@ -374,7 +374,7 @@ export class DaemonClient {
    */
   async act(body: ActBody): Promise<ActResult> {
     try {
-      // RL-58 F1 N7: one key per decision; a caller that retries passes the same `idemKey`.
+      // RL-59 F1 N7: one key per decision; a caller that retries passes the same `idemKey`.
       const idemKey = body.idemKey ?? randomUUID();
       return (await this.call("POST", "/local/act", { ...body, idemKey, surface: body.surface ?? "tui" }, DECIDE_TIMEOUT_MS)) as ActResult;
     } catch (e) {
@@ -384,19 +384,19 @@ export class DaemonClient {
   }
 }
 
-/** RL-58 WP4: the body of `DaemonClient.act` (`surface` defaults to `tui`). */
+/** RL-59 WP4: the body of `DaemonClient.act` (`surface` defaults to `tui`). */
 export interface ActBody {
   action: AttentionAct;
   key: string;
   planVersion?: number | undefined;
   text?: string | undefined;
   surface?: "tui" | undefined;
-  /** RL-58 F1 N7: the decision's idempotency key (made here when absent); a retry passes the same one. */
+  /** RL-59 F1 N7: the decision's idempotency key (made here when absent); a retry passes the same one. */
   idemKey?: string | undefined;
-  /** RL-58 F1 N4: false: the daemon does not read the attention list again after the act. */
+  /** RL-59 F1 N4: false: the daemon does not read the attention list again after the act. */
   reread?: boolean | undefined;
 }
-/** RL-58 WP4: what `DaemonClient.act` resolves. */
+/** RL-59 WP4: what `DaemonClient.act` resolves. */
 export type ActResult = (ActReply & { ok: true }) | (ActRefusal & { ok: false; status: number });
 
 /** RL-46 REQ-TP-1: a proposal as the routes give it (the `Proposal` of REQ-PR-1; unknown keys are left out). */
@@ -561,7 +561,7 @@ export interface DaemonStatus {
   claude?: { version: string; remoteControl: boolean };
 }
 
-// ---------- RL-58 WP3: the event stream client ----------
+// ---------- RL-59 WP3: the event stream client ----------
 
 /** `connecting`, `open` (a hello arrived), `down` (waiting to reconnect), `busy` (429), `unsupported` (404, final), `closed` (final). */
 export type EventsState = "connecting" | "open" | "down" | "busy" | "unsupported" | "closed";

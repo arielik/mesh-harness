@@ -68,7 +68,7 @@ export async function aideCommand(args: readonly string[], deps: AideDeps): Prom
   if (sub === "log") return await logSub(args.slice(1), deps);
   if (sub === "status") return await statusSub(args.slice(1), deps);
   if (sub === "notes") return await notesSub(args.slice(1), deps);
-  // Loaded only here: it brings the MCP client SDK, which no other local command needs (RL-58 WP2).
+  // Loaded only here: it brings the MCP client SDK, which no other local command needs (RL-59 WP2).
   if (sub === "pack") return await (await import("./aide-pack-commands.ts")).packCommand(args.slice(1), deps);
   return await launch(args, deps);
 }

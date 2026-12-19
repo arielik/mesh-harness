@@ -1,4 +1,4 @@
-// RL-58 WP2: what `mesh` does before it loads a command. This file is imported by src/main.ts before
+// RL-59 WP2: what `mesh` does before it loads a command. This file is imported by src/main.ts before
 // anything else, so it may import only node: built-ins and other files that do the same (no zod, no
 // protocol barrel): every import here is paid by every `mesh` command, `mesh --version` included.
 

@@ -1,4 +1,4 @@
-// RL-58 WP3: the local event stream `GET /local/events` and `DaemonClient.events`. A real daemon on
+// RL-59 WP3: the local event stream `GET /local/events` and `DaemonClient.events`. A real daemon on
 // a free port with an in-memory store; hooks go in through `handleHook`, the hub (when there is
 // one) is a fake behind `deps.fetch` whose `/v1/stream` the test writes to.
 
@@ -141,8 +141,8 @@ async function raw(port: number, ms: number): Promise<{ status: number; text: st
   return { status: 200, text, body: undefined };
 }
 
-describe("RL-58 WP3: GET /local/events", () => {
-  it("test_RL58_EV1_hello_then_upserts_in_rev_order", async () => {
+describe("RL-59 WP3: GET /local/events", () => {
+  it("test_RL59_EV1_hello_then_upserts_in_rev_order", async () => {
     const { daemon, port } = await daemonWith();
     hook(daemon, "SessionStart", 101);
     const f = follow(port);
@@ -168,7 +168,7 @@ describe("RL-58 WP3: GET /local/events", () => {
     expect("session" in work && work.session).toEqual(listed);
   });
 
-  it("test_RL58_EV2_a_burst_of_hooks_is_one_session_event", async () => {
+  it("test_RL59_EV2_a_burst_of_hooks_is_one_session_event", async () => {
     const { daemon, port } = await daemonWith({ events: { coalesceMs: 40 } });
     hook(daemon, "SessionStart", 201);
     const f = follow(port);
@@ -181,7 +181,7 @@ describe("RL-58 WP3: GET /local/events", () => {
     expect("session" in s[0]! && s[0].session.state).toBe("idle");
   });
 
-  it("test_RL58_EV3_messages_and_removal", async () => {
+  it("test_RL59_EV3_messages_and_removal", async () => {
     const { daemon, port } = await daemonWith();
     hook(daemon, "SessionStart", 301);
     const f = follow(port);
@@ -196,7 +196,7 @@ describe("RL-58 WP3: GET /local/events", () => {
     await until(() => f.of("session").some((e) => "session" in e && e.session.state === "ended"));
   });
 
-  it("test_RL58_EV4_client_cap_answers_429", async () => {
+  it("test_RL59_EV4_client_cap_answers_429", async () => {
     const { port } = await daemonWith({ events: { maxClients: 2 } });
     const a = follow(port);
     const b = follow(port);
@@ -211,7 +211,7 @@ describe("RL-58 WP3: GET /local/events", () => {
     await until(() => c.of("hello").length === 1);
   });
 
-  it("test_RL58_EV5_heartbeat_comment", async () => {
+  it("test_RL59_EV5_heartbeat_comment", async () => {
     const { port } = await daemonWith({ events: { heartbeatMs: 40 } });
     const r = await raw(port, 200);
     const { frames } = sseFrames(r.text);
@@ -219,7 +219,7 @@ describe("RL-58 WP3: GET /local/events", () => {
     expect(frames.filter((x) => x.comment).length).toBeGreaterThanOrEqual(2);
   });
 
-  it("test_RL58_EV6_idle_daemon_sends_only_heartbeats", async () => {
+  it("test_RL59_EV6_idle_daemon_sends_only_heartbeats", async () => {
     const { daemon, port } = await daemonWith({ events: { heartbeatMs: 50, sweepMs: 20 } });
     hook(daemon, "SessionStart", 601);
     const r = await raw(port, 400);
@@ -229,7 +229,7 @@ describe("RL-58 WP3: GET /local/events", () => {
     expect(frames.length).toBeGreaterThanOrEqual(4);
   });
 
-  it("test_RL58_EV7_reconnect_after_daemon_restart_takes_a_new_hello", async () => {
+  it("test_RL59_EV7_reconnect_after_daemon_restart_takes_a_new_hello", async () => {
     const first = await daemonWith();
     const port = first.port;
     hook(first.daemon, "SessionStart", 701);
@@ -246,7 +246,7 @@ describe("RL-58 WP3: GET /local/events", () => {
     expect(f.h.state).toBe("open");
   });
 
-  it("test_RL58_EV8_hub_changed_is_forwarded_as_invalidations", async () => {
+  it("test_RL59_EV8_hub_changed_is_forwarded_as_invalidations", async () => {
     const hub: Hub = { write: () => undefined, connected: 0 };
     const { port } = await daemonWith({ hub });
     await until(() => hub.connected === 1);
@@ -263,7 +263,7 @@ describe("RL-58 WP3: GET /local/events", () => {
     await until(() => f.of("invalidate").some((e) => e.what.includes("offers")));
   });
 
-  it("test_RL58_EV9_old_daemon_404_reports_unsupported", async () => {
+  it("test_RL59_EV9_old_daemon_404_reports_unsupported", async () => {
     let hits = 0;
     const srv: Server = createServer((_req, res) => {
       hits++;
@@ -280,7 +280,7 @@ describe("RL-58 WP3: GET /local/events", () => {
     expect(f.h.state).toBe("unsupported");
   });
 
-  it("test_RL58_EV10_rev_gap_reconnects", async () => {
+  it("test_RL59_EV10_rev_gap_reconnects", async () => {
     let n = 0;
     const snap = { sessions: [], messages: [] };
     const srv: Server = createServer((_req, res) => {
@@ -301,7 +301,7 @@ describe("RL-58 WP3: GET /local/events", () => {
     expect(f.states.find((s) => s.state === "down")?.detail).toMatch(/rev gap/);
   });
 
-  it("test_RL58_EV11_silence_reconnects", async () => {
+  it("test_RL59_EV11_silence_reconnects", async () => {
     let n = 0;
     const srv: Server = createServer((_req, res) => {
       n++;
@@ -319,7 +319,7 @@ describe("RL-58 WP3: GET /local/events", () => {
     expect(f.states.find((s) => s.state === "down")?.detail).toMatch(/no event or heartbeat/);
   });
 
-  it("test_RL58_EV12_sse_frames_split_across_chunks", () => {
+  it("test_RL59_EV12_sse_frames_split_across_chunks", () => {
     const a = sseFrames("event: session\ndata: {\"rev\"");
     expect(a.frames).toEqual([]);
     const b = sseFrames(a.rest + ":1}\r\n\r\n: ping\n\n");

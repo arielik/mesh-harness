@@ -1,4 +1,4 @@
-// RL-58 T1: the screen layer in the TUI's draw path, the viewport, the `?` overlay, `/` find, CTX percent, the
+// RL-59 T1: the screen layer in the TUI's draw path, the viewport, the `?` overlay, `/` find, CTX percent, the
 // settings panel and tui.json, the theme, the mouse setting, the stats corner and the frame budget.
 // Driven through `runTui` with a fake terminal (a small VT screen reads what it shows) and a fake DaemonClient.
 
@@ -142,8 +142,8 @@ async function start(sessions: Session[], o: Partial<TuiOptions> = {}, size: [nu
   };
 }
 
-describe("RL-58 T1 screen layer and viewport", () => {
-  it("test_RL58_T1_zero_bytes_on_unchanged_frame through the real draw path", async () => {
+describe("RL-59 T1 screen layer and viewport", () => {
+  it("test_RL59_T1_zero_bytes_on_unchanged_frame through the real draw path", async () => {
     const s = await start([sess(1), sess(2), sess(3, { state: "needs_you" })]);
     await sleep(1_100);
     const before = s.t.frames.length;
@@ -164,7 +164,7 @@ describe("RL-58 T1 screen layer and viewport", () => {
     expect(moved).not.toContain("\x1b[2J");
   }, 10_000);
 
-  it("test_RL58_T1_viewport_follows_cursor: j moves past the bottom, the list scrolls with ↑/↓ markers", async () => {
+  it("test_RL59_T1_viewport_follows_cursor: j moves past the bottom, the list scrolls with ↑/↓ markers", async () => {
     const list = Array.from({ length: 40 }, (_, i) => sess(i + 1));
     const s = await start(list, {}, [100, 20]);
     const first = s.t.screen();
@@ -186,7 +186,7 @@ describe("RL-58 T1 screen layer and viewport", () => {
     expect(up).toContain("IDLE (40)");
   });
 
-  it("test_RL58_T1_viewport (pure): moves as little as it can, keeps the head with the first row", () => {
+  it("test_RL59_T1_viewport (pure): moves as little as it can, keeps the head with the first row", () => {
     expect(viewport(5, 4, 10)).toEqual({ top: 0, shown: 5, above: 0, below: 0 });
     const a = viewport(100, 0, 10);
     expect(a).toEqual({ top: 0, shown: 9, above: 0, below: 91 });
@@ -203,7 +203,7 @@ describe("RL-58 T1 screen layer and viewport", () => {
     expect(viewport(100, 50, 10, 60, 1).top).toBe(49);
   });
 
-  it("test_RL58_T1_render_budget_200_sessions: the frame builds in under 2 ms; only visible rows are built", () => {
+  it("test_RL59_T1_render_budget_200_sessions: the frame builds in under 2 ms; only visible rows are built", () => {
     const list = Array.from({ length: 200 }, (_, i) => sess(i + 1, { state: i % 7 === 0 ? "needs_you" : i % 5 === 0 ? "working" : "idle", ctxTokens: 1000 * i }));
     const theme = createTheme({ COLORTERM: "truecolor" });
     const view = { sessions: list, messages: [], now: NOW, width: 140, height: 40, header: "mesh", color: true, theme, selected: "s150" };
@@ -219,8 +219,8 @@ describe("RL-58 T1 screen layer and viewport", () => {
   });
 });
 
-describe("RL-58 T1 keys: ? overlay, hint line, find, Esc alternatives", () => {
-  it("test_RL58_T1_keys_overlay: ? lists every key; ?, q, Esc and ← close it; q does not quit there", async () => {
+describe("RL-59 T1 keys: ? overlay, hint line, find, Esc alternatives", () => {
+  it("test_RL59_T1_keys_overlay: ? lists every key; ?, q, Esc and ← close it; q does not quit there", async () => {
     const s = await start([sess(1)]);
     await s.t.press("?");
     const shown = s.t.screen();
@@ -244,7 +244,7 @@ describe("RL-58 T1 keys: ? overlay, hint line, find, Esc alternatives", () => {
     expect(endedBeforeStop).toBe(false);
   });
 
-  it("test_RL58_T1_keys_overlay (render): fits the width and scrolls on a short terminal", () => {
+  it("test_RL59_T1_keys_overlay (render): fits the width and scrolls on a short terminal", () => {
     for (const w of [60, 100, 140]) for (const l of renderKeys({ width: w, height: 30, header: "mesh", color: false })) expect(l.length).toBeLessThanOrEqual(w);
     const short = renderKeys({ width: 80, height: 8, header: "mesh", color: false });
     expect(short).toHaveLength(8);
@@ -252,7 +252,7 @@ describe("RL-58 T1 keys: ? overlay, hint line, find, Esc alternatives", () => {
     expect(keyLines(100).join("\n")).toContain("MOVE");
   });
 
-  it("test_RL58_T1_hint_line: never drops ? and q; shows j k when there is room", () => {
+  it("test_RL59_T1_hint_line: never drops ? and q; shows j k when there is room", () => {
     for (const w of [20, 40, 80, 100, 200]) {
       const h = hintLine(listHints({}), w);
       expect(h.endsWith(HINT_TAIL)).toBe(true);
@@ -262,7 +262,7 @@ describe("RL-58 T1 keys: ? overlay, hint line, find, Esc alternatives", () => {
     expect(hintLine(listHints({ killKey: true }), 60)).toMatch(/^x kill · /);
   });
 
-  it("test_RL58_T1_find: / filters by name, repo, step and label; ⏎ keeps it; Esc or ← clears", async () => {
+  it("test_RL59_T1_find: / filters by name, repo, step and label; ⏎ keeps it; Esc or ← clears", async () => {
     const list = [sess(1, { name: "auth-fix" }), sess(2, { name: "docs", repo: { id: "r-api", name: "api-server" } }), sess(3, { name: "etl", step: "G12.api" }), sess(4, { name: "ui", labels: ["apiwork"] }), sess(5, { name: "notes" })];
     const s = await start(list);
     await s.t.press("/", "a", "p", "i");
@@ -293,8 +293,8 @@ describe("RL-58 T1 keys: ? overlay, hint line, find, Esc alternatives", () => {
   });
 });
 
-describe("RL-58 T1 CTX percent", () => {
-  it("test_RL58_T1_ctx_percent_colours_and_the_1M_rule", () => {
+describe("RL-59 T1 CTX percent", () => {
+  it("test_RL59_T1_ctx_percent_colours_and_the_1M_rule", () => {
     expect(ctxWindowOf({ ctxTokens: 150_000 })).toBe(200_000);
     expect(ctxWindowOf({ ctxTokens: 200_001 })).toBe(1_000_000);
     expect(ctxPercent({ ctxTokens: 100_000 })).toBe(50);
@@ -320,8 +320,8 @@ describe("RL-58 T1 CTX percent", () => {
   });
 });
 
-describe("RL-58 T1 settings", () => {
-  it("test_RL58_T1_settings_save_keeps_other_keys", () => {
+describe("RL-59 T1 settings", () => {
+  it("test_RL59_T1_settings_save_keeps_other_keys", () => {
     const dir = mkdtempSync(join(tmpdir(), "mesh-t1-"));
     try {
       writeFileSync(join(dir, "tui.json"), JSON.stringify({ escapeTimeHintShown: true, columns: ["name", "status"], mouse: "on", ctxWindow: { "opus-x": 1_000_000, bad: "x" } }));
@@ -344,7 +344,7 @@ describe("RL-58 T1 settings", () => {
     expect(() => layoutFor("side", {}, "auto")).toThrow(/layouts: auto, list, band, detail/);
   });
 
-  it("test_RL58_T1_settings_panel: c opens five settings; a change saves at once; Columns opens the picker and comes back", async () => {
+  it("test_RL59_T1_settings_panel: c opens five settings; a change saves at once; Columns opens the picker and comes back", async () => {
     const saved: SavedSetting[] = [];
     const s = await start([sess(1, { ctxTokens: 92_000 })], { saveSettings: (x) => saved.push(x) });
     const before = s.t.screen();
@@ -370,7 +370,7 @@ describe("RL-58 T1 settings", () => {
     expect(list).not.toContain("SETTINGS");
   });
 
-  it("test_RL58_T1_settings_panel (render and keys)", () => {
+  it("test_RL59_T1_settings_panel (render and keys)", () => {
     const p = { cursor: 0 };
     const lines = renderSettings(p, DEFAULT_SETTINGS, { width: 100, height: 20, header: "mesh", color: false, layoutNote: "note" });
     expect(lines).toHaveLength(20);
@@ -383,8 +383,8 @@ describe("RL-58 T1 settings", () => {
   });
 });
 
-describe("RL-58 T1 mouse, theme and stats", () => {
-  it("test_RL58_T1_mouse_off_by_default: no mouse mode, a report does nothing", async () => {
+describe("RL-59 T1 mouse, theme and stats", () => {
+  it("test_RL59_T1_mouse_off_by_default: no mouse mode, a report does nothing", async () => {
     const s = await start([sess(1), sess(2)]);
     await s.t.press("\x1b[<0;10;5M");
     const screen = s.t.screen();
@@ -394,7 +394,7 @@ describe("RL-58 T1 mouse, theme and stats", () => {
     expect(screen).toContain("› ○ sess1");
   });
 
-  it("test_RL58_T1_mouse_on: click selects, click again jumps, wheel moves; off again on exit", async () => {
+  it("test_RL59_T1_mouse_on: click selects, click again jumps, wheel moves; off again on exit", async () => {
     const list = [sess(1), sess(2), sess(3)];
     const s = await start(list, { settings: { mouse: "on" } });
     const rows = s.t.screen().split("\n");
@@ -415,7 +415,7 @@ describe("RL-58 T1 mouse, theme and stats", () => {
     expect(wheel).toContain("› ○ sess1");
   });
 
-  it("test_RL58_T1_theme: tinted selection, no inverse video; NO_COLOR and MESH_TUI_ASCII", async () => {
+  it("test_RL59_T1_theme: tinted selection, no inverse video; NO_COLOR and MESH_TUI_ASCII", async () => {
     const s = await start([sess(1), sess(2, { state: "needs_you" })], { env: { COLORTERM: "truecolor" } });
     const all = s.t.frames.join("");
     await s.stop();
@@ -426,7 +426,7 @@ describe("RL-58 T1 mouse, theme and stats", () => {
     expect(ascii).not.toContain("\x1b[");
   });
 
-  it("test_RL58_T1_stats_corner: MESH_TUI_STATS=1 shows paint time and bytes per frame", async () => {
+  it("test_RL59_T1_stats_corner: MESH_TUI_STATS=1 shows paint time and bytes per frame", async () => {
     const s = await start([sess(1)], { env: { MESH_TUI_STATS: "1" } });
     await s.t.press("j");
     const line = s.t.line(1);

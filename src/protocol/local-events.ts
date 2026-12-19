@@ -2,7 +2,7 @@ import { z } from "zod";
 import { Message, Session, SessionsResponse } from "./session.ts";
 
 /**
- * RL-58 WP3: the local event stream, `GET /local/events` (Server-Sent Events). A client takes the
+ * RL-59 WP3: the local event stream, `GET /local/events` (Server-Sent Events). A client takes the
  * `hello` snapshot, then applies the changes in order. Every event carries `rev`, one counter of the
  * daemon: after `hello` each event's `rev` is the one before plus one. A jump in `rev`, a new
  * `bootId` or a dropped stream is a gap: the client reconnects and takes a new `hello`.

@@ -1,9 +1,9 @@
 /**
- * RL-58 T1: the TUI settings (docs/analysis/2026-12-19-tui-redesign-v2.md section 4). Five are in the `c` panel
+ * RL-59 T1: the TUI settings (docs/analysis/2026-12-19-tui-redesign-v2.md section 4). Five are in the `c` panel
  * (columns, ctx, layout, aide, bell); two are in the file only (`mouse`, `ctxWindow`). All live in
  * ~/.config/mesh/tui.json next to keys other code keeps there (the escape-time hint); a save keeps them.
  *
- * RL-58 T4 draws every `layout` (layouts.ts) and the `aide` line (aideline.ts); `bell` rings since RL-58 T2 (bell.ts).
+ * RL-59 T4 draws every `layout` (layouts.ts) and the `aide` line (aideline.ts); `bell` rings since RL-59 T2 (bell.ts).
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -136,7 +136,7 @@ export function settingsKey(p: SettingsPanel, s: TuiSettings, key: string): Sett
   else if (key === "\x1b[B" || key === "\x1bOB" || key === "j") p.cursor = Math.min(SETTING_ROWS.length - 1, p.cursor + 1);
   else if (key === "\x1b" || key === "q" || key === "c" || key === "\x03") return { kind: "close" };
   else if (key === "\r" && row === "columns") return { kind: "columns" };
-  // RL-58 T4: ⏎ on Layout saves the layout shown (the one `w` chose for this run).
+  // RL-59 T4: ⏎ on Layout saves the layout shown (the one `w` chose for this run).
   else if (key === "\r" && row === "layout") return { kind: "set", change: { layout: s.layout } };
   else if (key === " " || key === "\r" || key === "\x1b[C" || key === "\x1bOC") {
     const change = cycleSetting(s, row, 1);

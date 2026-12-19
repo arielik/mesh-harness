@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// RL-58 WP2: checks on the built package (run after `pnpm build`; CI runs it). In throwaway folders only.
+// RL-59 WP2: checks on the built package (run after `pnpm build`; CI runs it). In throwaway folders only.
 // 1. `dist/main.mjs --version` works and starts under a generous budget (median of 9).
 // 2. Module-load probe: `mesh ls` loads no chunk holding the hub, the daemon, the store, the MCP SDK or
 //    OIDC (chunks are recognised by the source comments the bundler writes in them).

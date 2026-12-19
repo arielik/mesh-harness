@@ -1,5 +1,5 @@
 /**
- * RL-58 T3: the FOR YOU rows and their decisions (docs/analysis/2026-12-19-tui-redesign-v2.md M2-M4, M6, S10,
+ * RL-59 T3: the FOR YOU rows and their decisions (docs/analysis/2026-12-19-tui-redesign-v2.md M2-M4, M6, S10,
  * S11; build steps 4, 4b and 6).
  *
  * FOR YOU = what waits on you that is not a session row: plan approvals and gates, hub questions, failed,
@@ -140,7 +140,7 @@ function sortRows(rows: ForYouItem[]): ForYouItem[] {
   return rows.sort((a, b) => (RANK[a.kind ?? ""] ?? 9) - (RANK[b.kind ?? ""] ?? 9) || (a.at ?? 0) - (b.at ?? 0) || a.key.localeCompare(b.key));
 }
 
-/** RL-58 T3: every FOR YOU row, one per key, in order; snoozed rows left out (counted). Pure. */
+/** RL-59 T3: every FOR YOU row, one per key, in order; snoozed rows left out (counted). Pure. */
 export function buildForYou(s: ForYouSources): { rows: ForYouItem[]; snoozed: number } {
   const rows: ForYouItem[] = [];
   const debriefSteps = new Set((s.debriefs ?? []).map((d) => d.step));
@@ -193,7 +193,7 @@ export function gateReject(a: Attention): string {
   return a.rejectCommand ?? gateRejectCommand(a.step ?? "", []);
 }
 
-/** RL-58 T3: what `y`, `d` and `s` do inside an opened item. */
+/** RL-59 T3: what `y`, `d` and `s` do inside an opened item. */
 export function itemKeys(item: ForYouItem): ItemKeys {
   const src = item.src;
   if (src.type === "attention") {
@@ -230,7 +230,7 @@ export function itemPages(item: ForYouItem, width: number): number {
 
 export const OPEN_INDENT = "      ";
 
-/** RL-58 T3: the hint line of an opened item: only the keys it offers. */
+/** RL-59 T3: the hint line of an opened item: only the keys it offers. */
 export function openHints(item: ForYouItem, page: number, pages: number): string {
   const k = itemKeys(item);
   const more = page < pages - 1 ? [`⏎ more (page ${page + 1} of ${pages})`] : [];
@@ -238,7 +238,7 @@ export function openHints(item: ForYouItem, page: number, pages: number): string
 }
 
 /**
- * RL-58 T3: the lines of an opened item, under its row (List, Band) or in the panel (Detail): the full text,
+ * RL-59 T3: the lines of an opened item, under its row (List, Band) or in the panel (Detail): the full text,
  * the facts, then what each key does. A long proposal shows one page; `y` is refused until its last page.
  */
 export function openLines(item: ForYouItem, width: number, page = 0, now = 0): string[] {
@@ -272,7 +272,7 @@ export function openLines(item: ForYouItem, width: number, page = 0, now = 0): s
   return out;
 }
 
-/** RL-58 T3: the status line after an act (pure, so each refusal is testable). `fresh`: the item to show instead. */
+/** RL-59 T3: the status line after an act (pure, so each refusal is testable). `fresh`: the item to show instead. */
 export function actOutcome(r: ActResult, item: ForYouItem): { status: string; drop: boolean; fresh?: Attention | undefined } {
   const a = item.src.type === "attention" ? item.src.item : undefined;
   const name = item.name ?? item.key;
@@ -306,7 +306,7 @@ export interface PagerState {
 
 export const PAGER_FOOTER = "↑↓ j k PgUp PgDn scroll · v Esc q or ← closes";
 
-/** RL-58 T3: the full text of an item (`v`): a title, the lines from `top`, a footer. Exactly `height` lines. */
+/** RL-59 T3: the full text of an item (`v`): a title, the lines from `top`, a footer. Exactly `height` lines. */
 export function renderPager(p: PagerState, v: { width: number; height: number; header: string; color: boolean; theme?: Theme | undefined; status?: string | undefined }): string[] {
   const th = themeOf(v);
   const fit = (t: string) => (textWidth(t) <= v.width ? t : cell(t, v.width).trimEnd());
@@ -332,7 +332,7 @@ export const SNOOZE_FILE = "tui-snooze.json";
 /** `z` on a FOR YOU row hides it this long (v2: fixed, not a setting). */
 export const SNOOZE_MS = 60 * 60_000;
 
-/** RL-58 T3: the snoozed FOR YOU keys of this TUI (key -> until), kept in <stateDir>/tui-snooze.json. */
+/** RL-59 T3: the snoozed FOR YOU keys of this TUI (key -> until), kept in <stateDir>/tui-snooze.json. */
 export class SnoozeStore {
   map: Record<string, number> = {};
   private readonly dir: string | undefined;

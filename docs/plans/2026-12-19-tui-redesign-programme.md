@@ -1,4 +1,4 @@
-# Programme ledger: RL-58 TUI redesign and performance
+# Programme ledger: RL-59 TUI redesign and performance
 
 Owner brief (2026-12-19): "start all the proposals given, defer for now making ctx faster we're ok with the
 30s, be as parallel as possible loop until done and drive it unattended and take your recommendations to go
@@ -45,8 +45,8 @@ Then: full suite, review, smoke in a private tmux, release, hub deploy, upgrade 
 ## Numbering
 RL-58 and v0.1.79 were taken by a concurrent session (needs-you hygiene, local branch release/0.1.79, local tag
 v0.1.79, not pushed as of 2026-12-19 16:11). This programme becomes **RL-59**, released as **0.1.80** on top of
-release/0.1.79 (merge it before the version commit). The RL-58 names in commits and tests of this programme are
-renamed to RL-59 after T3 and F1 merge.
+release/0.1.79 (merge it before the version commit). The RL-58 names in tests, code comments and docs of this programme were renamed to RL-59 on 2026-12-19
+16:32 (commit messages and branch names keep RL-58).
 
 ## Queue
 - [x] wave 1 launched 2026-12-19 15:02 (7 agents, worktree isolation, branches feat/tui-wp1..7)
@@ -57,4 +57,4 @@ renamed to RL-59 after T3 and F1 merge.
 - [ ] review, smoke, release, hub deploy, upgrades
 
 ## RESUME
-- 2026-12-19 15:02 wave 1 running: RL-58 WP1 input fix: agent a4fc2046db13cbac4; RL-58 WP2 startup and snapshot: agent a3df66b5c3b87f2ed; RL-58 WP3 daemon event stream: agent a54b8bb01c4b9249b; RL-58 WP4 hub decisions act: agent af4ff770bd856bf7f; RL-58 WP5 jump next: agent a1e7948aa963ae301; RL-58 WP6 screen theme mouse: agent a31ed3edb0ffb59e1; RL-58 WP7 activity and preview views: agent a0e91caa5c0e67f31. Each commits on feat/tui-wpN in its own worktree; merge into feat/tui-programme in order WP6, WP1, WP5, WP2, WP3, WP4, WP7.
+- 2026-12-19 15:02 wave 1 running: RL-59 WP1 input fix: agent a4fc2046db13cbac4; RL-59 WP2 startup and snapshot: agent a3df66b5c3b87f2ed; RL-59 WP3 daemon event stream: agent a54b8bb01c4b9249b; RL-59 WP4 hub decisions act: agent af4ff770bd856bf7f; RL-59 WP5 jump next: agent a1e7948aa963ae301; RL-59 WP6 screen theme mouse: agent a31ed3edb0ffb59e1; RL-59 WP7 activity and preview views: agent a0e91caa5c0e67f31. Each commits on feat/tui-wpN in its own worktree; merge into feat/tui-programme in order WP6, WP1, WP5, WP2, WP3, WP4, WP7.

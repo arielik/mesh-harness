@@ -1,4 +1,4 @@
-// RL-58 review 1 fixes (F1): the daemon's aide invalidations and hub hints (M2), a failed attach (S3),
+// RL-59 review 1 fixes (F1): the daemon's aide invalidations and hub hints (M2), a failed attach (S3),
 // the event stream after a failed snapshot (S5), one attention read (N4) and the act idempotency key (N7).
 
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -36,13 +36,13 @@ const tmp = (p: string) => {
   return d;
 };
 
-describe("RL-58 F1 M2: the daemon tells event clients when the aide changes", { timeout: 60_000 }, () => {
-  it("test_RL58_F1_M2_hub_hints_carry_offers: hello and changed re-read offers and attention too", () => {
+describe("RL-59 F1 M2: the daemon tells event clients when the aide changes", { timeout: 60_000 }, () => {
+  it("test_RL59_F1_M2_hub_hints_carry_offers: hello and changed re-read offers and attention too", () => {
     for (const t of ["hello", "changed"] as const) expect([...hubHintInvalidations(t)].sort()).toEqual(["attention", "fleet", "goals", "offers", "pulses"]);
     expect([...hubHintInvalidations("wake")].sort()).toEqual(["attention", "offers"]);
   });
 
-  it("test_RL58_F1_M2_aide_tool_routes: /local/mcp/<aide tool> counts as an aide change; worker tools do not", () => {
+  it("test_RL59_F1_M2_aide_tool_routes: /local/mcp/<aide tool> counts as an aide change; worker tools do not", () => {
     expect(isAideToolPath("/local/mcp/aide_notes")).toBe(true);
     expect(isAideToolPath("/local/mcp/aide_propose")).toBe(true);
     expect(isAideToolPath("/local/mcp/mesh_done")).toBe(false);
@@ -50,7 +50,7 @@ describe("RL-58 F1 M2: the daemon tells event clients when the aide changes", { 
     expect(isAideToolPath("/local/aide_notes")).toBe(false);
   });
 
-  it("test_RL58_F1_M2_proposal_writes_are_heard: the proposal store calls onWrite on add and set", () => {
+  it("test_RL59_F1_M2_proposal_writes_are_heard: the proposal store calls onWrite on add and set", () => {
     const d = tmp("mesh-f1-prop-");
     const store = AideProposalStore.open(DatabaseSync as never, join(d, "p.db"));
     cleanups.push(() => store.close());
@@ -62,7 +62,7 @@ describe("RL-58 F1 M2: the daemon tells event clients when the aide changes", { 
     expect(n).toBe(2);
   });
 
-  it("test_RL58_F1_M2_aide_turn_end_invalidates: a Stop of the aide session sends an aide invalidation", async () => {
+  it("test_RL59_F1_M2_aide_turn_end_invalidates: a Stop of the aide session sends an aide invalidation", async () => {
     const k = await Ak.start();
     cleanups.push(() => k.stop());
     const pid = 4711;
@@ -88,8 +88,8 @@ describe("RL-58 F1 M2: the daemon tells event clients when the aide changes", { 
   });
 });
 
-describe("RL-58 F1 S3: a failed claude attach is a failure", () => {
-  it("test_RL58_F1_S3_jump_reports_a_non_zero_attach", async () => {
+describe("RL-59 F1 S3: a failed claude attach is a failure", () => {
+  it("test_RL59_F1_S3_jump_reports_a_non_zero_attach", async () => {
     const d = tmp("mesh-f1-claude-");
     const fake = join(d, "claude");
     const old = process.env.PATH;
@@ -108,7 +108,7 @@ describe("RL-58 F1 S3: a failed claude attach is a failure", () => {
   });
 });
 
-describe("RL-58 F1 S5: the event stream after a snapshot that failed", () => {
+describe("RL-59 F1 S5: the event stream after a snapshot that failed", () => {
   function session(sid: string, turns: number): Session {
     return { sid, name: sid, claudeSessionIds: [], cwd: "/w", kind: "interactive", state: "idle", quiet: false, startedAt: 0, lastEventAt: 0, turns, humanPrompts: 0, seenByReconciler: true } as Session;
   }
@@ -136,7 +136,7 @@ describe("RL-58 F1 S5: the event stream after a snapshot that failed", () => {
     return { events, states };
   }
 
-  it("test_RL58_F1_S5_failed_flush_is_retried: the change reaches the client once the snapshot works again", async () => {
+  it("test_RL59_F1_S5_failed_flush_is_retried: the change reaches the client once the snapshot works again", async () => {
     let turns = 1;
     let fail = 0;
     const stream = new EventStream(
@@ -162,7 +162,7 @@ describe("RL-58 F1 S5: the event stream after a snapshot that failed", () => {
     await until(() => f.events.some((e) => e.type === "session" && (e as { session?: Session }).session?.turns === 2), 2_000);
   });
 
-  it("test_RL58_F1_S5_attach_after_a_failed_flush_ends_the_others: they reconnect with a hello", async () => {
+  it("test_RL59_F1_S5_attach_after_a_failed_flush_ends_the_others: they reconnect with a hello", async () => {
     let turns = 1;
     let fail = 0;
     const stream = new EventStream(
@@ -194,7 +194,7 @@ describe("RL-58 F1 S5: the event stream after a snapshot that failed", () => {
   });
 });
 
-describe("RL-58 F1 N4 and N7: /local/act", () => {
+describe("RL-59 F1 N4 and N7: /local/act", () => {
   const items: Attention[] = [{ kind: "approval", text: "Gate R1 for G2 waits", goal: "G2", step: "G2.gate", at: 2 }];
   function deps(o: { posts: { path: string; key: string }[]; reads: number[]; replies?: ActReplies }): ActDeps {
     return {
@@ -210,7 +210,7 @@ describe("RL-58 F1 N4 and N7: /local/act", () => {
     };
   }
 
-  it("test_RL58_F1_N4_reread_false_reads_attention_once", async () => {
+  it("test_RL59_F1_N4_reread_false_reads_attention_once", async () => {
     const o = { posts: [] as { path: string; key: string }[], reads: [] as number[] };
     const r = await act({ action: "pass-gate", key: "approval:G2:G2.gate:-", surface: "tui", reread: false }, deps(o));
     expect(r.status).toBe(200);
@@ -223,7 +223,7 @@ describe("RL-58 F1 N4 and N7: /local/act", () => {
     expect(bad.body).toMatchObject({ code: "act-args" });
   });
 
-  it("test_RL58_F1_N4_one_listSteps_per_goal_of_ready_gates", { timeout: 60_000 }, async () => {
+  it("test_RL59_F1_N4_one_listSteps_per_goal_of_ready_gates", { timeout: 60_000 }, async () => {
     const a = await attentionWorld();
     cleanups.push(() => a.k.stop());
     const two = await a.k.goal("ann", [{ id: "g1", kind: "gate", gate: "R1" }, { id: "g2", kind: "gate", gate: "R2" }, { id: "g3", kind: "gate", gate: "R3" }], "three gates");
@@ -245,7 +245,7 @@ describe("RL-58 F1 N4 and N7: /local/act", () => {
     expect(calls.filter((g) => g === two).length).toBe(calls.filter((g) => g === one).length);
   });
 
-  it("test_RL58_F1_N7_one_key_per_decision: the hub gets the caller's key; a retry gets the first answer", async () => {
+  it("test_RL59_F1_N7_one_key_per_decision: the hub gets the caller's key; a retry gets the first answer", async () => {
     const replies = new ActReplies();
     const o = { posts: [] as { path: string; key: string }[], reads: [] as number[], replies };
     const body = { action: "pass-gate", key: "approval:G2:G2.gate:-", surface: "tui", idemKey: "k-12345678" };
@@ -268,7 +268,7 @@ describe("RL-58 F1 N4 and N7: /local/act", () => {
     expect(n).toBe(2);
   });
 
-  it("test_RL58_F1_N7_client_sends_a_key: DaemonClient.act makes one when the caller gives none, and keeps a given one", async () => {
+  it("test_RL59_F1_N7_client_sends_a_key: DaemonClient.act makes one when the caller gives none, and keeps a given one", async () => {
     const bodies: Record<string, unknown>[] = [];
     const srv = createServer((req, res) => {
       let t = "";

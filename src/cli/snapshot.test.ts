@@ -47,7 +47,7 @@ function fakeSpawn(o: { build?: number; check?: string }) {
   return { run, calls };
 }
 
-describe("TUI startup snapshot (RL-58 WP2, option A+)", () => {
+describe("TUI startup snapshot (RL-59 WP2, option A+)", () => {
   it("is on unless MESH_TUI_SNAPSHOT says off", () => {
     expect(snapshotMode({})).toBe("on");
     expect(snapshotMode({ MESH_TUI_SNAPSHOT: "off" })).toBe("off");
@@ -141,8 +141,8 @@ describe("TUI startup snapshot (RL-58 WP2, option A+)", () => {
   });
 });
 
-describe("RL-58 F1 snapshot review fixes", () => {
-  it("test_RL58_F1_N1_failed_retried_after_a_day: a failed build counts as stale 24 h after it", () => {
+describe("RL-59 F1 snapshot review fixes", () => {
+  it("test_RL59_F1_N1_failed_retried_after_a_day: a failed build counts as stale 24 h after it", () => {
     const w = place();
     buildSnapshot(w, {}, "/m", fakeSpawn({ build: 134 }).run);
     const builtAt = Date.parse(JSON.parse(readFileSync(snapshotFiles(w).meta, "utf8")).builtAt as string);
@@ -154,7 +154,7 @@ describe("RL-58 F1 snapshot review fixes", () => {
     expect(snapshotState(w, {}, true, builtAt + SNAPSHOT_RETRY_MS).kind).toBe("ready");
   });
 
-  it("test_RL58_F1_N2_preloads_left_out_of_the_hand_off: memory flags stay; the child restores the full value", () => {
+  it("test_RL59_F1_N2_preloads_left_out_of_the_hand_off: memory flags stay; the child restores the full value", () => {
     expect(withoutPreloadFlags("--max-old-space-size=4096 --require ./a.js -r b --import=c.mjs --loader d --experimental-loader=e --enable-source-maps")).toBe("--max-old-space-size=4096 --enable-source-maps");
     expect(withoutPreloadFlags('--require "/a b/x.js" --max-semi-space-size=64')).toBe("--max-semi-space-size=64");
     const plain = { NODE_OPTIONS: "--max-old-space-size=4096", X: "1" };

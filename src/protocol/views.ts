@@ -1,4 +1,4 @@
-// RL-58 WP7: the replies of the daemon's read views for the TUI's Detail layout (src/daemon/views.ts):
+// RL-59 WP7: the replies of the daemon's read views for the TUI's Detail layout (src/daemon/views.ts):
 // `GET /local/views/activity` and `GET /local/views/preview`.
 
 /** What an activity item is about, for its icon. */

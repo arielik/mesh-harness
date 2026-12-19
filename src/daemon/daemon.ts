@@ -196,7 +196,7 @@ export interface DaemonDeps {
   scanRuns?(since: number): AgentRun[];
   /** Hub call timeout (tests use a short one). */
   hubTimeoutMs?: number;
-  /** RL-58 WP3: options of `GET /local/events` (tests set short timers). */
+  /** RL-59 WP3: options of `GET /local/events` (tests set short timers). */
   events?: EventStreamOptions;
   /**
    * Bash tool commands each of these Claude processes runs now (absent pid: unknown). A running
@@ -280,7 +280,7 @@ export interface DaemonDeps {
   aideEndGraceMs?: number;
   /** RL-48 REQ-PIN-7: how long a start waits for the claim of the aide pin (default 3 000). */
   aidePinWaitMs?: number;
-  /** RL-58 WP7: runs `tmux capture-pane` for `GET /local/views/preview` (tests: a fake). Default: the real tmux. */
+  /** RL-59 WP7: runs `tmux capture-pane` for `GET /local/views/preview` (tests: a fake). Default: the real tmux. */
   previewRunner?: Runner;
 }
 
@@ -509,9 +509,9 @@ export class Daemon {
   readonly updates: UpdateChecker;
   /** RL-33: `status.bootId`, new for every Daemon (a re-executed `mesh up` makes a new one). */
   private readonly bootId = randomUUID();
-  /** RL-58 WP3: `GET /local/events` (created at start, closed at stop). */
+  /** RL-59 WP3: `GET /local/events` (created at start, closed at stop). */
   private events: EventStream | undefined;
-  /** RL-58 F1 N7: recent `/local/act` outcomes by the caller's idempotency key. */
+  /** RL-59 F1 N7: recent `/local/act` outcomes by the caller's idempotency key. */
   private readonly actReplies = new ActReplies();
   /** RL-55 REQ-FU-6: the checkout lines of the chooser and the staleness check, once per change. */
   private readonly choiceLog = new ChoiceLog(
@@ -1004,9 +1004,9 @@ export class Daemon {
     this.runs?.load();
     // RL-8: run sessions left live by a finished run (also by v0.1.21) end now.
     this.runs?.sweepLeftovers();
-    // RL-58 WP3: the local event stream.
+    // RL-59 WP3: the local event stream.
     this.events = new EventStream({ snapshot: () => this.snapshot(), status: () => this.status(), log: (l) => this.deps.log(l) }, {
-      // RL-58 T2: the safety sweep for status-only changes, every 3 s while a client listens (measured
+      // RL-59 T2: the safety sweep for status-only changes, every 3 s while a client listens (measured
       // about 0.08 ms CPU per sweep with 30 sessions, 0.24 ms with 100).
       sweepMs: 3_000,
       ...this.deps.events,
@@ -1420,7 +1420,7 @@ export class Daemon {
       if (m.kind !== "offer") return "unknown";
       void this.handleOffer(m)
         .catch((e) => this.deps.log(`offer ${m.id}: ${String(e)}`))
-        // RL-58 WP3: an offer arrived (or was handled): clients re-read their offers.
+        // RL-59 WP3: an offer arrived (or was handled): clients re-read their offers.
         .finally(() => this.events?.invalidate(["offers", "attention"]));
       return "handling";
     }
@@ -1926,9 +1926,9 @@ export class Daemon {
     }
   }
 
-  // ---------- RL-58 WP4 POST /local/act ----------
+  // ---------- RL-59 WP4 POST /local/act ----------
 
-  /** RL-58 WP4: a hub decision of a local surface (see act.ts), as this daemon's hub login. */
+  /** RL-59 WP4: a hub decision of a local surface (see act.ts), as this daemon's hub login. */
   private async actRoute(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const link = this.link;
     if (!link?.credentials()) throw new HttpError(409, "not logged in to a hub; run: mesh login", "hub-login");
@@ -1987,12 +1987,12 @@ export class Daemon {
     }
   }
 
-  // ---------- RL-58 WP7 read views: GET /local/views/activity, GET /local/views/preview ----------
+  // ---------- RL-59 WP7 read views: GET /local/views/activity, GET /local/views/preview ----------
 
   private activityFeed: ActivityFeed | undefined;
   private previewView: Preview | undefined;
 
-  /** RL-58 WP7: recent events that concern you (scope "mine"), hub part cached 30 s, local only offline. */
+  /** RL-59 WP7: recent events that concern you (scope "mine"), hub part cached 30 s, local only offline. */
   private async activityFeedLocal(): Promise<ActivityFeedView> {
     this.activityFeed ??= new ActivityFeed({
       now: () => this.deps.now(),
@@ -2004,7 +2004,7 @@ export class Daemon {
     return this.activityFeed.read();
   }
 
-  /** RL-58 WP7: the last `lines` lines of a session's tmux pane, SGR kept, at most 4 reads a second per session. */
+  /** RL-59 WP7: the last `lines` lines of a session's tmux pane, SGR kept, at most 4 reads a second per session. */
   private async previewLocal(q: URLSearchParams): Promise<PreviewView> {
     const sid = q.get("sid");
     if (!sid) throw new HttpError(400, "expected sid=<sid>", "bad-sid");
@@ -2973,13 +2973,13 @@ export class Daemon {
       this.guard(req);
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const path = url.pathname;
-      // ---------- RL-58 WP3 GET /local/events ----------
+      // ---------- RL-59 WP3 GET /local/events ----------
       if (req.method === "GET" && path === "/local/events") {
         if (!this.events) throw new HttpError(503, "the daemon is not started");
         return this.events.attach(req, res);
       }
       if (req.method !== "GET") this.afterChange(res, path);
-      // ---------- end RL-58 WP3 ----------
+      // ---------- end RL-59 WP3 ----------
       if (req.method === "POST" && path.startsWith("/mesh/hook/")) {
         const kind = hookKindFromSlug(path.slice("/mesh/hook/".length));
         if (!kind) throw new HttpError(404, "unknown hook");
@@ -3098,7 +3098,7 @@ export class Daemon {
       }
       if (req.method === "GET" && path.startsWith("/local/read/")) return send(res, 200, await this.readView(viewName(path.slice("/local/read/".length)), url.searchParams));
       if (req.method === "GET" && path === "/local/activity") return send(res, 200, await this.activityLocal(url.searchParams));
-      // RL-58 WP7: the read views of the TUI's Detail layout (src/daemon/views.ts).
+      // RL-59 WP7: the read views of the TUI's Detail layout (src/daemon/views.ts).
       if (req.method === "GET" && path === "/local/views/activity") return send(res, 200, await this.activityFeedLocal());
       if (req.method === "GET" && path === "/local/views/preview") return send(res, 200, await this.previewLocal(url.searchParams));
       if (req.method === "GET" && path === "/local/in-session") return send(res, 200, await this.inSession(url.searchParams.get("pid")));
@@ -3197,7 +3197,7 @@ export class Daemon {
   }
 
   /**
-   * RL-58 WP3: once a request that may change state is answered, event clients get the change
+   * RL-59 WP3: once a request that may change state is answered, event clients get the change
    * (`poke`) and, for routes behind a view the stream does not carry, an invalidation.
    */
   private afterChange(res: ServerResponse, path: string): void {
@@ -3215,7 +3215,7 @@ export class Daemon {
     });
   }
 
-  /** RL-58 WP3: the hub's event stream said something changed: event clients re-read the hub views. */
+  /** RL-59 WP3: the hub's event stream said something changed: event clients re-read the hub views. */
   private hubHint(type: "hello" | "changed" | "wake"): void {
     this.events?.invalidate(hubHintInvalidations(type));
   }
@@ -3250,13 +3250,13 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 }
 
 /** RL-44 REQ-AD-9: the refusal of a route that would give an aide session a text or a step. */
-/** RL-58 F1 M2: `POST /local/mcp/<aide tool>` (the aide's own tools change what `GET /local/aide` shows). */
+/** RL-59 F1 M2: `POST /local/mcp/<aide tool>` (the aide's own tools change what `GET /local/aide` shows). */
 export function isAideToolPath(path: string): boolean {
   return path.startsWith("/local/mcp/") && (AIDE_TOOL_NAMES as string[]).includes(path.slice("/local/mcp/".length));
 }
 
 /**
- * RL-58 WP3, F1 M2: the views event clients re-read on a hub stream hint. `hello` (a reconnect) and
+ * RL-59 WP3, F1 M2: the views event clients re-read on a hub stream hint. `hello` (a reconnect) and
  * `changed` may hide a missed offer or debrief, so both carry `offers` too.
  */
 export function hubHintInvalidations(type: "hello" | "changed" | "wake"): Invalidation[] {

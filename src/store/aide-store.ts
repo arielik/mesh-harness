@@ -893,7 +893,7 @@ export class AideProposalStore {
     this.db.close();
   }
 
-  /** RL-58 F1 M2: called after every add and set (the daemon tells event clients to re-read the aide). */
+  /** RL-59 F1 M2: called after every add and set (the daemon tells event clients to re-read the aide). */
   onWrite: (() => void) | undefined = undefined;
 
   /** Store a new proposal; returns it with its id. */

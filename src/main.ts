@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The `mesh` entry (RL-58 WP2: startup). It imports only node: built-ins and lean files; every command's
+// The `mesh` entry (RL-59 WP2: startup). It imports only node: built-ins and lean files; every command's
 // code is loaded with import() once the command is known, so `mesh --version` loads almost nothing,
 // `mesh ls` and the TUI load the CLI chunk, and only `mesh hub`, `mesh mcp` and `mesh up` load the hub,
 // the MCP SDK or the daemon. Keep it that way: a static import here is paid by every command (see
@@ -41,7 +41,7 @@ const script = (): string => {
 };
 const where = () => snapshotWhere(pkg.version, script(), meshCacheDir(process.env, homedir()));
 
-// RL-58 WP2 (A+): the TUI and `mesh jump` start from this machine's startup snapshot when there is one
+// RL-59 WP2 (A+): the TUI and `mesh jump` start from this machine's startup snapshot when there is one
 // for this mesh and Node: this process is replaced by one started from the snapshot, which has the
 // whole CLI loaded already. Missing: run as before and build it in the background for next time.
 if (startsFromSnapshot(argv)) {
@@ -52,7 +52,7 @@ if (startsFromSnapshot(argv)) {
     try {
       // The same script path as this process (the npm bin path, say), so re-execs and tmux windows match.
       const run = snapshotArgv(process.execPath, state.blob, process.argv[1] ?? script(), argv);
-      // RL-58 F1 N2: the preloads of NODE_OPTIONS ran here already; the snapshot process restores them for its children.
+      // RL-59 F1 N2: the preloads of NODE_OPTIONS ran here already; the snapshot process restores them for its children.
       execve.call(process, run[0] as string, run, snapshotEnv(process.env) as NodeJS.ProcessEnv);
     } catch {
       // execve refused: run from the plain bundle below.

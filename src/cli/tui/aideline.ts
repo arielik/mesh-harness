@@ -1,5 +1,5 @@
 /**
- * RL-58 T4: the aide line (docs/analysis/2026-12-19-tui-redesign-v2.md S1, "Where I disagree" item 5). One fixed
+ * RL-59 T4: the aide line (docs/analysis/2026-12-19-tui-redesign-v2.md S1, "Where I disagree" item 5). One fixed
  * line above the hints, in every layout: the aide's last answer for 30 minutes, else `working 12s on #15 "…"`,
  * else `aide idle`, with `t asks` at the right. `t` turns the same line into the prompt (⏎ sends, Esc or ←
  * returns, ↑ your last question). The `aide` setting `off` hides it (`t` then opens the prompt on the hint line,

@@ -1,4 +1,4 @@
-// RL-58 WP4: the personal attention form's `key`, `planVersion`, `act` and `rejectCommand`, and the
+// RL-59 WP4: the personal attention form's `key`, `planVersion`, `act` and `rejectCommand`, and the
 // daemon route `POST /local/act` (approve a plan with the version seen, pass a gate, resume a step,
 // answer a question; stale and gone items refused; no reject), on the RL-22 AC-10 world.
 
@@ -37,7 +37,7 @@ const find = (list: Attention[], f: (a: Attention) => boolean): Attention => {
   return a as Attention;
 };
 
-describe("RL-58 WP4 the personal attention form", { timeout: 60_000 }, () => {
+describe("RL-59 WP4 the personal attention form", { timeout: 60_000 }, () => {
   it("every item has a unique key that is stable across reads; plans carry planVersion; gates the reject line", async () => {
     const s = await world();
     const { G1, G2 } = s;
@@ -72,7 +72,7 @@ describe("RL-58 WP4 the personal attention form", { timeout: 60_000 }, () => {
   });
 });
 
-describe("RL-58 WP4 POST /local/act", { timeout: 60_000 }, () => {
+describe("RL-59 WP4 POST /local/act", { timeout: 60_000 }, () => {
   it("approve-plan with the version seen approves it; again is gone", async () => {
     const s = await world();
     const key = `approval:${s.G1}:-:-`;
@@ -180,7 +180,7 @@ describe("RL-58 WP4 POST /local/act", { timeout: 60_000 }, () => {
   });
 });
 
-describe("RL-58 WP4 act() against an older hub (no key, planVersion or act on items)", () => {
+describe("RL-59 WP4 act() against an older hub (no key, planVersion or act on items)", () => {
   const old: Attention[] = [
     { kind: "approval", text: "Plan v2 for G1 awaits approval", goal: "G1", at: 1 },
     { kind: "approval", text: "Gate R1 for G2 waits", goal: "G2", step: "G2.gate", at: 2 },

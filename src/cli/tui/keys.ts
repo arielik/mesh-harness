@@ -1,4 +1,4 @@
-// RL-58 WP1: the TUI's input layer. One stdin chunk can hold several keys (key repeat under load, a
+// RL-59 WP1: the TUI's input layer. One stdin chunk can hold several keys (key repeat under load, a
 // paste, a slow SSH link), and one key can be split over two chunks. `splitKeys` cuts a chunk into
 // keys; `createKeyReader` keeps the carry and the UTF-8 decoder between chunks; `createKeyQueue` runs
 // one key at a time, so a key never runs while the previous key's action still awaits.
@@ -77,7 +77,7 @@ function seqEnd(s: string, i: number): number {
     if (j >= n) return -1;
     return isFinal(s.charCodeAt(j)) ? j + 1 : j;
   }
-  // RL-58 fix N5: ESC then any other key is Esc, then that key. The TUI has no Alt bindings, and Esc
+  // RL-59 fix N5: ESC then any other key is Esc, then that key. The TUI has no Alt bindings, and Esc
   // followed fast by a key (over SSH, or tmux with a low escape-time) arrives in one chunk.
   return i + 1;
 }
@@ -86,7 +86,7 @@ function seqEnd(s: string, i: number): number {
  * Split `chunk` (after `carry`, the partial sequence the last call kept) into keys.
  *
  * - CSI (`ESC [ … final`, SGR mouse included) and SS3 (`ESC O x`) are one key each. `ESC x` is Esc, then x
- *   (RL-58 fix N5: no Alt bindings, and a fast Esc then a key must not be lost).
+ *   (RL-59 fix N5: no Alt bindings, and a fast Esc then a key must not be lost).
  * - Every other character is one key; a UTF-8 character outside the BMP (a surrogate pair) is one key.
  * - A bracketed paste (`ESC [200~ … ESC [201~`) is one key.
  * - A partial sequence at the end goes to `carry`, unless `flush` is set (the wait for the rest is over),
