@@ -44,8 +44,9 @@ Then: full suite, review, smoke in a private tmux, release, hub deploy, upgrade 
 
 ## Queue
 - [x] wave 1 launched 2026-12-19 15:02 (7 agents, worktree isolation, branches feat/tui-wp1..7)
-- [ ] wave 1 merged into feat/tui-programme
-- [ ] T1 · T2 · T3 · T4
+- [x] wave 1 merged into feat/tui-programme (WP7 287d917, WP6 9be668b, WP1 3122e97, WP5 2bf4004, WP3 aec816c, WP4, WP2)
+- [x] T1 merged (feat/tui-t1)
+- [ ] T2 · T4 (parallel) · T3
 - [ ] review, smoke, release, hub deploy, upgrades
 
 ## RESUME
