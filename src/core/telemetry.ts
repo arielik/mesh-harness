@@ -206,3 +206,23 @@ export function renderTail(stream: string, stderr: string, exit: RunExit): strin
     .map((l) => (jsonObjectLine(l) ? `> ${l}` : l))
     .join("\n");
 }
+
+/**
+ * RL-58 REQ-NY-3, REQ-NY-4: the cause of a run whose last result is a Claude API error mesh can name:
+ * the usage limit (with its reset time, from the last `rate_limit_info.resetsAt` in the stream) or an
+ * expired login on `machine`; else undefined.
+ */
+export function runApiFailure(stream: string, machine: string): string | undefined {
+  const evs = events(stream);
+  const last = evs.filter((e) => e.type === "result").at(-1);
+  if (!last || last.is_error !== true) return undefined;
+  if (last.api_error === "usage_limit_reached") {
+    const resets = evs
+      .map((e) => (isObj(e.api_error_params) && isObj(e.api_error_params.rate_limit_info) ? e.api_error_params.rate_limit_info.resetsAt : undefined))
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+      .at(-1);
+    return `Claude usage limit reached${resets !== undefined ? ` (resets ${new Date(resets * 1000).toISOString()})` : ""}; the run did not start work`;
+  }
+  if (typeof last.result === "string" && last.result.startsWith("Failed to authenticate")) return `Claude login expired on ${machine}; run claude auth login there`;
+  return undefined;
+}
