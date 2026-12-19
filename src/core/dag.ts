@@ -160,6 +160,12 @@ export interface Materialized {
   changedForHolder: Step[];
 }
 
+/** RL-58 review r1 F3: a closed step that leaves `skipped` loses its close and the close summary. */
+function clearClose(s: Step): void {
+  delete s.closed;
+  delete s.summary;
+}
+
 /**
  * Turn an approved plan into steps (plan §3.4, replan rules): done steps stay; steps with the same
  * id keep their state; steps no longer in the plan are dropped; new steps start blocked.
@@ -189,6 +195,7 @@ export function materialize(goal: string, version: number, plan: readonly PlanSt
       if (old.state === "skipped" || (old.state === "ready" && policy?.when)) state = same() ? old.state : "blocked";
       const next: Step = { ...old, ...fields, state, updatedAt: now };
       if (!policy) delete next.policy;
+      if (old.closed && state !== "skipped") clearClose(next);
       if (old.brief !== p.brief && (old.state === "claimed" || old.state === "paused")) changedForHolder.push(next);
       out.set(id, next);
     } else {
@@ -199,6 +206,7 @@ export function materialize(goal: string, version: number, plan: readonly PlanSt
     if (inPlan.has(old.id) || old.kind === "design" || old.state === "done" || old.state === "dropped") continue;
     const dropped: Step = { ...old, state: "dropped", updatedAt: now };
     delete dropped.holderSid;
+    if (old.closed) clearClose(dropped);
     if (dropped.offer?.state === "accepted") delete dropped.offer;
     out.set(old.id, dropped);
   }

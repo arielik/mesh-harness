@@ -135,6 +135,18 @@ describe("RL-58 close a step", () => {
     expect((await ak.step(`${X}.x`)).state).toBe("skipped");
   });
 
+  it("RL-58 AC-18 a plan revision that changes a closed step clears the close", async () => {
+    const { ak, G } = await world();
+    expect((await close(ak, "ann", `${G}.c`)).status).toBe(200);
+    const plan = [{ id: "a" }, { id: "b", deps: ["a"] }, { id: "c", brief: "changed" }, { id: "d", deps: ["c"] }];
+    const res = await ak.plan("ann", G, plan, true);
+    expect(res.status, JSON.stringify(res.json)).toBe(201);
+    const c = await ak.step(`${G}.c`);
+    expect(c.state).toBe("ready");
+    expect(c).not.toHaveProperty("closed");
+    expect(c).not.toHaveProperty("summary");
+  });
+
   it("RL-58 AC-12 closing a debrief leaves its items' states", async () => {
     sk = await Sk.start();
     const R = await sk.run({ steps: [AUDIT, DEBRIEF({ may_set: ["accepted", "dismissed"] })] });
