@@ -177,7 +177,7 @@ describe("RL-43 AC-2 attention", { timeout: 120_000 }, () => {
     const { ann, root, bob, G1, G2, times: t } = await world();
     const a = await ok(ann, "attention");
     const ls = lines(a.text);
-    for (const h of ["approval (2)", "question (2)", "needs_you (2)", "debrief_overdue (1)", "failed (2)", "parked (2)", "paused (1)", "stalled (1)"]) expect(ls, h).toContain(h);
+    for (const h of ["approval (2)", "question (2)", "needs_you (2)", "debrief_overdue (1)", "failed (2)", "parked (1)", "paused (1)", "stalled (1)"]) expect(ls, h).toContain(h);
     // The kind order of REQ-SR-3.
     const order = ["approval", "question", "needs_you", "debrief_overdue", "failed", "parked", "paused", "stalled"].map((kind) => ls.findIndex((l) => l.startsWith(`${kind} (`)));
     expect(order).toStrictEqual([...order].sort((x, y) => x - y));
@@ -461,7 +461,7 @@ describe("RL-43 AC-11 more rows than limit", { timeout: 120_000 }, () => {
     const { ann, root, G1, G2, q2 } = await world();
     const a = await ok(ann, "attention", { limit: 3 });
     const ls = lines(a.text);
-    expect(ls.at(-1)).toBe("… 10 more: mesh attention --json");
+    expect(ls.at(-1)).toBe("… 9 more: mesh attention --json");
     const rows = ls.slice(0, -1).filter((l) => !/^\S+ \(\d+\)$/.test(l));
     expect(rows).toHaveLength(3);
     expect(ls).toContain("approval (2)");

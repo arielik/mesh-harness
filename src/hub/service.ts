@@ -540,6 +540,8 @@ const HELD_OR_FAILED: ReadonlySet<string> = new Set(["claimed", "paused", "parke
 const OPEN_STATES: ReadonlySet<string> = new Set(["ready", "blocked"]);
 /** RL-10: closed finding steps. */
 const CLOSED_STATES: ReadonlySet<string> = new Set(["done", "skipped", "dropped"]);
+/** RL-58: the states a person may close a step from. */
+const CLOSABLE_STATES: ReadonlySet<string> = new Set(["ready", "blocked", "failed", "parked", "paused"]);
 /** RL-10: a placeholder goal id of a work (a clean-audit goal still to be opened; private-use characters, no `.`); never stored. */
 const PLACEHOLDER = /\uE000\d+\uE000/g;
 
@@ -4318,11 +4320,28 @@ export class HubService {
   async resumeStep(actor: Actor, stepId: string, comment: string | undefined): Promise<Step> {
     return await this.goalTx(async () => {
       const step = await this.stepOr404(stepId, true);
-      const goal = await this.goalOr404(step.goal);
+      let goal = await this.goalOr404(step.goal);
       if (!canApprove(actor, goal.ownerId)) throw refuse(403, "not-approver", `only the goal owner, approvers or admins resume ${step.id}`);
-      if (step.state !== "parked" && step.state !== "failed") throw refuse(409, "step-not-resumable", `${step.id} is ${step.state}, not parked or failed`);
+      // RL-58 review r1 F2: a closed step of a dropped goal stays closed; one whose close completed the goal reopens it.
+      if (step.closed && goal.state === "dropped") throw refuse(409, "goal-closed", `${goal.id} is dropped`);
+      // RL-28 REQ-REOPEN-8: a done goal the hub opened (pulse, clean-audit, calibration, spot-check) is not reopened.
+      if (step.closed && goal.state === "done" && !reopenable(goal)) throw refuse(409, "goal-closed", `${goal.id} is done and was opened by the hub; it is not reopened`);
+      // RL-58: a step closed as overridden is resumed too.
+      if (step.state !== "parked" && step.state !== "failed" && !(step.state === "skipped" && step.closed)) throw refuse(409, "step-not-resumable", `${step.id} is ${step.state}, not parked or failed`);
+      const was = step.closed ? step.summary : step.parkedReason;
       const now = this.now();
+      if (step.closed && goal.state === "done") {
+        goal = { ...goal, state: "in_progress", updatedAt: now };
+        await this.store.saveGoal(goal);
+        await this.store.addNote({ step: step.id, user: actor.userId, text: `reopened by @${actor.userId}: resume of closed ${step.id}`, at: now });
+        await this.emit({ type: "goal.reopened", user: actor.userId, goal: goal.id, step: step.id, payload: { from: "done", to: "in_progress", ...viaOf(actor) } });
+      }
       const next: Step = { ...step, state: "blocked", updatedAt: now };
+      if (step.closed) {
+        delete next.summary;
+        if (step.closed.summary !== undefined) next.summary = step.closed.summary;
+      }
+      delete next.closed;
       delete next.parkedReason;
       delete next.parkedAt;
       delete next.outcome;
@@ -4336,8 +4355,8 @@ export class HubService {
       const others = endOffersLeavingReady(before, ready.filter((x) => x.id !== step.id), now);
       await this.store.saveSteps(others.steps);
       await this.emitOffersEnded(actor, others.ended);
-      await this.store.addNote({ step: step.id, user: actor.userId, text: `Resumed by ${actor.userId}${comment ? `: ${comment}` : ""} (was: ${step.parkedReason ?? step.state})`, at: now });
-      await this.emit({ type: "step.resumed", user: actor.userId, goal: step.goal, step: step.id, payload: { comment, was: step.parkedReason, ...viaOf(actor) } });
+      await this.store.addNote({ step: step.id, user: actor.userId, text: `Resumed by ${actor.userId}${comment ? `: ${comment}` : ""} (was: ${was ?? step.state})`, at: now });
+      await this.emit({ type: "step.resumed", user: actor.userId, goal: step.goal, step: step.id, payload: { comment, was, ...viaOf(actor) } });
       if (final.state === "ready") await this.emitReady(step.goal, step.id);
       await this.emitSkipped(step.goal, settled.skipped);
       const after = all.map((s) => ready.find((x) => x.id === s.id) ?? s);
@@ -4391,6 +4410,28 @@ export class HubService {
         { step: step.id, ...viaOf(actor) },
       );
       return parked;
+    });
+  }
+
+  /**
+   * RL-58 `POST /v1/steps/:id/close`: a person closes a ready, blocked, failed, parked or paused step as
+   * overridden. It becomes `skipped` through RL-31's skip path (offer withdrawn, dependents settled) and
+   * keeps `closed`, which `settle` and `reopen` respect; resume undoes it.
+   */
+  async closeStep(actor: Actor, stepId: string, reason: string): Promise<{ step: string; state: "skipped" }> {
+    return await this.goalTx(async () => {
+      const step = await this.stepOr404(stepId, true);
+      const goal = await this.goalOr404(step.goal);
+      if (goal.state === "done" || goal.state === "dropped") throw refuse(409, "goal-closed", `${goal.id} is ${goal.state}`);
+      if (!canApprove(actor, goal.ownerId)) throw refuse(403, "not-approver", `only the goal owner, approvers or admins close ${step.id}`);
+      if (step.state === "claimed") throw refuse(409, "step-held", `${step.id} is claimed by @${step.holderUser ?? "?"}; park it (mesh step park ${step.id}) or stop its run first`);
+      if (!CLOSABLE_STATES.has(step.state)) throw refuse(409, "step-not-closable", `${step.id} is ${step.state}; only a ready, blocked, failed, parked or paused step is closed`);
+      const now = this.now();
+      const cur: Step = { ...step, closed: { by: actor.userId, reason, at: now, was: step.state, ...(step.summary !== undefined ? { summary: step.summary } : {}) } };
+      const skipped = await this.skipStage(actor.userId, cur, "closed", `closed by @${actor.userId}: ${reason}`, now, { text: reason, was: step.state, ...viaOf(actor) });
+      if (!skipped) throw refuse(409, "step-changed", `${step.id} changed meanwhile; try again`);
+      await this.store.addNote({ step: step.id, user: actor.userId, text: `Closed by ${actor.userId}: ${reason} (was: ${step.state})`, at: now });
+      return { step: step.id, state: "skipped" };
     });
   }
 
@@ -4774,6 +4815,10 @@ export class HubService {
     return this.store.tx(async () => {
       const out: Attention[] = [];
       const goals = await this.store.listGoals();
+      // RL-58 REQ-NY-1: nothing of a done or dropped goal is listed.
+      const closedGoals = new Set(goals.filter((g) => g.state === "done" || g.state === "dropped").map((g) => g.id));
+      const stepGoal = new Map((await this.store.listSteps()).map((s) => [s.id, s.goal] as const));
+      const ofClosedGoal = (step: string | undefined) => step !== undefined && closedGoals.has(stepGoal.get(step) ?? "");
       for (const g of goals) {
         if (g.state === "awaiting_approval" && canApprove(viewer, g.ownerId)) {
           const plan = (await this.store.listPlans(g.id)).filter((p) => p.decision === "pending").at(-1);
@@ -4787,6 +4832,7 @@ export class HubService {
       };
       const myMachines = new Set(machines.filter((m) => m.userId === viewer.userId).map((m) => m.id));
       for (const s of await this.store.listSteps({ state: "ready" })) {
+        if (closedGoals.has(s.goal)) continue;
         const g = goals.find((x) => x.id === s.goal);
         if (s.kind === "gate" && g && canApprove(viewer, g.ownerId)) out.push({ kind: "approval", text: `Gate ${s.policy?.gate ?? s.id} for ${s.goal} "${g.title}" waits for a decision`, goal: s.goal, step: s.id, at: s.updatedAt });
         const o = s.offer;
@@ -4798,12 +4844,12 @@ export class HubService {
         }
       }
       for (const q of await this.store.openQuestions()) {
-        if (q.toUsers.includes(viewer.userId)) out.push({ kind: "question", text: `${q.fromUser} asks: ${q.text}`, step: q.step, sid: q.sid, question: q.id, at: q.at });
+        if (q.toUsers.includes(viewer.userId) && !ofClosedGoal(q.step)) out.push({ kind: "question", text: `${q.fromUser} asks: ${q.text}`, step: q.step, sid: q.sid, question: q.id, at: q.at });
       }
       const owned = new Set(goals.filter((g) => g.ownerId === viewer.userId).map((g) => g.id));
       for (const s of await this.store.listSteps()) {
         const mine = owned.has(s.goal) || s.holderUser === viewer.userId;
-        if (!mine) continue;
+        if (!mine || closedGoals.has(s.goal)) continue;
         if (s.state === "failed") out.push({ kind: "failed", text: `${s.id} failed: ${s.summary ?? ""}`, goal: s.goal, step: s.id, at: s.updatedAt });
         if (s.state === "paused") out.push({ kind: "paused", text: `${s.id} is paused (holder ${s.holderUser} went away)`, goal: s.goal, step: s.id, at: s.pausedAt ?? s.updatedAt });
         if (s.state === "parked") out.push({ kind: "parked", text: `${s.id} is parked: ${s.parkedReason ?? ""}`, goal: s.goal, step: s.id, at: s.parkedAt ?? s.updatedAt });
@@ -4822,7 +4868,7 @@ export class HubService {
         });
       }
       for (const hs of await this.store.listSessions()) {
-        if (hs.userId === viewer.userId && hs.session.state === "needs_you") {
+        if (hs.userId === viewer.userId && hs.session.state === "needs_you" && !ofClosedGoal(hs.session.step)) {
           out.push({ kind: "needs_you", text: `${hs.session.repo?.name ?? hs.session.name ?? hs.session.sid.slice(0, 8)}: ${needsLabel(hs.session)}`, step: hs.session.step, sid: hs.session.sid, at: hs.session.lastStopAt ?? hs.session.lastEventAt });
         }
       }
@@ -6196,6 +6242,9 @@ export class HubService {
       }
       for (const qu of await this.store.openQuestions()) {
         const s = qu.step ? stepById.get(qu.step) : undefined;
+        // RL-58 REQ-NY-2: a question on a step of a done or dropped goal is not listed.
+        const qg = s ? goalById.get(s.goal) : undefined;
+        if (qg?.state === "done" || qg?.state === "dropped") continue;
         add(
           "hub-question",
           { goal: s ? goalById.get(s.goal) : undefined, step: s, who: qu.toUsers[0], at: qu.at, text: `${qu.fromUser} asks: ${qu.text}`, key3: String(qu.id) },
@@ -8512,7 +8561,7 @@ export class HubService {
    * done step: settle, ready and skipped events, sinks, the goal's completion and review supersede.
    * The save is conditional on `cur`; returns undefined when another write changed the step first.
    */
-  private async skipStage(by: string | undefined, cur: Step, reason: "failed" | "parked" | "not_started" | "stalled", summary: string, now: number): Promise<Step | undefined> {
+  private async skipStage(by: string | undefined, cur: Step, reason: "failed" | "parked" | "not_started" | "stalled" | "closed", summary: string, now: number, extra: Record<string, unknown> = {}): Promise<Step | undefined> {
     const goal = await this.goalOr404(cur.goal);
     const before = await this.store.listSteps({ goal: goal.id });
     const skipped: Step = { ...cur, state: "skipped", summary, updatedAt: now };
@@ -8521,7 +8570,7 @@ export class HubService {
     if (withdrawn) skipped.offer = { ...withdrawn, state: "withdrawn", decidedAt: now };
     if (!(await this.store.saveStepIf(skipped, cur))) return undefined;
     if (withdrawn) await this.emit({ at: now, type: "step.offer_withdrawn", user: by, goal: goal.id, step: cur.id, payload: { machine: withdrawn.to.machine, reason: "step skipped" } });
-    await this.emit({ at: now, type: "step.skipped", user: by, goal: goal.id, step: cur.id, payload: { reason } });
+    await this.emit({ at: now, type: "step.skipped", user: by, goal: goal.id, step: cur.id, payload: { reason, ...extra } });
     let all = before.map((s) => (s.id === cur.id ? skipped : s));
     const settled = await this.settleSteps(all, now);
     all = all.map((s) => settled.changed.find((x) => x.id === s.id) ?? s);
@@ -9620,7 +9669,9 @@ export function describeEvent(type: string, subject: string | undefined, payload
       return `${String(payload.disposition)} item ${String(payload.fp)} of ${s}`;
     // RL-31: a skip_on_fail stage that failed, parked, did not start or stayed paused.
     case "step.skipped":
-      return payload.reason === "failed"
+      return payload.reason === "closed"
+        ? `closed ${s} as overridden`
+        : payload.reason === "failed"
         ? `skipped ${s}: the stage failed`
         : payload.reason === "parked"
           ? `skipped ${s}: the stage parked`
