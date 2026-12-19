@@ -236,7 +236,7 @@ describe("RL-58 T1 keys: ? overlay, hint line, find, Esc alternatives", () => {
     const endedBeforeStop = ended;
     await s.stop();
     expect(shown).toContain("mesh test · KEYS");
-    for (const k of ["/ find", "⏎ jump", "s say", "a autopilot", "L labels", "n take the next ready step", "U restart", "x kill", "t ask the aide", "T the aide", "g goals", "p pulses", "m machines", "o offers", "N new session", "c settings", "r refresh", "Ctrl+R", "l log in", "q quit", "j k"]) expect(shown).toContain(k);
+    for (const k of ["/ find", "⏎ jump", "s say", "a autopilot", "L labels", "n take the next ready step", "U restart", "x kill", "t ask the aide", "T the aide", "g goals", "p pulses", "m machines", "O offers", "N new session", "c settings", "r refresh", "Ctrl+R", "l log in", "q quit", "j k"]) expect(shown).toContain(k);
     expect(back).toContain("NAME");
     expect(back).not.toContain("KEYS");
     expect(esc).not.toContain("KEYS");

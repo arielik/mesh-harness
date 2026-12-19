@@ -271,14 +271,14 @@ describe("AC-17 labels in the TUI", () => {
   });
 });
 
-// MM-3 AC-31: the "offered to you" badge, the session footer with `o offers`, and the offers panel.
+// MM-3 AC-31: the "offered to you" badge, the session footer with `o offer`, and the offers panel.
 describe("AC-31 offers in the TUI", () => {
   // RL-56 REQ-NS-10: the hints gain `N new` right after `⏎ jump`.
   // RL-58 T1: `c settings`, `/ find`, `j k` and `? keys`; `? keys · q quit` are never dropped.
-  const SESSIONS_FOOTER = "⏎ jump · N new · s say · a autopilot · L labels · n next step · c settings · / find · i next waiting · z read · o offers · g goals · p pulses · m machines · r refresh · ↑↓ j k move · ? keys · q quit";
+  const SESSIONS_FOOTER = "⏎ jump · N new · s say · a autopilot · L labels · n next step · c settings · / find · i next waiting · z read · o offer · g goals · p pulses · m machines · r refresh · ↑↓ j k move · ? keys · q quit";
   // RL-58 T4: `w layout` is the first hint dropped when the line is full (? lists it).
   // RL-4 (Compatibility): the footer gains `u revert`.
-  const OFFERS_FOOTER = "⏎ accept · d decline · u revert · o back to sessions · details: mesh offers";
+  const OFFERS_FOOTER = "⏎ accept · d decline · u revert · O back to sessions · details: mesh offers";
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- new exports, read loosely
   const R = renderModule as any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- new exports, read loosely
@@ -350,7 +350,7 @@ describe("AC-31 offers in the TUI", () => {
 // RL-4 AC-17 (unit): debriefs and decided entries in the `o` panel (docs/specs/RL-4.md, renderOffers).
 
 describe("RL-4 AC-17 debriefs in the o panel", () => {
-  const FOOTER = "⏎ accept · d decline · u revert · o back to sessions · details: mesh offers";
+  const FOOTER = "⏎ accept · d decline · u revert · O back to sessions · details: mesh offers";
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- new options, read loosely
   const R = renderModule as any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- read loosely

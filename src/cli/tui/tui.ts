@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { dirname } from "node:path";
 import { attachCommand, remoteControlWanted } from "../../claude/index.ts";
 import { jumpToPane, serverFromEnv, type Runner } from "../../mux/index.ts";
-import { HOOKS_VERSION, parseLabels, type InstalledClaude, type RestartRefusal, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
+import { attentionKey, HOOKS_VERSION, parseLabels, type Attention, type InstalledClaude, type RestartRefusal, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
 import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus, type EventsHandle, type EventsOptions, type EventsState } from "../client.ts";
 import { SeenStore, unreadSids } from "../../core/seen.ts";
 import { NOTHING_WAITS, waiting, type ForYouInput, type WaitingEntry } from "../../core/waiting.ts";
@@ -20,7 +20,8 @@ import { createKeyQueue, createKeyReader, isPaste, PASTE_OFF, PASTE_ON, pasteTex
 import { isMouse, MOUSE_OFF, MOUSE_ON, parseMouse, type MouseEvent } from "./mouse.ts";
 import { renderKeys, renderSettings } from "./overlays.ts";
 import { AIDE_TYPING_HINTS, AideLineTurns, aideLineState, renderAideLine, renderAidePrompt } from "./aideline.ts";
-import { ActivityPoller, composeLayout, drawnLayout, nextLayout, PreviewPoller, previewVersion, type ForYouRow } from "./layouts.ts";
+import { ActivityPoller, composeLayout, detailPanelWidth, drawnLayout, nextLayout, PreviewPoller, previewVersion, type ForYouRow } from "./layouts.ts";
+import { actOutcome, buildForYou, itemKeys, itemPages, openHints, openLines, pagerLines, proposalTextPages, renderPager, SnoozeStore, type ForYouItem, type PagerState } from "./foryou.ts";
 import { Screen, statsEnabled, visibleWidth, type Region } from "./screen.ts";
 import { DEFAULT_SETTINGS, settingsKey, type Layout, type SavedSetting, type SettingsPanel, type TuiSettings } from "./settings.ts";
 import { createTheme } from "./theme.ts";
@@ -58,6 +59,7 @@ import {
   proposedNotice,
   READ_TO_THE_END,
   findFilter,
+  findForYou,
   renderGoals,
   renderLoading,
   renderMachines,
@@ -278,6 +280,10 @@ export const AIDE_NOTICE_MS = 10_000;
 
 /** RL-46 REQ-TP-3: how often an open proposal confirm renews its hold (the hold lasts 60 s). */
 export const PROPOSAL_HOLD_RENEW_MS = 20_000;
+/** RL-58 T3: the FOR YOU safety poll (attention and the aide's proposals and instructions) while the event stream is down. */
+export const FOR_YOU_POLL_MS = 30_000;
+/** RL-58 T3: `o` when no offer waits. */
+export const NO_OFFER_TEXT = "no offer waits on you · O opens the offers and debriefs panel";
 
 /** RL-45 REQ-TU-6: a copy of the reply with `role: "aide"` on each live session whose sid is in `aide` (RL-44). */
 export function withAideRole(r: SessionsResponse): SessionsResponse {
@@ -360,7 +366,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   /** The `l` login runs on the normal screen; `loginPending`: it succeeded, the daemon has not said so yet. */
   let loggingIn = false;
   let loginPending: { hub: string; at: number; until: number } | undefined;
-  let prompt: { kind: "say" | "labels" | "aide" | "find"; label: string; value: string; target: string } | undefined;
+  let prompt: { kind: "say" | "labels" | "aide" | "find" | "answer"; label: string; value: string; target: string } | undefined;
   let paused = false;
   /** The columns of the list, and the `c` picker while it is open. */
   let columns: readonly ColumnKey[] | undefined = opts.columns;
@@ -472,7 +478,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   const draw = () => {
     if (paused || stopped) return;
     // RL-58 T4: the activity feed and the preview are read only while the list shows them.
-    if (watch || keysHelp || picker || settingsPanel || newPanel || aideOpen || offersOpen || pulsesOpen || machines || goals) {
+    if (watch || keysHelp || pager || picker || settingsPanel || newPanel || aideOpen || offersOpen || pulsesOpen || machines || goals) {
       activityPoll.show(false);
       previewPoll.stop();
     }
@@ -496,6 +502,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const height = out.rows ?? 30;
     if (watch) return paintLines(renderWatch(watch, { width, height, header: opts.header + hubTag, now: Date.now(), status }), t0);
     if (keysHelp) return paintLines(renderKeys({ width, height, header: opts.header + hubTag, color, theme, status, top: keysHelp.top }), t0);
+    if (pager) return paintLines(renderPager(pager, { width, height, header: opts.header + hubTag, color, theme, status }), t0);
     if (picker) return paintLines(renderPicker(picker, { width, height, header: opts.header + hubTag, color, status }), t0);
     if (settingsPanel) {
       const layoutNote = layout === settings.layout ? undefined : `now ${layout} for this run (w), saved ${settings.layout} · ⏎ on Layout saves ${layout}`;
@@ -545,19 +552,27 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       return write(renderGoals(goals, { width: out.columns ?? 100, height: out.rows ?? 30, header, status, ...extra }));
     }
     const list = visibleOrder();
+    const fyRows = visibleForYou();
     selected = followAide(list, selected, onAide);
+    // RL-58 T3: the cursor may be on a FOR YOU row; else it goes to the first session (the main pane), then the first row.
+    const onItem = selected !== undefined && fyRows.some((r) => r.key === selected);
     // RL-58 T1: a find that shows nothing keeps the cursor for when it is cleared.
-    if (list.length > 0 && !list.some((s) => s.sid === selected)) {
+    if (!onItem && list.length > 0 && !list.some((s) => s.sid === selected)) {
       selected = list[0]?.sid;
       onAide = list[0] !== undefined && groupOf(list[0]) === "AIDE";
     }
+    if (opened && opened.key !== selected) closeOpened();
+    const openItemNow = opened ? itemOf(opened.key) : undefined;
+    const openW = openWidth();
+    const openPages = openItemNow ? itemPages(openItemNow, openW) : 1;
+    if (opened) opened.page = Math.min(opened.page, openPages - 1);
     // RL-57 REQ-V-7: the older-Claude notice, on the session list only (U acts there).
     const outdatedNotice = claudeNotice(outdatedCount(data.sessions), installedOf(daemonStatus)?.version, width, color);
     // RL-58 T4: the aide line (setting `aide: line`); `t` turns it into the prompt.
     const aideLineOn = settings.aide === "line" && aide !== undefined && aideShown();
     const inLine = aideLineOn && prompt?.kind === "aide";
     const aideLine = !aide || !aideLineOn ? undefined : inLine && prompt ? renderAidePrompt(prompt.value, width, theme) : renderAideLine(aideLineState(aide, aideTurns, now), width, theme);
-    const frame = composeLayout({ layout: drawnLayout(layout, width), forYou, activity: activityPoll.state, preview: previewPoll.state, installed: installedOf(daemonStatus)?.version, view: {
+    const frame = composeLayout({ layout: drawnLayout(layout, width), forYou: fyRows, activity: activityPoll.state, preview: previewPoll.state, installed: installedOf(daemonStatus)?.version, view: {
       sessions: data.sessions,
       messages: data.messages,
       selected,
@@ -585,7 +600,12 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       find,
       unread,
       aideLine,
-      hints: inLine ? AIDE_TYPING_HINTS : undefined,
+      hints: inLine ? AIDE_TYPING_HINTS : openItemNow && opened && !prompt ? `${openHints(openItemNow, opened.page, openPages)} · ? keys` : undefined,
+      forYou: fyRows,
+      openKey: openItemNow ? opened?.key : undefined,
+      openLines: openItemNow && opened ? openLines(openItemNow, openW, opened.page, now) : undefined,
+      snoozed: fySnoozed,
+      onItem: onItem && !openItemNow,
       aideNotice: aideLineOn && aideNoticeText === AIDE_NOTICE ? undefined : aideNotice,
     } });
     listTop = frame.top;
@@ -673,8 +693,118 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   /** The idle sessions whose turn ended after you saw them (✓). */
   let unread: Set<string> = new Set();
   const bellWatch = new BellWatch();
-  /** RL-58 T3: the FOR YOU items `i` walks after the sessions that need you (set through `setForYou`). */
+  /** RL-58 T3: the FOR YOU rows (built from the sources below; `opts.forYou` may set them instead). */
   let forYou: ForYouRow[] = [];
+  /** RL-58 T3: the sources of FOR YOU besides offers and messages: the attention list (null: not read), the aide's proposals and notes. */
+  let attention: Attention[] | null = null;
+  let fyProposals: AideProposal[] = [];
+  let fyNotes: AideNotes | undefined;
+  let fySnoozed = 0;
+  /** A test or embedder sets the rows itself (opts.forYou): nothing is built here. */
+  const forYouExternal = opts.forYou !== undefined;
+  /** The first full load of every source is done: from then on a new key may ring the bell. */
+  let forYouBased = false;
+  const snoozeStore = new SnoozeStore({ stateDir: opts.stateDir, pid: process.pid });
+  snoozeStore.load(Date.now());
+  /** RL-58 T3: the open FOR YOU item (its page, for a long proposal; the hold renewal), and the `v` pager. */
+  let opened: { key: string; page: number; timer?: NodeJS.Timeout | undefined; busy: boolean } | undefined;
+  let pager: PagerState | undefined;
+  /** The FOR YOU rows the find shows; the cursor goes through them, then the sessions. */
+  const visibleForYou = (): ForYouRow[] => findForYou(forYou, find);
+  /** The built item of a key (with its source), or undefined. */
+  const itemOf = (key: string | undefined): ForYouItem | undefined => (key === undefined ? undefined : (forYou.find((r) => r.key === key && "src" in r) as ForYouItem | undefined));
+  /** One cursor over FOR YOU then the sessions (v2 M1). */
+  const cursorKeys = (): string[] => [...visibleForYou().map((r) => r.key), ...visibleOrder().map((s) => s.sid)];
+  /** The width of an open item's lines: the panel's in Detail, else the screen's. */
+  const openWidth = (): number => {
+    const width = out.columns ?? 100;
+    return drawnLayout(layout, width) === "detail" ? detailPanelWidth(width) : width;
+  };
+  const closeOpened = () => {
+    const o = opened;
+    if (!o) return;
+    opened = undefined;
+    if (o.timer) {
+      clearInterval(o.timer);
+      const it = itemOf(o.key);
+      if (it?.src.type === "proposal") void client.proposalHold(it.src.proposal.id, true).catch(() => undefined);
+    }
+  };
+  /** Open an item in place; a proposal takes its hold (RL-46 REQ-PR-8), renewed while it is open. */
+  const openItem = (item: ForYouItem) => {
+    closeOpened();
+    opened = { key: item.key, page: 0, busy: false };
+    if (item.src.type === "proposal" && typeof client.proposalHold === "function") {
+      const id = item.src.proposal.id;
+      const hold = () => void client.proposalHold(id).catch(() => undefined);
+      hold();
+      opened.timer = setInterval(hold, PROPOSAL_HOLD_RENEW_MS);
+    }
+  };
+  /** The key the cursor goes to when `key` leaves FOR YOU: the next row, else the one before, else the first session. */
+  const neighbourOf = (key: string): string | undefined => {
+    const rows = visibleForYou();
+    const i = rows.findIndex((r) => r.key === key);
+    if (i < 0) return undefined;
+    return rows[i + 1]?.key ?? rows[i - 1]?.key ?? visibleOrder()[0]?.sid;
+  };
+  /** RL-58 T3: build the FOR YOU rows from what was read; an open item that left closes with a note. */
+  const rebuildForYou = () => {
+    if (forYouExternal) return;
+    // The aide's proposals and instructions only while the aide is on (RL-45: no aide, no aide items).
+    const aideOn = aide?.enabled !== false;
+    const b = buildForYou({ attention, offers, debriefs, proposals: aideOn ? fyProposals : [], notes: aideOn ? fyNotes : undefined, messages: data.messages, sessions: data.sessions, snoozed: snoozeStore.map, now: Date.now() });
+    const was = forYou;
+    if (selected !== undefined && was.some((r) => r.key === selected) && !b.rows.some((r) => r.key === selected)) selected = neighbourOf(selected) ?? selected;
+    forYou = b.rows;
+    fySnoozed = b.snoozed;
+    if (opened && !forYou.some((r) => r.key === opened?.key)) {
+      const gone = was.find((r) => r.key === opened?.key);
+      closeOpened();
+      if (status === undefined) status = `${gone?.name ?? "the item"} is no longer waiting on you`;
+    }
+    requestDraw();
+    if (forYouBased && bellWatch.forYouItems(forYou.map((x) => x.key), settings.bell)) ring();
+  };
+  /** RL-58 T3: the attention list (`GET /local/read/attention?format=json`); an error or offline hub: none. */
+  const loadAttention = async () => {
+    if (forYouExternal || typeof client.attention !== "function") return;
+    try {
+      attention = await client.attention();
+    } catch {
+      attention = null;
+    }
+    rebuildForYou();
+  };
+  /** RL-58 T3: the aide's open proposals and pending instructions (FOR YOU rows); a daemon without them: none. */
+  const loadForYouAide = async () => {
+    if (forYouExternal) return;
+    if (typeof client.proposals === "function") {
+      try {
+        fyProposals = orderedProposals((await client.proposals()).proposals);
+      } catch {
+        fyProposals = [];
+      }
+    }
+    if (typeof client.aideNotes === "function") {
+      try {
+        fyNotes = await client.aideNotes();
+      } catch {
+        fyNotes = undefined;
+      }
+    }
+    rebuildForYou();
+  };
+  /** RL-58 T3 fix: the aide line follows the aide session's own events (a turn ends through a hook, not an aide route). */
+  let aideReadQueued = false;
+  const aideSoon = () => {
+    if (aideReadQueued) return;
+    aideReadQueued = true;
+    setTimeout(() => {
+      aideReadQueued = false;
+      if (!stopped) void loadAide().then(requestDraw);
+    }, 200);
+  };
   let streamState: EventsState | undefined;
   let stream: EventsHandle | undefined;
   let drawQueued = false;
@@ -700,6 +830,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     if (full) seenStore.prune(data.sessions);
     unread = unreadSids(data.sessions, seenStore.map);
     if (bellWatch.sessions(data.sessions, settings.bell)) ring();
+    // RL-58 T3: undelivered messages are FOR YOU rows.
+    if (forYou.some((r) => r.kind === "message") || data.messages.some((m) => m.state !== "pending" && m.state !== "delivered")) rebuildForYou();
   };
   const markSeen = (sids: Iterable<string>) => {
     if (seenStore.mark(sids, Date.now())) unread = unreadSids(data.sessions, seenStore.map);
@@ -715,11 +847,14 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   };
   /** RL-58 T3 hook: `i` landed on a FOR YOU item; T3 moves its cursor there. Until then: its label. */
   const showForYou = (e: Extract<WaitingEntry, { tier: "foryou" }>) => {
-    status = e.item.label ?? e.key;
+    closeOpened();
+    selected = e.key;
+    onAide = false;
+    if (status === NOTHING_WAITS) status = undefined;
   };
   /** `i`: the cursor to the next thing that waits on you (needs you, FOR YOU, unread ✓), after the current one. */
   const nextWaitingKey = () => {
-    const e = waiting({ sessions: visibleOrder(), forYou, seen: seenStore.map }).next(selected);
+    const e = waiting({ sessions: visibleOrder(), forYou: visibleForYou(), seen: seenStore.map }).next(selected);
     if (!e) status = NOTHING_WAITS;
     else if (e.tier === "foryou") showForYou(e);
     else {
@@ -735,6 +870,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       if (w === "offers") void loadOffers();
       else if (w === "aide") {
         void loadAide().then(requestDraw);
+        void loadForYouAide();
         if (aideOpen) void loadAideLists().then(requestDraw);
       } else if (w === "fleet" && machines) void loadFleet();
       else if (w === "pulses" && pulsesOpen) void loadPulses();
@@ -747,7 +883,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           () => undefined,
         );
       }
-      // "attention": the FOR YOU list of RL-58 T3 re-reads here.
+      else if (w === "attention") void loadAttention();
     }
   };
   const onEvent = (e: LocalEvent) => {
@@ -767,9 +903,13 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       }
       data = withAideRole({ ...data, sessions });
       afterData(false);
+      // RL-58 T3: the aide session changed (a turn started or ended): the aide line reads the aide again.
+      const changed = "session" in e ? e.session : undefined;
+      if ((changed && isAide(changed)) || (aide?.sid !== undefined && sid === aide.sid)) aideSoon();
     } else if (e.type === "messages") {
       const gone = new Set([...e.gone, ...e.messages.map((m) => m.id)]);
       data = { ...data, messages: [...data.messages.filter((m) => !gone.has(m.id)), ...e.messages] };
+      rebuildForYou();
     } else if (e.type === "status") applyStatus(e.status as unknown as DaemonStatus, 0);
     else if (e.type === "invalidate") {
       // A changed aide role list: re-list, so the role marks follow it.
@@ -780,7 +920,10 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   };
   // ---------- end RL-58 T2 data ----------
 
+  /** RL-58 fix S4: set by the key loop: drop the keys typed while away (a jump, an attach) and reset the reader. */
+  let dropTyped: (() => void) | undefined;
   const enter = () => {
+    dropTyped?.();
     input.setRawMode(true);
     input.resume();
     // RL-58 T1: mouse reports only with the setting on (off: a drag selects text).
@@ -796,15 +939,21 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     previewPoll.stop();
     out.write(mouseOn() ? MOUSE_OFF + ALT_OFF : ALT_OFF);
     input.setRawMode(false);
+    // RL-58 fix S4: no key typed in another program (an attached session) reaches the TUI's queue.
+    input.pause();
+    dropTyped?.();
   };
 
+  /** RL-58 T3: one cursor over the FOR YOU rows, then the sessions (Band: from the band into the sessions). */
   const move = (delta: number) => {
-    const list = visibleOrder();
-    if (list.length === 0) return;
-    const i = Math.max(0, list.findIndex((s) => s.sid === selected));
-    const next = list[Math.min(list.length - 1, Math.max(0, i + delta))];
-    selected = next?.sid;
-    onAide = next !== undefined && groupOf(next) === "AIDE";
+    const keys = cursorKeys();
+    if (keys.length === 0) return;
+    closeOpened();
+    const at = keys.indexOf(selected ?? "");
+    // No cursor yet (no session, FOR YOU only): the first move lands on the first row.
+    selected = at < 0 ? keys[0] : keys[Math.min(keys.length - 1, Math.max(0, at + delta))];
+    const s = data.sessions.find((x) => x.sid === selected);
+    onAide = s !== undefined && groupOf(s) === "AIDE";
     draw();
   };
 
@@ -835,6 +984,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       debriefs = [];
       decided = [];
     }
+    rebuildForYou();
     draw();
   };
   const moveOffer = (delta: number) => {
@@ -936,7 +1086,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         proposedUntil = Date.now() + AIDE_NOTICE_MS;
       }
       proposalBase = open;
+      const wasOn = aide?.enabled !== false;
       aide = a;
+      if (wasOn !== (a.enabled !== false)) rebuildForYou();
       // RL-58 T4: the aide line reads the turns it names (once each).
       if (settings.aide === "line") void aideTurns.sync(a).then((changed) => (changed ? draw() : undefined));
       return undefined;
@@ -996,6 +1148,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     let offersTimer: NodeJS.Timeout | undefined;
     // ---------- RL-58 T2: the polls follow the event stream ----------
     let safetyTimer: NodeJS.Timeout | undefined;
+    /** RL-58 T3: the FOR YOU safety poll while the stream is down. */
+    let forYouTimer: NodeJS.Timeout | undefined;
     let timersOn = false;
     /**
      * Stream open: a 1 s redraw (ages; a waiting login still polls) and a 30 s safety re-list; the 5 s
@@ -1005,10 +1159,16 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       if (timer) clearInterval(timer);
       if (offersTimer) clearInterval(offersTimer);
       if (safetyTimer) clearInterval(safetyTimer);
-      timer = offersTimer = safetyTimer = undefined;
+      if (forYouTimer) clearInterval(forYouTimer);
+      timer = offersTimer = safetyTimer = forYouTimer = undefined;
       if (streamState === "open") {
         timer = setInterval(() => (loginPending ? void refresh() : requestDraw()), 1_000);
-        safetyTimer = setInterval(() => void refresh(), SAFETY_POLL_MS);
+        // RL-58 fix M2: the safety re-read also reads offers and the aide (an invalidation the daemon did not send).
+        safetyTimer = setInterval(() => {
+          void refresh();
+          void loadOffers();
+          if (!aideOpen) void loadAide().then(draw);
+        }, SAFETY_POLL_MS);
         return;
       }
       timer = setInterval(() => void refresh(), 1_000);
@@ -1017,6 +1177,10 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         // RL-45 REQ-TU-3: with the panel closed, the aide is read with the offers.
         if (!aideOpen) void loadAide().then(draw);
       }, 5_000);
+      forYouTimer = setInterval(() => {
+        void loadAttention();
+        void loadForYouAide();
+      }, FOR_YOU_POLL_MS);
     };
     const startEvents = () => {
       if (stream || opts.events === false || typeof client.events !== "function") return;
@@ -1049,9 +1213,10 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       if (timer) clearInterval(timer);
       if (offersTimer) clearInterval(offersTimer);
       if (safetyTimer) clearInterval(safetyTimer);
+      if (forYouTimer) clearInterval(forYouTimer);
       if (fleetTimer) clearInterval(fleetTimer);
       if (pulsesTimer) clearInterval(pulsesTimer);
-      timer = offersTimer = safetyTimer = fleetTimer = pulsesTimer = undefined;
+      timer = offersTimer = safetyTimer = forYouTimer = fleetTimer = pulsesTimer = undefined;
       stopAideTimers();
       seenStore.flush();
     };
@@ -1064,6 +1229,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const shutdown = () => {
       screen.cancel();
       closeProposalConfirm();
+      closeOpened();
       stopTimers();
       out.off("resize", onResize);
       input.off("data", onData);
@@ -1071,6 +1237,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       keyQueue.clear();
       leave();
       input.pause();
+      process.off("exit", restoreTerminal);
     };
     const quit = () => {
       stopped = true;
@@ -1080,6 +1247,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     /** Back from the normal screen: listeners, timers, the alternate screen. */
     const resume = () => {
       input.on("data", onData);
+      process.once("exit", restoreTerminal);
       out.on("resize", onResize);
       startTimers();
       enter();
@@ -1433,6 +1601,183 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       return draw();
     };
 
+    // ---------- RL-58 T3: decisions inside an opened FOR YOU item ----------
+
+    /** After a decision: the row leaves at once (the cursor goes to the next one), then the source is read again. */
+    const dropItem = (key: string) => {
+      const next = neighbourOf(key);
+      if (selected === key) selected = next;
+      closeOpened();
+      forYou = forYou.filter((r) => r.key !== key);
+    };
+    /** An act's reply: the status, the item dropped, or (stale) the fresh item shown in its place, still open. */
+    const applyAct = (r: Awaited<ReturnType<DaemonClient["act"]>>, item: ForYouItem) => {
+      const o = actOutcome(r, item);
+      status = o.status;
+      if (r.ok && r.attention) attention = r.attention;
+      if (o.fresh) {
+        const fk = o.fresh.key ?? attentionKey(o.fresh);
+        attention = [...(attention ?? []).filter((a) => (a.key ?? attentionKey(a)) !== item.key && (a.key ?? attentionKey(a)) !== fk), o.fresh];
+        if (opened) {
+          opened.key = fk;
+          opened.page = 0;
+          opened.busy = false;
+        }
+        selected = fk;
+      } else if (o.drop || r.ok) {
+        attention = (attention ?? []).filter((a) => (a.key ?? attentionKey(a)) !== item.key);
+        dropItem(item.key);
+      } else if (opened) opened.busy = false;
+      rebuildForYou();
+      if (r.ok || o.drop) void loadAttention();
+    };
+    /** `y` (yes) or `d` (no) on an opened item: one call through /local/act or the offer and aide routes. */
+    const decideItem = async (item: ForYouItem, yes: boolean, text?: string) => {
+      if (opened) opened.busy = true;
+      status = (item.name ?? item.key) + (yes ? ": doing it…" : ": declining…");
+      draw();
+      const src = item.src;
+      try {
+        if (src.type === "attention") {
+          const k = itemKeys(item);
+          if (!k.act) throw new Error("nothing to decide here");
+          const r = await client.act({ action: k.act, key: item.key, ...(k.act === "approve-plan" && src.item.planVersion !== undefined ? { planVersion: src.item.planVersion } : {}), ...(text !== undefined ? { text } : {}) });
+          applyAct(r, item);
+          return draw();
+        }
+        if (src.type === "offer") {
+          const step = src.offer.step;
+          if (yes) status = (await client.accept(step)).message;
+          else {
+            await client.decline(step);
+            status = "Declined " + step + ".";
+          }
+          offers = offers.filter((x) => x.step !== step);
+          dropItem(item.key);
+          rebuildForYou();
+          void loadOffers();
+          return draw();
+        }
+        if (src.type === "proposal") {
+          status = await decideProposal(src.proposal, yes ? "confirm" : "reject");
+          fyProposals = fyProposals.filter((p) => p.id !== src.proposal.id);
+          dropItem(item.key);
+          rebuildForYou();
+          void loadForYouAide();
+          void loadAide().then(requestDraw);
+          return draw();
+        }
+        if (src.type === "instruction") {
+          const id = src.instruction.id;
+          const r = await client.instructionDecide(id, yes ? "keep" : "reject");
+          status = "i" + id + " " + (r.result ?? (yes ? "kept" : "rejected"));
+          if (fyNotes) fyNotes = { ...fyNotes, instructions: fyNotes.instructions.filter((x) => x.id !== id) };
+          dropItem(item.key);
+          rebuildForYou();
+          void loadForYouAide();
+          return draw();
+        }
+        status = "nothing to decide here";
+      } catch (e) {
+        status = daemonErrorText(e);
+      }
+      if (opened) opened.busy = false;
+      draw();
+    };
+    /** v: the full text in a pager; a plan's text comes from the goal read (mesh show). */
+    const openPager = (item: ForYouItem) => {
+      const width = out.columns ?? 100;
+      const src = item.src;
+      const text = src.type === "proposal" ? proposalTextPages(src.proposal, width - 4, 1_000).flat().join("\n") + "\n\nwhy (the aide's words): " + src.proposal.why : (item.body ?? [item.text ?? item.key]).join("\n\n");
+      const p: PagerState = { title: item.title ?? item.name ?? item.key, lines: pagerLines(text, width), top: 0 };
+      pager = p;
+      const goal = src.type === "attention" ? src.item.goal : undefined;
+      if (goal && typeof client.read === "function") {
+        status = "reading " + goal + "…";
+        void client.read("goal", { id: goal }, "text").then(
+          (r) => {
+            if (pager !== p) return;
+            if (r.text) p.lines = pagerLines(r.text, width);
+            status = r.offline ? "the hub is offline: the item's own text" : undefined;
+            draw();
+          },
+          (e: unknown) => {
+            if (pager !== p) return;
+            status = daemonErrorText(e);
+            draw();
+          },
+        );
+      }
+      draw();
+    };
+    /** RL-58 T3 (v2 M2-M4): the keys of an opened item; only the ones it offers act. */
+    const openedKey = async (key: string) => {
+      const o = opened as NonNullable<typeof opened>;
+      const item = itemOf(o.key);
+      if (key === "\x03") return quit();
+      if (!item) {
+        closeOpened();
+        return draw();
+      }
+      // A decision is on its way: no key counts until it answers.
+      if (o.busy) return;
+      if (key === "?") {
+        keysHelp = { top: 0 };
+        return draw();
+      }
+      const name = item.name ?? item.key;
+      const pages = itemPages(item, openWidth());
+      if (key === "\x1b" || key === "\x1b[D" || key === "\x1bOD" || key === "q") {
+        closeOpened();
+        status = undefined;
+        return draw();
+      }
+      if (key === "\r" || key === " ") {
+        if (o.page < pages - 1) {
+          o.page += 1;
+          return draw();
+        }
+        closeOpened();
+        return draw();
+      }
+      if (key === "\x1b[A" || key === "\x1bOA" || key === "k") return move(-1);
+      if (key === "\x1b[B" || key === "\x1bOB" || key === "j") return move(1);
+      if (key === "v") return openPager(item);
+      const k = itemKeys(item);
+      if (key === "y") {
+        if (!k.y) {
+          status = "y does nothing on " + name + (k.s ? "; s answers" : k.command ? "; see: " + k.command : "");
+          return draw();
+        }
+        // RL-46 REQ-TP-3: a long proposal is confirmed only on its last page.
+        if (o.page < pages - 1) {
+          status = READ_TO_THE_END;
+          return draw();
+        }
+        return await decideItem(item, true);
+      }
+      if (key === "d") {
+        if (!k.d) {
+          status = "d does nothing on " + name;
+          return draw();
+        }
+        // v2 M3 (d): a gate reject needs the steps to reopen: the exact command, nothing sent.
+        if (item.src.type === "attention" && k.act === "pass-gate") {
+          status = "to reject " + name + ", run: " + (k.command ?? "");
+          return draw();
+        }
+        return await decideItem(item, false);
+      }
+      if (key === "s") {
+        if (!k.s) {
+          status = "s does nothing on " + name;
+          return draw();
+        }
+        prompt = { kind: "answer", label: "answer " + name + ": ", value: "", target: item.key };
+        return draw();
+      }
+    };
+
     /** RL-56 REQ-NS-2, REQ-NS-8: list the panel's folder (dot-folders when the filter starts with `.`); a readdir error is the status. */
     const loadNew = (p: NewPanelState) => {
       if (p.error !== undefined && status === p.error) status = undefined;
@@ -1528,8 +1873,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           refilter(p, false);
         } else goUp(p);
       } else if (key === "\r") {
-        if (row?.kind === "here") return await startNew(p.dir);
-        if (row?.kind === "folder") return await startNew(row.path);
+        // RL-58 fix M1: the start runs beside the key queue (`starting` guards it), so Esc, N and Ctrl+C still work.
+        if (row?.kind === "here") return void startNew(p.dir).catch(keyError);
+        if (row?.kind === "folder") return void startNew(row.path).catch(keyError);
         if (row?.kind === "up") goUp(p);
       } else {
         const add = askChunk(key);
@@ -1542,6 +1888,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
 
     // RL-58 WP1: a chunk is split into keys (a burst, a paste, a sequence split over two chunks), and the keys
     // run one at a time: a key never runs while the previous key's action still awaits.
+    /** RL-58 fix M1: an error of an action that runs beside the key queue goes to the status line. */
+    const keyError = (e: unknown) => {
+      status = daemonErrorText(e);
+      draw();
+    };
     const keyQueue = createKeyQueue(
       (key) => {
         if (!isPaste(key)) return onKey(key);
@@ -1556,9 +1907,31 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       },
     );
     const keyReader = createKeyReader((keys) => {
-      for (const k of keys) keyQueue.push(k);
+      for (const k of keys) {
+        // RL-58 fix M1: Ctrl+C quits at once, past the keys still queued, unless a prompt, a confirm or a login takes it.
+        if (k === "\x03" && !prompt && !confirm && !proposalConfirm && !loggingIn && !upgrading) {
+          keyQueue.clear();
+          quit();
+          return;
+        }
+        keyQueue.push(k);
+      }
     });
     const onData = (b: Buffer) => keyReader.feed(b);
+    dropTyped = () => {
+      keyReader.reset();
+      keyQueue.clear();
+    };
+    /** RL-58 fix S1: a crash leaves no alternate screen, mouse reports or bracketed paste behind. */
+    const restoreTerminal = () => {
+      if (paused) return;
+      try {
+        out.write(MOUSE_OFF + ALT_OFF);
+      } catch {
+        // the terminal is gone
+      }
+    };
+    process.once("exit", restoreTerminal);
     /** RL-58 T1: a mouse report (only with the `mouse` setting on): on the list, a click selects, a click on the selected row jumps, the wheel moves. */
     const onMouse = async (e: MouseEvent): Promise<void> => {
       if (!mouseOn() || prompt || confirm || proposalConfirm || picker || settingsPanel || keysHelp || newPanel || watch) return;
@@ -1575,7 +1948,10 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         return;
       }
       selected = sid;
-      onAide = groupOf(data.sessions.find((s) => s.sid === sid) as Session) === "AIDE";
+      closeOpened();
+      // RL-58 T3: a FOR YOU row has a key, not a session.
+      const hit = data.sessions.find((s) => s.sid === sid);
+      onAide = hit !== undefined && groupOf(hit) === "AIDE";
       draw();
     };
     const onKey = async (key: string) => {
@@ -1592,6 +1968,21 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         else if (key === "\x03") return quit();
         else if (key === "\x1b[B" || key === "j") h.top += 1;
         else if (key === "\x1b[A" || key === "k") h.top = Math.max(0, h.top - 1);
+        else return;
+        return draw();
+      }
+      // RL-58 T3: the `v` pager takes its own keys.
+      if (pager) {
+        const p = pager;
+        const page = Math.max(1, (out.rows ?? 30) - 5);
+        if (key === "v" || key === "q" || key === "\x1b" || key === "\x1b[D" || key === "\x1bOD") {
+          pager = undefined;
+          if (status?.startsWith("reading ")) status = undefined;
+        } else if (key === "\x03") return quit();
+        else if (key === "\x1b[B" || key === "\x1bOB" || key === "j") p.top += 1;
+        else if (key === "\x1b[A" || key === "\x1bOA" || key === "k") p.top = Math.max(0, p.top - 1);
+        else if (key === "\x1b[6~" || key === " ") p.top += page;
+        else if (key === "\x1b[5~") p.top = Math.max(0, p.top - page);
         else return;
         return draw();
       }
@@ -1641,15 +2032,20 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           }
           status = `killing ${c.who}…`;
           draw();
-          try {
-            const r = await client.kill(c.sid);
-            status = `killed ${c.who}${r.signal === "SIGKILL" ? " (SIGKILL: it did not exit on SIGTERM)" : ""}`;
-          } catch (e) {
-            status = e instanceof Error ? e.message : String(e);
-          }
-          return await refresh();
+          // RL-58 fix M1: the kill runs beside the key queue; the other keys stay live.
+          void (async () => {
+            try {
+              const r = await client.kill(c.sid);
+              status = `killed ${c.who}${r.signal === "SIGKILL" ? " (SIGKILL: it did not exit on SIGTERM)" : ""}`;
+            } catch (e) {
+              status = e instanceof Error ? e.message : String(e);
+            }
+            await refresh();
+          })().catch(keyError);
+          return;
         }
-        if (c.kind === "upgrade") return await upgradeSession(c, key);
+        // RL-58 fix M1: a restart takes seconds; it runs beside the key queue (`restarting` guards it).
+        if (c.kind === "upgrade") return void upgradeSession(c, key).catch(keyError);
         if (key === "\r") return await runUpgrade(c.kind);
         return draw();
       }
@@ -1690,6 +2086,18 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         if (key === "\r") {
           const p = prompt;
           prompt = undefined;
+          if (p.kind === "answer") {
+            // RL-58 T3: the answer to a hub question, sent through /local/act as you.
+            const item = itemOf(p.target);
+            const text = p.value.trim();
+            if (!item) status = "the question is gone; nothing was sent";
+            else if (!text) status = "an empty answer sends nothing";
+            else {
+              if (!opened || opened.key !== item.key) openItem(item);
+              await decideItem(item, true, text);
+            }
+            return draw();
+          }
           if (p.kind === "labels") {
             // MM-2: an empty value clears the labels; an invalid one changes nothing.
             const r = parseLabels(p.value);
@@ -1709,21 +2117,32 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
             aideDraft = "";
             if (text) {
               lastAsked = text;
-              try {
-                const r = await client.aideAsk(text, "tui");
-                status = r.queued ? "asked the aide (queued)" : "asked the aide";
-              } catch (e) {
-                status = aideAskError(e);
-              }
-              await loadAide();
+              // RL-58 fix M1: the ask runs beside the key queue.
+              void (async () => {
+                try {
+                  const r = await client.aideAsk(text, "tui");
+                  status = r.queued ? "asked the aide (queued)" : "asked the aide";
+                } catch (e) {
+                  status = aideAskError(e);
+                }
+                await loadAide();
+                await refresh();
+              })().catch(keyError);
+              return draw();
             }
           } else if (p.value.trim()) {
-            try {
-              const r = await client.say(p.target, p.value.trim());
-              status = `message ${r.message.state === "delivered" ? "delivered" : "queued"} for ${p.label.replace(/^say to |: $/g, "")}`;
-            } catch (e) {
-              status = e instanceof Error ? e.message : String(e);
-            }
+            const value = p.value.trim();
+            // RL-58 fix M1: the say runs beside the key queue.
+            void (async () => {
+              try {
+                const r = await client.say(p.target, value);
+                status = `message ${r.message.state === "delivered" ? "delivered" : "queued"} for ${p.label.replace(/^say to |: $/g, "")}`;
+              } catch (e) {
+                status = e instanceof Error ? e.message : String(e);
+              }
+              await refresh();
+            })().catch(keyError);
+            return draw();
           }
           await refresh();
         } else if (key === "\x1b" || key === "\x03") {
@@ -1793,6 +2212,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         return draw();
       }
       if (newPanel) return await newPanelKey(newPanel, key);
+      // RL-58 T3: an opened FOR YOU item takes the keys it offers (y d s v; Esc ← q close).
+      if (opened) return await openedKey(key);
       if (key === "\x12") return await ctrlR();
       // `l`, on every panel while the login notice offers it.
       if (key === "l") {
@@ -1848,7 +2269,23 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         startAideTimers();
         return draw();
       }
-      if (key === "o") {
+      if (key === "o" && !offersOpen) {
+        // RL-58 T3 (v2 S11): `o` moves the cursor to the first offer in FOR YOU; `O` keeps the panel (debriefs, revert).
+        const first = visibleForYou().find((r) => r.kind === "offer");
+        if (!first) {
+          status = NO_OFFER_TEXT;
+          return draw();
+        }
+        closeAide();
+        if (machines) closeMachines();
+        closePulses();
+        goals = undefined;
+        selected = first.key;
+        onAide = false;
+        status = undefined;
+        return draw();
+      }
+      if (key === "O" || key === "o") {
         if (offersOpen) {
           offersOpen = false;
           status = undefined;
@@ -1998,6 +2435,30 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         status = n ? `marked ${n} read` : "nothing unread";
         return draw();
       }
+      // RL-58 T3: a closed FOR YOU row: ⏎ or Space opens it, z snoozes it; no decision here (v2 M2).
+      const row = visibleForYou().find((r) => r.key === selected);
+      if (row) {
+        if (key === "\r" || key === " ") {
+          const item = itemOf(row.key);
+          if (!item) status = row.label ?? row.text ?? row.key;
+          else {
+            openItem(item);
+            status = undefined;
+          }
+          return draw();
+        }
+        if (key === "z") {
+          const now = Date.now();
+          const next = neighbourOf(row.key);
+          snoozeStore.snooze(row.key, now);
+          if (forYouExternal) forYou = forYou.filter((r) => r.key !== row.key);
+          selected = next;
+          status = `snoozed ${row.name ?? row.key} for 1 h (this TUI only)`;
+          rebuildForYou();
+          return draw();
+        }
+        return;
+      }
       const s = current();
       if (!s) return;
       if (key === "z") {
@@ -2086,8 +2547,16 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     out.on("resize", onResize);
     enter();
     void refresh(true);
-    void loadOffers();
     void loadAide().then(draw);
+    // RL-58 T3: FOR YOU from every source; the first full load is the bell's baseline (no empty list first).
+    void Promise.allSettled([loadOffers(), loadAttention(), loadForYouAide()]).then(() => {
+      if (forYouExternal || stopped) return;
+      forYouBased = true;
+      bellWatch.forYouItems(
+        forYou.map((x) => x.key),
+        settings.bell,
+      );
+    });
     opts.forYou?.(setForYou);
     void opts.escapeHint?.().then(
       (h) => {

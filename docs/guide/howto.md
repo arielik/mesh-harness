@@ -78,8 +78,34 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
   sessions that match (`/ api · 3 of 12` above the columns); ↑↓ move, ⏎ keeps the find, Esc or
   Ctrl+C clears it. With a find kept, Esc or ← clears it.
 - **i** moves the cursor to the next thing that waits on you: a session that needs you (the one that
-  has waited longest first), then an unread `✓` session (oldest stop first); press it again for the
-  one after, and it wraps around. With nothing waiting the status line says `nothing waits on you`.
+  has waited longest first), then the FOR YOU rows in their order, then an unread `✓` session
+  (oldest stop first); press it again for the one after, and it wraps around. With nothing waiting
+  the status line says `nothing waits on you`.
+- **FOR YOU** (0.1.79 and later) is the first group of the list: what waits on you that is not a
+  session. Plan approvals and gates (`◇`), hub questions (`?`), offers to this machine and your
+  debriefs (`→`), the aide's proposals and pending instructions (`◆`), failed, parked or paused steps
+  and messages that could not be delivered (`✗`). A session that needs you is never a FOR YOU row
+  (it is under NEEDS YOU), and the header counts each thing once: `3 need you · 6 for you`. The
+  cursor goes through FOR YOU and the sessions as one list (in the band layout too: ↓ from the band
+  goes on into the sessions). No key decides on a closed row:
+  - **⏎** (or Space) opens the item in place (in the detail layout the panel shows it and says
+    `open`): its full text, and the hint line shows only the keys it offers.
+  - Inside it, **y** does what it offers: approve plan v2 (the version shown is sent; when a v3 came
+    meanwhile it is refused and the item shows v3, nothing approved), pass a gate, resume a failed or
+    parked step, accept an offer, confirm an aide proposal (a long one only on its last page: ⏎ shows
+    the next page), keep an instruction. **d** declines an offer or rejects a proposal or an
+    instruction; on a gate it shows the exact `mesh step reject <step> --reopen … --comment "…"` to
+    copy and sends nothing. **s** answers a question (a prompt; the answer goes to the hub as you).
+    **v** shows the full text in a pager (a plan: the goal as `mesh show` prints it). Esc, ← or `q`
+    close; ↑↓ move on (and close it).
+  - Plan approvals, gates, resumes and answers go through the daemon (`/local/act`) as your hub login;
+    a hub older than 0.1.79 cannot say the plan version, so the status line says to run
+    `mesh goal approve <G>`. A debrief, a paused step or an undelivered message has nothing to
+    decide here: it shows the command or the session to go to.
+  - **z** on a closed FOR YOU row snoozes it for an hour, in this TUI only (`tui-snooze.json` next to
+    the seen file); the head counts them (`FOR YOU (5) · 1 snoozed`).
+  - **o** moves the cursor to the first offer. **O** opens the offers and debriefs panel of earlier
+    releases (accept, decline, `u` reverts a debrief decision).
 - **✓ unread** (0.1.79 and later): an idle session whose turn ended after you last looked at it shows
   `✓` instead of `○`, and the IDLE head counts them (`IDLE (3) · 2 unread`). You have looked at
   a session when you jumped to it from mesh (⏎, `mesh jump`, `mesh jump --next` or `prefix + J`)
@@ -93,7 +119,9 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
 - **`prefix + J`** (or `mesh jump --next` from a shell) goes to the pane of the next session that
   waits on you (permission, question, input), the one that has waited longest first, then the unread
   `✓` sessions (once the list has run and kept its seen file); from that pane it goes on to the next
-  and wraps around, and the session it lands on counts as read. When `mesh` or `mesh run` sets up the tmux session `mesh`,
+  and wraps around, and the session it lands on counts as read. When the next thing is a FOR YOU item
+  (read from the daemon when it answers within 300 ms), it has no pane: the status line names it and
+  says to open mesh to decide it. When `mesh` or `mesh run` sets up the tmux session `mesh`,
   it binds `J` on that tmux server only when `J` is free there (it never replaces your binding and
   refreshes only its own). `MESH_NEXT_KEY=K` picks another key, `MESH_NEXT_KEY=off` none; to bind it
   yourself: `bind-key J run-shell -b "mesh jump --next --from '#{pane_id}' --client '#{client_name}'"`.

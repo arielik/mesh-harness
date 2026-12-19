@@ -14,9 +14,10 @@
 import type { ActivityFeedView, ActivityItem, PreviewView } from "../../protocol/views.ts";
 import { messageStage } from "../../core/index.ts";
 import type { Message, Session } from "../../protocol/index.ts";
-import type { ForYouInput } from "../../core/waiting.ts";
-import { cell, claudeCell, ctxPercent, ctxWindowOf, DEFAULT_COLUMNS, fitColumns, headerCells, statusWidth, textWidth, tokens } from "./columns.ts";
-import { age, cleanLine, detail, groupOf, listChrome, listHeadLine, renderList, since, themeOf, tildePath, wrapText, type ListFrame, type View } from "./render.ts";
+import { cell, claudeCell, ctxPercent, ctxWindowOf, textWidth, tokens } from "./columns.ts";
+import { age, cleanLine, detail, forYouLine, forYouView, groupOf, listChrome, listHeadLine, renderList, since, themeOf, tildePath, wrapText, type ForYouRow, type ListFrame, type View } from "./render.ts";
+
+export { forYouLine, forYouView, type ForYouRow };
 import type { Region } from "./screen.ts";
 import type { Layout } from "./settings.ts";
 import type { IconName, Theme } from "./theme.ts";
@@ -32,27 +33,15 @@ export function drawnLayout(l: Layout, width: number): DrawnLayout {
   return l === "auto" ? (width >= DETAIL_SIDE_MIN ? "detail" : "list") : l;
 }
 
+/** RL-58 T3: the width of the Detail panel's text at a terminal width (right from DETAIL_SIDE_MIN, else the full width). */
+export function detailPanelWidth(width: number): number {
+  return width >= DETAIL_SIDE_MIN ? Math.min(100, Math.max(60, Math.floor(width * 0.4))) - 1 : width;
+}
+
 /** `w`: the layout after the one drawn now (list → band → detail → list). */
 export function nextLayout(l: Layout, width: number): DrawnLayout {
   const i = DRAWN_LAYOUTS.indexOf(drawnLayout(l, width));
   return DRAWN_LAYOUTS[(i + 1) % DRAWN_LAYOUTS.length] as DrawnLayout;
-}
-
-/**
- * One FOR YOU row (v2 M6: plan approvals, gates, questions, offers, failed steps, aide proposals, undelivered
- * messages; never a session). RL-58 T3 builds them; T4 draws them in the band and in the detail panel.
- */
-export interface ForYouRow extends ForYouInput {
-  /** decision ◇, question ?, offer →, aide ◆, failed ✗ (default: from `kind`, else ◇). */
-  icon?: IconName | undefined;
-  /** The NAME cell: `G14`, `#7 @bob` (default: the key). */
-  name?: string | undefined;
-  /** One line: what waits on you (default: `label`, else the key). */
-  text?: string | undefined;
-  /** The detail panel's title (default: `name · text`). */
-  title?: string | undefined;
-  /** The detail panel's text, one entry per paragraph (default: `text`); wrapped by the panel. */
-  body?: readonly string[] | undefined;
 }
 
 /** What the activity part shows. */
@@ -111,48 +100,24 @@ export function ruleLine(left: string, right: string, width: number, th: Theme):
   return `${l ? th.fg("rule", r) + th.bold(l.slice(r.length)) : ""}${th.fg("rule", r.repeat(fill))}${rt ? th.dim(rt.slice(0, -r.length)) + th.fg("rule", r) : ""}`;
 }
 
-const KIND_ICON: Record<string, IconName> = { plan: "decision", gate: "decision", attention: "decision", question: "question", offer: "offer", proposal: "aide", instruction: "aide", aide: "aide", failed: "failed", step: "failed", message: "failed" };
-
-/** A FOR YOU item with every display field (the defaults of ForYouRow). */
-export function forYouView(r: ForYouRow): { icon: IconName; name: string; text: string } {
-  return { icon: r.icon ?? (r.kind !== undefined ? KIND_ICON[r.kind] : undefined) ?? "decision", name: r.name ?? r.key, text: r.text ?? r.label ?? r.key };
-}
-
-/** The column where AGE ends in the list (the FOR YOU rows put their age there), else the width. */
-function ageEnd(v: View): number {
-  const keys = fitColumns(v.columns ?? DEFAULT_COLUMNS, v.width, 4);
-  const head = headerCells(keys, statusWidth(keys, v.width, 4));
-  const i = head.indexOf("AGE");
-  return i < 0 ? v.width : 4 + i + 3;
-}
-
-/** One FOR YOU row: cursor mark, icon, NAME, the text, the age at the AGE column. Exactly `width` columns. */
-export function forYouLine(row: ForYouRow, selected: boolean, v: View, th: Theme): string {
-  const r = { ...row, ...forYouView(row) };
-  const end = Math.min(v.width, ageEnd(v));
-  const ago = r.at === undefined ? "" : age(Math.max(0, v.now - r.at));
-  const textW = Math.max(0, end - 4 - 12 - 6);
-  const plain = `${selected ? th.glyph("cursor") : " "} ${th.glyph(r.icon)} ${cell(r.name, 10)}  ${cell(cleanLine(r.text), textW)}${cell(ago, 6, true)}`;
-  const line = cell(plain, v.width);
-  if (selected) return th.selected(line, v.width);
-  const g = th.glyph(r.icon);
-  const at = line.indexOf(g);
-  return at < 0 ? line : line.slice(0, at) + th.icon(r.icon) + line.slice(at + g.length);
-}
-
 /** RL-58 T4: the band (v2 Option 2): FOR YOU, at most a third of the height, then the SESSIONS rule. */
 export function bandLines(v: View, rows: readonly ForYouRow[], sessions: number, th: Theme): string[] {
-  const cap = Math.max(1, Math.floor(v.height / 3));
+  // RL-58 T3: an open item's lines show under its row; the band grows by them.
+  const open = rows.some((r) => r.key === v.openKey && r.key === v.selected) ? (v.openLines ?? []) : [];
+  const cap = Math.max(1, Math.floor(v.height / 3)) + open.length;
   const out: string[] = [];
   if (rows.length === 0) out.push(ruleLine("FOR YOU · nothing waits on you", "", v.width, th));
   else {
     out.push(ruleLine(`FOR YOU ${rows.length} · pinned`, "⏎ opens · decide inside", v.width, th));
-    const room = cap - 1;
+    const room = cap - 1 - open.length;
     const shown = rows.length > room ? Math.max(0, room - 1) : rows.length;
     // The selected row stays in the band when the band is cut.
     const sel = rows.findIndex((r) => r.key === v.selected);
     const first = sel >= shown ? sel - shown + 1 : 0;
-    for (const r of rows.slice(first, first + shown)) out.push(forYouLine(r, r.key === v.selected, v, th));
+    for (const r of rows.slice(first, first + shown)) {
+      out.push(forYouLine(r, r.key === v.selected, v, th));
+      if (r.key === v.openKey && r.key === v.selected) for (const l of open) out.push(cell(l, v.width).trimEnd());
+    }
     if (rows.length > shown && room > 0) out.push(th.dim(cell(`  … ${rows.length - shown} more`, v.width).trimEnd()));
   }
   out.push(ruleLine(`SESSIONS ${sessions}`, "", v.width, th));
@@ -291,6 +256,8 @@ function factLines(label: string, text: string, width: number, max: number, th: 
 /** The panel lines of the row under the cursor (a session, a FOR YOU item, or nothing). */
 export function detailBody(v: View, item: ForYouRow | undefined, s: Session | undefined, c: DetailContext, width: number, bottom: boolean, th: Theme): string[] {
   if (item) {
+    // RL-58 T3: an open item shows its lines (full text and the keys it offers).
+    if (v.openKey === item.key && v.openLines?.length) return v.openLines.map((l) => cell(l, width).trimEnd());
     const paras = item.body ?? [forYouView(item).text];
     const lines = paras.flatMap((p) => wrapText(cleanLine(p), Math.max(8, width - 4)).map((l) => `  ${l}`));
     if (item.at !== undefined) lines.push(th.dim(`  waiting ${age(Math.max(0, c.now - item.at))} · ⏎ opens it`));
@@ -372,7 +339,7 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
     const listRow = 1 + band.length;
     const listH = chromeRow - listRow;
     if (listH < 3) return asList();
-    const f = renderList({ ...v, bare: true, height: listH });
+    const f = renderList({ ...v, bare: true, height: listH, forYou: undefined });
     return {
       ...f,
       sidAt: placeSids(f.sidAt, listRow, H),
@@ -386,10 +353,12 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
   const item = inp.forYou.find((r) => r.key === v.selected);
   const s = item ? undefined : v.sessions.find((x) => x.sid === v.selected);
   const c: DetailContext = { now: v.now, messages: v.messages, installed: inp.installed, home: v.home, ctxWindow: v.ctxWindow };
-  const title = item ? { left: item.title ?? `${forYouView(item).name} · ${cleanLine(forYouView(item).text)}`, right: "" } : s ? sessionTitle(s, v.home) : { left: "DETAIL", right: "" };
+  const title = item ? { left: item.title ?? `${forYouView(item).name} · ${cleanLine(forYouView(item).text)}`, right: v.openKey === item.key ? "open" : "" } : s ? sessionTitle(s, v.home) : { left: "DETAIL", right: "" };
+  // RL-58 T3: in Detail an open item is marked open; its lines are in the panel, not under its row.
+  const lv: View = { ...v, openLines: undefined };
 
   if (W >= DETAIL_SIDE_MIN) {
-    const P = Math.min(100, Math.max(60, Math.floor(W * 0.4)));
+    const P = detailPanelWidth(W) + 1;
     const L = W - P;
     const pw = P - 1;
     const midRow = 2;
@@ -397,7 +366,7 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
     const midH = bottomRow - midRow;
     if (midH < 6) return asList();
     // One column of space before the divider (the region pads it).
-    const f = renderList({ ...v, bare: true, width: L - 1, height: midH });
+    const f = renderList({ ...lv, bare: true, width: L - 1, height: midH });
     const r = th.glyph("rule");
     const top = th.fg("rule", r.repeat(L) + (th.ascii ? "+" : "┬")) + ruleLine(title.left, title.right, pw, th);
     const bottom = th.fg("rule", r.repeat(L) + (th.ascii ? "+" : "┴") + r.repeat(pw));
@@ -424,7 +393,7 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
   const panelRow = chromeRow - panelH;
   const listH = panelRow - 1;
   if (listH < 4) return asList();
-  const f = renderList({ ...v, bare: true, height: listH });
+  const f = renderList({ ...lv, bare: true, height: listH });
   const content = detailBody(v, item, s, c, W, true, th);
   const room = panelH - 1;
   const lines = content.slice(0, room);
@@ -438,7 +407,8 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
     preview = room - lines.length - 1;
     lines.push(...previewLines(inp.preview, s, W, room - lines.length, true, th));
   }
-  const panel = sized([ruleLine(`${title.left}${title.right ? ` · ${title.right}` : ""}`, "read-only, follows the cursor", W, th), ...lines], panelH);
+  const isOpen = item !== undefined && v.openKey === item.key;
+  const panel = sized([ruleLine(`${title.left}${title.right && !isOpen ? ` · ${title.right}` : ""}`, isOpen ? "open" : "read-only, follows the cursor", W, th), ...lines], panelH);
   return {
     ...f,
     sidAt: placeSids(f.sidAt, 1, H),

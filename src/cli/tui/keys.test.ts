@@ -32,14 +32,15 @@ describe("RL-58 WP1 splitKeys", () => {
   it("test_RL58_WP1_csi_ss3_alt_and_mouse", () => {
     expect(splitKeys("\x1b[5~\x1b[6~\x1bOA\x1b[1;5C").keys).toEqual(["\x1b[5~", "\x1b[6~", "\x1bOA", "\x1b[1;5C"]);
     expect(splitKeys("\x1b[<0;12;5M\x1b[<0;12;5m\x1b[<64;3;4M").keys).toEqual(["\x1b[<0;12;5M", "\x1b[<0;12;5m", "\x1b[<64;3;4M"]);
-    expect(splitKeys("\x1bxy").keys).toEqual(["\x1bx", "y"]);
+    // RL-58 fix N5: ESC then a key is Esc, then the key (no Alt bindings).
+    expect(splitKeys("\x1bxy").keys).toEqual([ESC, "x", "y"]);
     expect(splitKeys("\x03\x12\x7f").keys).toEqual(["\x03", "\x12", "\x7f"]);
     expect(splitKeys("\x1b\x1b[A").keys).toEqual([ESC, UP]);
   });
 
   it("test_RL58_WP1_utf8_characters", () => {
     expect(splitKeys("é漢😀a").keys).toEqual(["é", "漢", "😀", "a"]);
-    expect(splitKeys("\x1bé").keys).toEqual(["\x1bé"]);
+    expect(splitKeys("\x1bé").keys).toEqual([ESC, "é"]);
   });
 
   it("test_RL58_WP1_paste_is_one_key", () => {
@@ -70,6 +71,14 @@ describe("RL-58 WP1 splitKeys", () => {
     // Flushed after the wait: ESC [ is Alt+[, a cut paste is still a paste.
     expect(splitKeys("", "\x1b[", true).keys).toEqual(["\x1b["]);
     expect(splitKeys("", `${PASTE_START}ab`, true).keys).toEqual([`${PASTE_START}ab${PASTE_END}`]);
+  });
+
+  it("test_RL58_T3_fix_N5_esc_then_key_in_one_chunk", () => {
+    // Esc then q pressed fast (one chunk over SSH): Esc closes, then q runs; neither is lost.
+    expect(splitKeys("\x1bq").keys).toEqual([ESC, "q"]);
+    expect(splitKeys("\x1bj\x1b[B").keys).toEqual([ESC, "j", DOWN]);
+    // Real sequences are still one key.
+    expect(splitKeys("\x1b[A\x1bOB").keys).toEqual([UP, "\x1bOB"]);
   });
 
   it("test_RL58_WP1_lone_esc_at_once", () => {
