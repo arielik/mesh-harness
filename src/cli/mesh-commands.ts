@@ -57,6 +57,7 @@ import { ESCAPE_TIME_MAX_MS, escapeTimeHint, escapeTimeText, tmuxEscapeTime } fr
 import { age, groupOf, labelsLine, ordered, since, table } from "./tui/render.ts";
 import { jump, runTui } from "./tui/tui.ts";
 import { JUMP_USAGE, jumpNext } from "./jump-next.ts";
+import { markSeenFile } from "../core/seen.ts";
 import { install, installInfo, installKindLabel, installText, processUpgradeDeps, restartOnly, upgradeCommand } from "./upgrade.ts";
 import { reexec, selfArgv } from "./reexec.ts";
 import { killCommand } from "./kill-command.ts";
@@ -724,6 +725,14 @@ export function jumpCommand(c: CliEnv): Command {
       }
       const r = await jump(s, c.env);
       if (r.message) (r.ok ? c.io.out : c.io.err)(r.message);
+      // RL-58 T2: a session you jumped to is seen (its ✓ in the TUI goes).
+      if (r.ok && c.paths.stateDir) {
+        try {
+          markSeenFile(c.paths.stateDir, [s.sid], Date.now(), process.pid);
+        } catch {
+          // the state folder cannot be written: the jump still happened
+        }
+      }
       return r.ok ? 0 : 1;
     },
   };
