@@ -58,3 +58,16 @@ release/0.1.79 (merge it before the version commit). The RL-58 names in tests, c
 
 ## RESUME
 - 2026-12-19 15:02 wave 1 running: RL-59 WP1 input fix: agent a4fc2046db13cbac4; RL-59 WP2 startup and snapshot: agent a3df66b5c3b87f2ed; RL-59 WP3 daemon event stream: agent a54b8bb01c4b9249b; RL-59 WP4 hub decisions act: agent af4ff770bd856bf7f; RL-59 WP5 jump next: agent a1e7948aa963ae301; RL-59 WP6 screen theme mouse: agent a31ed3edb0ffb59e1; RL-59 WP7 activity and preview views: agent a0e91caa5c0e67f31. Each commits on feat/tui-wpN in its own worktree; merge into feat/tui-programme in order WP6, WP1, WP5, WP2, WP3, WP4, WP7.
+
+## Status 2026-12-19 16:45
+- Merged into feat/tui-programme: WP1-WP7, T1, T2, T4, T3 (with review-1 TUI fixes M1 M2 S1 S4 N5), F1 (review-1
+  S2 S3 S5 N1-N4 N6 N7, daemon side of M2), NAME widening. Renamed RL-58 -> RL-59 in code, tests and docs.
+- release/0.1.80 = feat/tui-programme + release/0.1.79 + version commit. Full check green: 298 files, 5016 tests
+  passed, 129 skipped; eslint, tsc (main and web), depcruise, build, startup smoke (--version 35 ms, snapshot ok).
+- Smoke of the 0.1.80 TUI against the real 0.1.78 daemon in a private tmux (view keys only): FOR YOU filled from
+  attention, list/band/detail render, preview and activity say the daemon is too old, q restores the terminal.
+- Not done (needs the owner): push main + tags v0.1.79 and v0.1.80 (the 0.1.79 session was also waiting on that
+  push), hub deploy of 0.1.80 (needed for plan approval from the TUI), mesh upgrade of the ghost and ghost2 daemons.
+- Follow-ups: `claude attach` exit code on a normal detach (F1 S3 makes non-zero show "failed"); S4 has no
+  automated test; mesh ls 155 ms (client.ts node:http + lazy zod); setup does not prebuild the snapshot; FOR YOU
+  shows old failed steps and debriefs (18 on ghost2) - consider an age cap or a "close" key via mesh step close.
