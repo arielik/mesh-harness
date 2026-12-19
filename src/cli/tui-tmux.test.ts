@@ -125,7 +125,8 @@ describe("bootstrapTmux (plan §3.2)", () => {
     const t = fakeTmux({ has: false });
     const b = boot(t);
     expect(await b.p).toEqual({ kind: "attached", code: 3 });
-    expect(t.subs()).toEqual(["has-session", "new-session", "bind-key"]);
+    // RL-58 WP5: then prefix + J (list-keys shows it free, so bind-key).
+    expect(t.subs()).toEqual(["has-session", "new-session", "bind-key", "list-keys", "bind-key"]);
     expect(t.calls[0]?.args).toEqual(["has-session", "-t", "=mesh"]);
     expect(t.calls[1]?.args).toEqual([
       "new-session", "-d", "-s", "mesh", "-x", "220", "-y", "50",
@@ -141,7 +142,7 @@ describe("bootstrapTmux (plan §3.2)", () => {
     const t = fakeTmux({ has: true, windows: ["mesh", "repo"] });
     const b = boot(t);
     expect(await b.p).toEqual({ kind: "attached", code: 3 });
-    expect(t.subs()).toEqual(["has-session", "list-windows", "bind-key"]);
+    expect(t.subs()).toEqual(["has-session", "list-windows", "bind-key", "list-keys", "bind-key"]);
     expect(t.calls[1]?.args).toEqual(["list-windows", "-t", "=mesh:", "-F", "#{window_name}"]);
     // RL-56 r1 N1: a reused session gets prefix + m too.
     expect(t.calls[2]?.args).toEqual(["bind-key", "m", "switch-client", "-t", "=mesh:mesh"]);
@@ -152,7 +153,7 @@ describe("bootstrapTmux (plan §3.2)", () => {
     const t = fakeTmux({ has: true, windows: ["repo"] });
     const b = boot(t);
     expect(await b.p).toEqual({ kind: "attached", code: 3 });
-    expect(t.subs()).toEqual(["has-session", "list-windows", "new-window", "bind-key"]);
+    expect(t.subs()).toEqual(["has-session", "list-windows", "new-window", "bind-key", "list-keys", "bind-key"]);
     expect(t.calls[2]?.args.slice(0, 6)).toEqual(["new-window", "-d", "-t", "=mesh:", "-n", "mesh"]);
     // RL-56 r1 N1: the added window is not index 0: bind it by name.
     expect(t.calls[3]?.args).toEqual(["bind-key", "m", "switch-client", "-t", "=mesh:mesh"]);

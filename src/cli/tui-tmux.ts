@@ -8,7 +8,7 @@
 
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
-import { attachArgv, bindReturnKey, hasSession, listWindows, newSession, newWindow, type Runner, type WindowSpec } from "../mux/index.ts";
+import { attachArgv, bindKeyIfFree, bindReturnKey, hasSession, listWindows, newSession, newWindow, type Runner, type TmuxOpts, type WindowSpec } from "../mux/index.ts";
 
 /** The tmux session F1 uses unless `--session NAME` (D2: the same as `mesh run`). */
 export const TUI_TMUX_SESSION = "mesh";
@@ -19,6 +19,36 @@ export const TUI_TMUX_WINDOW = "mesh";
 export const TMUX_LOOP_NOTICE = "started by mesh in tmux, but TMUX is not set; jump needs tmux";
 /** Rule 5: tmux is not installed. */
 export const NO_TMUX_NOTICE = "tmux not found: jump and N (new session) need it; install tmux, or hide this with mesh --no-tmux";
+
+/** RL-58 WP5: the key (`prefix + J`) that runs `mesh jump --next`; not `n`, tmux's next-window. */
+export const NEXT_KEY = "J";
+
+const shq = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+
+/**
+ * The `run-shell` command `prefix + J` gets: this mesh binary (absolute, so the tmux server's PATH does
+ * not matter) with `jump --next`, the pane and the client the key was pressed in. `#` in a path is
+ * doubled so tmux's format expansion leaves it alone.
+ */
+export function nextKeyCommand(self: readonly string[]): string[] {
+  const argv = self.map((x) => shq(x.replace(/#/g, "##")));
+  return ["run-shell", "-b", [...argv, "jump", "--next", "--from", "'#{pane_id}'", "--client", "'#{client_name}'"].join(" ")];
+}
+
+/**
+ * RL-58 WP5: bind `prefix + J` (or MESH_NEXT_KEY) to `mesh jump --next` when that key is free on the
+ * server, never over a binding of yours; a binding mesh made earlier is refreshed. MESH_NEXT_KEY=off
+ * binds nothing. Never throws: the key is a convenience, not a reason for the setup to fail.
+ */
+export async function bindNextKey(self: readonly string[], env: Record<string, string | undefined>, t: TmuxOpts = {}): Promise<"bound" | "kept" | "failed" | "off"> {
+  const key = env.MESH_NEXT_KEY?.trim() || NEXT_KEY;
+  if (key === "off") return "off";
+  try {
+    return await bindKeyIfFree(key, nextKeyCommand(self), (b) => b.includes("jump --next"), t);
+  } catch {
+    return "failed";
+  }
+}
 
 export type TmuxStart =
   | { kind: "run" } // run the TUI here, as today
@@ -141,6 +171,8 @@ export async function bootstrapTmux(o: {
   } catch (e) {
     return fallback(e instanceof Error ? e.message : String(e));
   }
+  // RL-58 WP5: prefix + J goes to the next session that waits on you, when J is free on this server.
+  await bindNextKey(o.self, o.env, t);
   const argv = attachArgv(o.session, TUI_TMUX_WINDOW);
   argv[0] = tmuxPath;
   try {

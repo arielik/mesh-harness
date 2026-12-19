@@ -1,0 +1,158 @@
+// RL-58 WP5: mesh jump --next and the prefix + J key.
+import { describe, expect, it } from "vitest";
+import type { Runner } from "../mux/index.ts";
+import type { Session } from "../protocol/index.ts";
+import type { CliEnv } from "./context.ts";
+import { jumpNext, NOTHING_WAITS } from "./jump-next.ts";
+import { meshCommands } from "./mesh-commands.ts";
+import { bindNextKey, NEXT_KEY, nextKeyCommand } from "./tui-tmux.ts";
+
+function s(sid: string, o: Partial<Session> = {}): Session {
+  return { sid, name: sid, claudeSessionIds: [], cwd: "/w", kind: "interactive", state: "idle", quiet: false, startedAt: 0, lastEventAt: 0, turns: 0, humanPrompts: 0, seenByReconciler: true, ...o };
+}
+
+/** A fake tmux runner; `keys` is what list-keys answers (undefined: "unknown key", exit 1). */
+function fakeTmux(o: { keys?: string; listFails?: boolean; switchFails?: boolean } = {}) {
+  const calls: string[][] = [];
+  const runner: Runner = async (cmd, args) => {
+    expect(cmd).toBe("tmux");
+    calls.push([...args]);
+    const sub = args.find((a) => !a.startsWith("-") && !a.includes("/"));
+    if (sub === "list-keys") {
+      if (o.listFails) return { code: 1, stdout: "", stderr: "no server running on /tmp/x\n" };
+      return o.keys === undefined ? { code: 1, stdout: "", stderr: "unknown key: J\n" } : { code: 0, stdout: o.keys + "\n", stderr: "" };
+    }
+    if (sub === "switch-client" && o.switchFails) return { code: 1, stdout: "", stderr: "can't find pane: %9\n" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  return { calls, runner, subs: () => calls.map((a) => a.find((x) => !x.startsWith("-") && !x.includes("/"))) };
+}
+
+function cli(t: ReturnType<typeof fakeTmux>, env: Record<string, string> = { TMUX: "/tmp/tmux-1/default,1,0" }) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const c = { io: { out: (x: string) => out.push(x), err: (x: string) => err.push(x) }, paths: {} as never, env, cwd: "/", self: ["/n", "/s"], version: "0", runner: t.runner } as CliEnv;
+  return { c, out, err };
+}
+
+const SESSIONS = [
+  s("one", { state: "needs_you", needs: "permission", pane: "%1", stateSince: 100 }),
+  s("two", { state: "needs_you", needs: "question", pane: "%2", stateSince: 200 }),
+  s("busy", { state: "working", pane: "%3" }),
+  s("done", { state: "idle", pane: "%4", lastStopAt: 50 }),
+];
+const deps = (l: readonly Session[] = SESSIONS) => ({ sessions: async () => l });
+
+describe("mesh jump --next (RL-58 WP5)", () => {
+  it("test_RL58_WP5_next_first: from a pane that does not wait, it goes to the oldest needs-you session", async () => {
+    const t = fakeTmux();
+    const w = cli(t);
+    expect(await jumpNext(w.c, ["--next", "--from", "%3"], deps())).toBe(0);
+    expect(t.calls[0]).toEqual(["-S", "/tmp/tmux-1/default", "switch-client", "-t", "%1"]);
+    expect(w.out).toHaveLength(1);
+    expect(w.out[0]).toMatch(/^one: .+ · 1 more wait$/);
+  });
+
+  it("test_RL58_WP5_next_cycles: from the pane of a waiting session it goes past it, and wraps", async () => {
+    const t = fakeTmux();
+    await jumpNext(cli(t).c, ["--next", "--from", "%1"], deps());
+    await jumpNext(cli(t).c, ["--next", "--from", "%2"], deps());
+    expect(t.calls.filter((a) => a.includes("switch-client")).map((a) => a.at(-1))).toEqual(["%2", "%1"]);
+  });
+
+  it("test_RL58_WP5_next_tmux_pane_env: without --from it uses TMUX_PANE", async () => {
+    const t = fakeTmux();
+    await jumpNext(cli(t, { TMUX: "/tmp/tmux-1/default,1,0", TMUX_PANE: "%1" }).c, ["--next"], deps());
+    expect(t.calls[0]?.at(-1)).toBe("%2");
+  });
+
+  it("test_RL58_WP5_next_empty: nothing waits: a short line, exit 0, no switch", async () => {
+    const t = fakeTmux();
+    const w = cli(t);
+    expect(await jumpNext(w.c, ["--next"], deps([s("busy", { state: "working", pane: "%3" }), s("done", { lastStopAt: 5, pane: "%4" })]))).toBe(0);
+    expect(w.out).toEqual([NOTHING_WAITS]);
+    expect(t.calls).toEqual([]);
+  });
+
+  it("test_RL58_WP5_next_only_here: the only waiting session is the one you are in: says so, no switch", async () => {
+    const t = fakeTmux();
+    const w = cli(t);
+    expect(await jumpNext(w.c, ["--next", "--from", "%1"], deps(SESSIONS.slice(0, 1)))).toBe(0);
+    expect(w.out[0]).toMatch(/^only this session waits on you \(one: /);
+    expect(t.calls).toEqual([]);
+  });
+
+  it("test_RL58_WP5_next_other_server: a session on another tmux server is skipped", async () => {
+    const t = fakeTmux();
+    await jumpNext(cli(t).c, ["--next"], deps([s("far", { state: "needs_you", pane: "%1", tmuxSocket: "/tmp/other", stateSince: 1 }), SESSIONS[1] as Session]));
+    expect(t.calls[0]?.at(-1)).toBe("%2");
+  });
+
+  it("test_RL58_WP5_next_key_client: with --client it switches that client and shows lines in its status line, exit 0 on failure too", async () => {
+    const t = fakeTmux();
+    const w = cli(t);
+    expect(await jumpNext(w.c, ["--next", "--from", "%3", "--client", "/dev/pts/7"], deps())).toBe(0);
+    expect(t.calls[0]).toEqual(["-S", "/tmp/tmux-1/default", "switch-client", "-c", "/dev/pts/7", "-t", "%1"]);
+    expect(t.calls.at(-1)?.slice(2, 5)).toEqual(["display-message", "-c", "/dev/pts/7"]);
+    expect(t.calls.at(-1)?.[5]).toMatch(/^mesh: one: .* · 1 more wait$/);
+    expect(w.out).toEqual([]);
+    const f = fakeTmux({ switchFails: true });
+    const w2 = cli(f);
+    expect(await jumpNext(w2.c, ["--next", "--client", "/dev/pts/7"], deps())).toBe(0);
+    expect(f.calls.at(-1)?.[5]).toMatch(/^mesh: could not switch to %1/);
+  });
+
+  it("test_RL58_WP5_next_daemon_down: an unreadable session list is an error line, exit 1", async () => {
+    const t = fakeTmux();
+    const w = cli(t);
+    expect(await jumpNext(w.c, ["--next"], { sessions: async () => Promise.reject(new Error("connect ECONNREFUSED")) })).toBe(1);
+    expect(w.err).toEqual(["could not read the sessions: connect ECONNREFUSED"]);
+  });
+
+  it("test_RL58_WP5_jump_command_routes: mesh jump --next goes to jumpNext; mesh jump with no target prints the usage", async () => {
+    const t = fakeTmux();
+    const w = cli(t);
+    const jump = meshCommands(w.c).find((x) => x.name === "jump") as { run(a: string[]): Promise<number> };
+    expect(await jump.run([])).toBe(2);
+    expect(w.err[0]).toContain("mesh jump --next");
+  });
+});
+
+describe("prefix + J (RL-58 WP5)", () => {
+  it("test_RL58_WP5_key_free: a free key is bound to run-shell -b with the absolute mesh, the pane and the client", async () => {
+    const t = fakeTmux();
+    expect(await bindNextKey(["/opt/node", "/opt/mesh/main.mjs"], {}, { runner: t.runner })).toBe("bound");
+    expect(t.calls[0]).toEqual(["list-keys", "-T", "prefix", NEXT_KEY]);
+    expect(t.calls[1]).toEqual(["bind-key", "-T", "prefix", "J", "run-shell", "-b", "'/opt/node' '/opt/mesh/main.mjs' jump --next --from '#{pane_id}' --client '#{client_name}'"]);
+  });
+
+  it("test_RL58_WP5_key_taken: a user's binding is never overridden", async () => {
+    const t = fakeTmux({ keys: "bind-key -T prefix J select-pane -D" });
+    expect(await bindNextKey(["/n", "/s"], {}, { runner: t.runner })).toBe("kept");
+    expect(t.subs()).toEqual(["list-keys"]);
+  });
+
+  it("test_RL58_WP5_key_ours: a binding mesh made earlier is refreshed", async () => {
+    const t = fakeTmux({ keys: "bind-key -T prefix J run-shell -b \"'/old/node' '/old/s' jump --next --from '#{pane_id}'\"" });
+    expect(await bindNextKey(["/n", "/s"], {}, { runner: t.runner })).toBe("bound");
+    expect(t.subs()).toEqual(["list-keys", "bind-key"]);
+  });
+
+  it("test_RL58_WP5_key_unknown_state: list-keys failing for another reason binds nothing", async () => {
+    const t = fakeTmux({ listFails: true });
+    expect(await bindNextKey(["/n", "/s"], {}, { runner: t.runner })).toBe("failed");
+    expect(t.subs()).toEqual(["list-keys"]);
+  });
+
+  it("test_RL58_WP5_key_env: MESH_NEXT_KEY picks another key, off binds nothing", async () => {
+    const t = fakeTmux();
+    expect(await bindNextKey(["/n", "/s"], { MESH_NEXT_KEY: "off" }, { runner: t.runner })).toBe("off");
+    expect(t.calls).toEqual([]);
+    expect(await bindNextKey(["/n", "/s"], { MESH_NEXT_KEY: "N" }, { runner: t.runner })).toBe("bound");
+    expect(t.calls[1]?.[3]).toBe("N");
+  });
+
+  it("test_RL58_WP5_key_quoting: quotes and # in the mesh path survive the shell and tmux formats", () => {
+    expect(nextKeyCommand(["/a b/it's#1"])[2]).toBe("'/a b/it'\\''s##1' jump --next --from '#{pane_id}' --client '#{client_name}'");
+  });
+});

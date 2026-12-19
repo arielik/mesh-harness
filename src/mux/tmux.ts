@@ -50,8 +50,9 @@ export async function sendKeyToPane(pane: string, key: string, o: TmuxOpts = {})
  * Show a pane in the current client (the caller runs inside tmux on the same server). RL-49 REQ-TS-6:
  * on a failure, `error` is the trimmed stderr of `switch-client`, else `exit <code>`.
  */
-export async function jumpToPane(pane: string, o: TmuxOpts = {}): Promise<{ ok: true } | { ok: false; error: string }> {
-  const r = await tmux(o, ["switch-client", "-t", pane]);
+export async function jumpToPane(pane: string, o: TmuxOpts = {}, client?: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  // RL-58 WP5: `client` (a tmux client name, e.g. from a key binding's #{client_name}) picks the client to switch.
+  const r = await tmux(o, ["switch-client", ...(client ? ["-c", client] : []), "-t", pane]);
   if (r.code !== 0) return { ok: false, error: r.stderr.trim() || `exit ${r.code}` };
   await tmux(o, ["select-window", "-t", pane]);
   await tmux(o, ["select-pane", "-t", pane]);
@@ -115,6 +116,24 @@ export function attachArgv(session: string, window: string, o: TmuxServer = {}):
 /** Bind `prefix + key` to go back to the mesh window (window index or name, default 0). Affects the whole tmux server. */
 export async function bindReturnKey(session: string, key: string, o: TmuxOpts = {}, window = "0"): Promise<void> {
   await tmux(o, ["bind-key", key, "switch-client", "-t", `=${session}:${window}`]);
+}
+
+/**
+ * RL-58 WP5: bind `prefix + key` to `command` only when the key is free on the server (`list-keys` shows no
+ * binding) or already holds a binding `ours` recognises (then it is refreshed). Never overrides a user's
+ * binding. "kept": the key holds another binding; "failed": tmux could not tell (no server, an error).
+ */
+export async function bindKeyIfFree(key: string, command: readonly string[], ours: (binding: string) => boolean, o: TmuxOpts = {}): Promise<"bound" | "kept" | "failed"> {
+  const r = await tmux(o, ["list-keys", "-T", "prefix", key]);
+  const shown = r.stdout.trim();
+  const free = r.code === 0 ? shown === "" : /unknown key/i.test(r.stderr + r.stdout);
+  if (!free && (r.code !== 0 || !ours(shown))) return r.code === 0 ? "kept" : "failed";
+  return (await tmux(o, ["bind-key", "-T", "prefix", key, ...command])).code === 0 ? "bound" : "failed";
+}
+
+/** RL-58 WP5: show a line in a tmux client's status line (`display-message -c`); true on exit 0. */
+export async function displayMessage(client: string, text: string, o: TmuxOpts = {}): Promise<boolean> {
+  return (await tmux(o, ["display-message", "-c", client, text])).code === 0;
 }
 
 /** The text a pane shows, or undefined when it no longer exists. */
