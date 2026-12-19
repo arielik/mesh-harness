@@ -99,16 +99,40 @@ describe("RL-58 close a step", () => {
   it("RL-58 AC-11 resume undoes a close: ready when its deps are met, else blocked", async () => {
     const { ak, G } = await world();
     for (const id of ["a", "b"]) expect((await close(ak, "ann", `${G}.${id}`)).status).toBe(200);
-    // b first: its dep a is skipped (closed), so b is ready again.
-    const rb = await ak.call("ann", "POST", `/v1/steps/${G}.b/resume`, {});
-    expect(rb.status, JSON.stringify(rb.json)).toBe(200);
+    // a first: its deps are met, so it is ready; then b, whose dep a is not done, is blocked.
     const ra = await ak.call("ann", "POST", `/v1/steps/${G}.a/resume`, {});
     expect(ra.status, JSON.stringify(ra.json)).toBe(200);
     const a = await ak.step(`${G}.a`);
     expect(a.state).toBe("ready");
     expect(a).not.toHaveProperty("summary");
     expect(a).not.toHaveProperty("closed");
-    expect((await ak.step(`${G}.b`)).state).toBe("blocked");
+    const rb = await ak.call("ann", "POST", `/v1/steps/${G}.b/resume`, {});
+    expect(rb.status, JSON.stringify(rb.json)).toBe(200);
+    const b = await ak.step(`${G}.b`);
+    expect(b.state).toBe("blocked");
+    expect(b).not.toHaveProperty("closed");
+  });
+
+  it("RL-58 AC-17 resume of a closed step reopens a goal its close completed; a dropped goal is refused", async () => {
+    const ak = await Ak.start(NOW);
+    k = ak;
+    const G = await ak.goal("ann", [{ id: "a" }]);
+    const a = `${G}.a`;
+    await ak.patch(a, { state: "failed", outcome: "fail", summary: "boom" });
+    expect((await close(ak, "ann", a)).status).toBe(200);
+    expect((await ak.store.getGoal(G))?.state).toBe("done");
+    const res = await ak.call("ann", "POST", `/v1/steps/${a}/resume`, {});
+    expect(res.status, JSON.stringify(res.json)).toBe(200);
+    expect((await ak.store.getGoal(G))?.state).toBe("in_progress");
+    expect((await ak.step(a)).state).toBe("ready");
+    const evs = await ak.events("goal.reopened");
+    expect(evs.map((e) => [e.goal, e.user, e.payload.from, e.payload.to])).toStrictEqual([[G, "ann", "done", "in_progress"]]);
+    expect(await notes(ak, a)).toContain(`reopened by @ann: resume of closed ${a}`);
+    const X = await ak.goal("ann", [{ id: "x" }]);
+    expect((await close(ak, "ann", `${X}.x`)).status).toBe(200);
+    await ak.patchGoal(X, { state: "dropped" });
+    expect((await ak.call("ann", "POST", `/v1/steps/${X}.x/resume`, {})).json).toMatchObject({ code: "goal-closed" });
+    expect((await ak.step(`${X}.x`)).state).toBe("skipped");
   });
 
   it("RL-58 AC-12 closing a debrief leaves its items' states", async () => {
