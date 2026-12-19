@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 import type { Runner } from "../mux/index.ts";
 import type { Session } from "../protocol/index.ts";
 import type { CliEnv } from "./context.ts";
-import { jumpNext, NOTHING_WAITS } from "./jump-next.ts";
+import { jumpNext, NOTHING_WAITS, quickAttention } from "./jump-next.ts";
+import type { Attention } from "../protocol/index.ts";
 import { meshCommands } from "./mesh-commands.ts";
 import { bindNextKey, NEXT_KEY, nextKeyCommand } from "./tui-tmux.ts";
 
@@ -197,5 +198,39 @@ describe("prefix + J (RL-58 WP5)", () => {
 
   it("test_RL58_WP5_key_quoting: quotes and # in the mesh path survive the shell and tmux formats", () => {
     expect(nextKeyCommand(["/a b/it's#1"])[2]).toBe("'/a b/it'\\''s##1' jump --next --from '#{pane_id}' --client '#{client_name}'");
+  });
+});
+
+describe("mesh jump --next with FOR YOU (RL-58 T3)", () => {
+  const gate: Attention = { kind: "approval", text: "gate R1 waits for your decision", goal: "G12", step: "G12.gate", at: 10 };
+  const sessOnly = (l: readonly Session[]) => ({ sessions: async () => l });
+
+  it("test_RL58_T3_jump_next_foryou: after the needs-you sessions it prints the FOR YOU item and says to open mesh; no switch", async () => {
+    const t = fakeTmux();
+    const w = cli(t);
+    // From the only needs-you session's pane: the next is the gate (no pane).
+    const list = [SESSIONS[0] as Session, SESSIONS[2] as Session];
+    expect(await jumpNext(w.c, ["--next", "--from", "%1"], { ...sessOnly(list), attention: async () => [gate, { kind: "needs_you", text: "x", sid: "one", at: 1 }] })).toBe(0);
+    expect(t.calls.filter((c) => c.includes("switch-client"))).toEqual([]);
+    expect(w.out).toEqual(["G12.gate: gate R1 waits for your decision · open mesh to decide it (it has no pane) · 1 more wait"]);
+  });
+
+  it("test_RL58_T3_jump_next_foryou_only: only a FOR YOU item waits: it is printed, exit 0", async () => {
+    const t = fakeTmux();
+    const w = cli(t);
+    expect(await jumpNext(w.c, ["--next"], { ...sessOnly([SESSIONS[2] as Session]), attention: async () => [gate] })).toBe(0);
+    expect(w.out[0]).toContain("open mesh to decide it");
+    expect(w.out[0]).not.toContain(NOTHING_WAITS);
+  });
+
+  it("test_RL58_T3_jump_next_slow_attention: a daemon that does not answer in time leaves the FOR YOU tier out", async () => {
+    const t = fakeTmux();
+    const w = cli(t);
+    const t0 = Date.now();
+    const slow = () => new Promise<Attention[]>((done) => setTimeout(() => done([gate]), 2_000));
+    expect(await jumpNext(w.c, ["--next"], { ...sessOnly([SESSIONS[2] as Session]), attention: slow })).toBe(0);
+    expect(Date.now() - t0).toBeLessThan(1_500);
+    expect(w.out).toEqual([NOTHING_WAITS]);
+    expect(await quickAttention(async () => Promise.reject(new Error("409")), 50)).toBeNull();
   });
 });

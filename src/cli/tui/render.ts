@@ -6,6 +6,7 @@ import { cell, COLUMNS, cpWidth, ctxPercent, DEFAULT_COLUMNS, fitColumns, header
 import { createTheme, type IconName, type Theme } from "./theme.ts";
 import type { AideInstruction, AideNotes, AideProposal, AideTurn, AideView } from "../client.ts";
 import type { FolderEntry } from "../new-session.ts";
+import type { ForYouInput } from "../../core/waiting.ts";
 import { compareSemver, stripUnsafe, type DebriefSummary, type DecidedView, type FleetView, type Message, type OfferView, type PulseView, type Session, type UpdateInfo } from "../../protocol/index.ts";
 
 /**
@@ -155,6 +156,82 @@ export interface View {
   bare?: boolean | undefined;
   /** RL-58 T2: idle sessions whose last turn ended after you saw them: `✓` for `○`, a count on the IDLE head. */
   unread?: ReadonlySet<string> | undefined;
+  /**
+   * RL-58 T3: the FOR YOU rows (the first group of the list; the header counts them). Undefined: no FOR YOU
+   * (the header counts offers as before). The band draws them itself and passes none to its list.
+   */
+  forYou?: readonly ForYouRow[] | undefined;
+  /** RL-58 T3: the FOR YOU row that is open (its key) and the lines it shows under its row (already wrapped). */
+  openKey?: string | undefined;
+  openLines?: readonly string[] | undefined;
+  /** RL-58 T3: FOR YOU items snoozed with `z` (counted on the FOR YOU head). */
+  snoozed?: number | undefined;
+  /** RL-58 T3: the cursor is on a closed FOR YOU row: the hints say `⏎ open` and `z snooze 1h`. */
+  onItem?: boolean | undefined;
+}
+
+/**
+ * One FOR YOU row (v2 M6: plan approvals, gates, questions, offers, failed steps, aide proposals, undelivered
+ * messages; never a session). RL-58 T3 builds them (foryou.ts); the list, the band and the detail panel draw them.
+ */
+export interface ForYouRow extends ForYouInput {
+  /** decision ◇, question ?, offer →, aide ◆, failed ✗ (default: from `kind`, else ◇). */
+  icon?: IconName | undefined;
+  /** The NAME cell: `G14`, `#7 @bob` (default: the key). */
+  name?: string | undefined;
+  /** One line: what waits on you (default: `label`, else the key). */
+  text?: string | undefined;
+  /** The detail panel's title (default: `name · text`). */
+  title?: string | undefined;
+  /** The detail panel's text, one entry per paragraph (default: `text`); wrapped by the panel. */
+  body?: readonly string[] | undefined;
+}
+
+const KIND_ICON: Record<string, IconName> = { debrief: "question", debrief_overdue: "question", plan: "decision", gate: "decision", attention: "decision", approval: "decision", question: "question", offer: "offer", proposal: "aide", instruction: "aide", aide: "aide", failed: "failed", parked: "failed", paused: "failed", step: "failed", message: "failed" };
+
+/** A FOR YOU item with every display field (the defaults of ForYouRow). */
+export function forYouView(r: ForYouRow): { icon: IconName; name: string; text: string } {
+  return { icon: r.icon ?? (r.kind !== undefined ? KIND_ICON[r.kind] : undefined) ?? "decision", name: r.name ?? r.key, text: r.text ?? r.label ?? r.key };
+}
+
+/** The column where AGE ends in the list (the FOR YOU rows put their age there), else the width. */
+function ageEnd(v: View): number {
+  const keys = fitColumns(v.columns ?? DEFAULT_COLUMNS, v.width, INDENT);
+  const head = headerCells(keys, statusWidth(keys, v.width, INDENT));
+  const i = head.indexOf("AGE");
+  return i < 0 ? v.width : INDENT + i + 3;
+}
+
+/** One FOR YOU row: cursor mark, icon, NAME, the text, the age at the AGE column. Exactly `width` columns. */
+export function forYouLine(row: ForYouRow, selected: boolean, v: View, th: Theme): string {
+  const r = { ...row, ...forYouView(row) };
+  const end = Math.min(v.width, ageEnd(v));
+  const ago = r.at === undefined ? "" : age(Math.max(0, v.now - r.at));
+  const textW = Math.max(0, end - 4 - 12 - 6);
+  const plain = `${selected ? th.glyph("cursor") : " "} ${th.glyph(r.icon)} ${cell(r.name, 10)}  ${cell(cleanLine(r.text), textW)}${cell(ago, 6, true)}`;
+  const line = cell(plain, v.width);
+  if (selected) return th.selected(line, v.width);
+  const g = th.glyph(r.icon);
+  const at = line.indexOf(g);
+  return at < 0 ? line : line.slice(0, at) + th.icon(r.icon) + line.slice(at + g.length);
+}
+
+/** RL-58 T3: the FOR YOU rows a find shows (name or text, any case). */
+export function findForYou(rows: readonly ForYouRow[], query: string | undefined): ForYouRow[] {
+  const q = query?.trim().toLowerCase();
+  if (!q) return [...rows];
+  return rows.filter((r) => {
+    const f = forYouView(r);
+    return f.name.toLowerCase().includes(q) || f.text.toLowerCase().includes(q);
+  });
+}
+
+/** RL-58 T3: the FOR YOU group's head: `FOR YOU (6)` and, at the right, how to act on a row. */
+export function forYouHead(n: number, snoozed: number, width: number, th: Theme): string {
+  const left = `FOR YOU (${n})${snoozed ? ` · ${snoozed} snoozed` : ""}`;
+  const right = "⏎ opens · decide inside";
+  const room = width - textWidth(left) - textWidth(right) - 2;
+  return room >= 0 ? `${th.bold(left)}${" ".repeat(room + 2)}${th.dim(right)}` : th.bold(cell(left, width).trimEnd());
 }
 
 /** The cells of one session's row; STATUS is `statusW` wide (Infinity: not cut). */
@@ -305,23 +382,24 @@ export function hintLine(hints: readonly Hint[], width: number): string {
 }
 
 /** RL-58 T1: the hints of the session list. */
-export function listHints(v: Pick<View, "killKey" | "upgradeKey" | "loginKey" | "aideKeys" | "find">): Hint[] {
+export function listHints(v: Pick<View, "killKey" | "upgradeKey" | "loginKey" | "aideKeys" | "find" | "onItem">): Hint[] {
   // The order of 0.1.78, then `/ find`; `? keys · q quit` close the line (HINT_TAIL).
   const h: (Hint | false | undefined)[] = [
     v.find !== undefined && { t: "Esc clears find", p: 0 },
     v.killKey && { t: "x kill", p: 0 },
     v.upgradeKey && { t: "U upgrade", p: 0 },
-    { t: "⏎ jump", p: 1 },
+    { t: v.onItem ? "⏎ open" : "⏎ jump", p: 1 },
     { t: "N new", p: 9 },
-    { t: "s say", p: 2 },
-    { t: "a autopilot", p: 7 },
-    { t: "L labels", p: 8 },
-    { t: "n next step", p: 6 },
+    // RL-58 T3: the session keys do nothing on a FOR YOU row.
+    !v.onItem && { t: "s say", p: 2 },
+    !v.onItem && { t: "a autopilot", p: 7 },
+    !v.onItem && { t: "L labels", p: 8 },
+    !v.onItem && { t: "n next step", p: 6 },
     { t: "c settings", p: 5 },
     { t: "/ find", p: 4 },
     { t: "i next waiting", p: 16 },
-    { t: "z read", p: 17 },
-    { t: "o offers", p: 10 },
+    { t: v.onItem ? "z snooze 1h" : "z read", p: v.onItem ? 2 : 17 },
+    { t: "o offer", p: 10 },
     { t: "g goals", p: 11 },
     { t: "p pulses", p: 13 },
     { t: "m machines", p: 14 },
@@ -346,7 +424,7 @@ export interface ListFrame {
   order: Session[];
 }
 
-type Item = { k: "gap" } | { k: "head"; g: Group; n: number } | { k: "row"; s: Session; g: Group };
+type Item = { k: "gap" } | { k: "head"; g: Group; n: number } | { k: "row"; s: Session; g: Group } | { k: "fyhead"; n: number } | { k: "fy"; r: ForYouRow } | { k: "open"; line: string };
 
 export function render(v: View): string[] {
   return renderList(v).lines;
@@ -367,6 +445,8 @@ export function renderList(v: View): ListFrame {
   const all = ordered(v.sessions);
   const list = v.find !== undefined ? all.filter((s) => findMatch(s, v.find ?? "")) : all;
   if (!v.bare || v.find !== undefined) lines.push(v.find !== undefined ? th.fg("accent", fit(`  / ${v.find} · ${list.length} of ${all.length} · Esc or ← clears`, v.width).trimEnd()) : "");
+  // RL-58 T3: the FOR YOU rows the find shows (the first group).
+  const fy = v.forYou ? findForYou(v.forYou, v.find) : [];
   if (all.length === 0) lines.push("  No Claude Code sessions yet. Start one with `claude` or `mesh run <repo>`.");
   else if (list.length === 0) lines.push(fit(`  No session matches "${v.find ?? ""}" (name, repo, step, label).`, v.width).trimEnd());
   const keys = fitColumns(v.columns ?? DEFAULT_COLUMNS, v.width, INDENT);
@@ -380,6 +460,23 @@ export function renderList(v: View): ListFrame {
   for (const g of groups) counts.set(g, (counts.get(g) ?? 0) + 1);
   let current: Group | undefined;
   let cursor = 0;
+  let lead = 0;
+  if (fy.length) {
+    items.push({ k: "fyhead", n: fy.length });
+    for (const r of fy) {
+      if (r.key === v.selected) cursor = items.length;
+      items.push({ k: "fy", r });
+      if (r.key === v.openKey && v.openLines?.length) {
+        // An open item: the cursor goes to its last line, so all of it shows; scrolling up keeps its row.
+        for (const line of v.openLines) items.push({ k: "open", line });
+        if (r.key === v.selected) {
+          lead = v.openLines.length + (cursor > 0 && items[cursor - 1]?.k === "fyhead" ? 1 : 0);
+          cursor = items.length - 1;
+        }
+      }
+    }
+    if (list.length) items.push({ k: "gap" });
+  }
   list.forEach((s, i) => {
     const g = groups[i] as Group;
     if (g !== current) {
@@ -394,7 +491,7 @@ export function renderList(v: View): ListFrame {
   // RL-58 T4: the bottom lines (notices, aide line, hints) in listChrome; none in a bare list.
   const chrome = v.bare ? [] : listChrome(v);
   const room = Math.max(0, v.height - chrome.length - lines.length);
-  const lead = cursor > 0 && items[cursor - 1]?.k === "head" ? 1 : 0;
+  if (!lead) lead = cursor > 0 && (items[cursor - 1]?.k === "head" || items[cursor - 1]?.k === "fyhead") ? 1 : 0;
   const vp = viewport(items.length, cursor, room, v.top ?? 0, lead);
   for (let i = 0; i < lines.length; i++) sidAt.push(undefined);
   if (vp.above > 0) {
@@ -405,12 +502,15 @@ export function renderList(v: View): ListFrame {
   for (let i = vp.top; i < vp.top + vp.shown; i++) {
     const it = items[i] as Item;
     if (it.k === "gap") lines.push("");
+    else if (it.k === "fyhead") lines.push(forYouHead(it.n, v.snoozed ?? 0, v.width, th));
+    else if (it.k === "fy") lines.push(forYouLine(it.r, it.r.key === v.selected, v, th));
+    else if (it.k === "open") lines.push(fit(it.line, v.width).trimEnd());
     else if (it.k === "head") {
       const unreadN = it.g === "IDLE" && v.unread?.size ? list.filter((s) => v.unread?.has(s.sid) && groupOf(s) === "IDLE").length : 0;
       const label = `${it.g} (${it.n})${unreadN ? ` · ${unreadN} unread` : ""}`;
       lines.push(it.g === "AIDE" ? th.bold(label) : it.g === "NEEDS YOU" ? th.fg("warn", label) : it.g === "STALLED / QUIET" ? th.fg("bad", label) : th.dim(label));
     } else lines.push(sessionRow(it.s, it.g, it.s.sid === v.selected, keys, statusW, { ...rowOpts, pending: pendingBySid.get(it.s.sid) ?? 0, unread: it.g === "IDLE" && v.unread?.has(it.s.sid) === true }, v.width, th));
-    sidAt.push(it.k === "row" ? it.s.sid : undefined);
+    sidAt.push(it.k === "row" ? it.s.sid : it.k === "fy" ? it.r.key : undefined);
   }
   if (vp.below > 0) {
     lines.push(th.dim(`  ↓ ${vp.below} more ${vp.below === 1 ? "line" : "lines"} (j / ↓ scrolls)`));
@@ -425,7 +525,9 @@ export function renderList(v: View): ListFrame {
 /** RL-58 T4: the list's header line (the title, who needs you, offers, the aide part). */
 export function listHeadLine(v: View): string {
   const needs = v.sessions.filter((s) => s.state === "needs_you").length;
-  return headLine(`${v.header}${needs ? `  ·  ${needs} need you` : ""}${v.offers ? `  ·  ${v.offers} offered to you` : ""}`, v.aide, v.width, v.color);
+  // RL-58 T3 (v2 M6): with FOR YOU, offers are FOR YOU rows: `3 need you · 6 for you`, each counted once.
+  const second = v.forYou !== undefined ? (v.forYou.length ? `  ·  ${v.forYou.length} for you` : "") : v.offers ? `  ·  ${v.offers} offered to you` : "";
+  return headLine(`${v.header}${needs ? `  ·  ${needs} need you` : ""}${second}`, v.aide, v.width, v.color);
 }
 
 /**
@@ -439,7 +541,8 @@ export function listChrome(v: View): string[] {
   else if (v.confirm) footer.push(th.bold(fit(v.confirm, v.width)));
   // Cut to the width: a wrapped hint line scrolls the title off the screen.
   else footer.push(th.dim(v.hints !== undefined ? fit(v.hints, v.width).trimEnd() : hintLine(listHints(v), v.width)));
-  const failedDeliveries = v.messages.filter((m) => messageStage(m) === "failed delivery");
+  // RL-58 T3: with FOR YOU, an undelivered message is a FOR YOU row instead of this line.
+  const failedDeliveries = v.forYou !== undefined ? [] : v.messages.filter((m) => messageStage(m) === "failed delivery");
   if (failedDeliveries.length) footer.push(th.fg("bad", fit(`${failedDeliveries.length} message(s) could not be delivered: ${failedDeliveries.map((m) => m.error ?? "?").slice(0, 2).join("; ")}`, v.width)));
   if (v.status) footer.push(fit(v.status, v.width));
   return [...noticeSlot(v), ...(v.aideLine !== undefined ? [v.aideLine] : []), ...footer];
@@ -750,7 +853,7 @@ export function renderMachines(fleet: FleetView, v: { width: number; height: num
   return [...body, ...footer].slice(-Math.max(0, v.height));
 }
 
-export const OFFERS_FOOTER = "⏎ accept · d decline · u revert · o back to sessions · details: mesh offers";
+export const OFFERS_FOOTER = "⏎ accept · d decline · u revert · O back to sessions · details: mesh offers";
 
 /**
  * The Assigned to you panel of the TUI (`o`, MM-3): steps offered to this machine; RL-4: then the

@@ -6,9 +6,10 @@ import { needsLabel } from "../core/session-state.ts";
 import { markSeenFile, readSeen } from "../core/seen.ts";
 import { NOTHING_WAITS, nextWaiting, waitingOrder, type WaitingEntry } from "../core/waiting.ts";
 import { displayMessage, jumpToPane, serverFromEnv, type TmuxOpts } from "../mux/index.ts";
-import type { Session } from "../protocol/index.ts";
+import type { Attention, Session } from "../protocol/index.ts";
 import { DaemonClient } from "./client.ts";
 import { type CliEnv, loadConfig, parseArgs } from "./context.ts";
+import { attentionRows } from "./tui/foryou.ts";
 import { whoOf } from "./tui/render.ts";
 import { jump } from "./tui/tui.ts";
 
@@ -30,6 +31,24 @@ export interface JumpNextDeps {
   stateDir?: string | undefined;
   /** The clock (default Date.now). */
   now?: () => number;
+  /** RL-58 T3: the personal attention list (default: the daemon's, when it answers within ATTENTION_WAIT_MS). */
+  attention?: () => Promise<readonly Attention[] | null>;
+}
+
+/** RL-58 T3: how long `mesh jump --next` waits for the attention list; slower, and the FOR YOU tier is left out. */
+export const ATTENTION_WAIT_MS = 300;
+
+/** The attention list, or null when it is not there within `ms` (or fails): the key must stay fast. */
+export async function quickAttention(read: () => Promise<readonly Attention[] | null>, ms = ATTENTION_WAIT_MS): Promise<readonly Attention[] | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((done) => {
+    timer = setTimeout(() => done(null), ms);
+  });
+  try {
+    return await Promise.race([read().catch(() => null), late]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 /**
@@ -50,8 +69,13 @@ export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNex
     return tmuxClient ? 0 : ok ? 0 : 1;
   };
   let sessions: readonly Session[];
+  let daemon: DaemonClient | undefined;
+  const client = () => (daemon ??= new DaemonClient(loadConfig(c.paths)));
+  // RL-58 T3: the FOR YOU tier from the attention list, read beside the sessions (at most ATTENTION_WAIT_MS).
+  // With injected sessions and no attention (tests), no daemon is asked.
+  const attentionP = quickAttention(deps.attention ?? (deps.sessions ? async () => null : async () => client().attention()));
   try {
-    sessions = deps.sessions ? await deps.sessions() : (await new DaemonClient(loadConfig(c.paths)).sessions()).sessions;
+    sessions = deps.sessions ? await deps.sessions() : (await client().sessions()).sessions;
   } catch (e) {
     return say(false, `could not read the sessions: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -60,11 +84,14 @@ export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNex
   // RL-58 T2: the unread tier comes from the seen file; with no file yet (no TUI ran) it is left out.
   const stateDir = deps.stateDir ?? (c.paths as { stateDir?: string } | undefined)?.stateDir;
   const seen = stateDir ? readSeen(stateDir) : undefined;
-  const list = waitingOrder({ sessions: reachable, seen });
+  const forYou = attentionRows(await attentionP);
+  const list = waitingOrder({ sessions: reachable, seen, forYou });
   const here = from ? reachable.find((s) => s.pane === from)?.sid : undefined;
   const target = nextWaiting(list, here);
-  if (!target || target.tier === "foryou") return say(true, NOTHING_WAITS);
+  if (!target) return say(true, NOTHING_WAITS);
   const more = list.length - 1;
+  // RL-58 T3: a FOR YOU item has no pane: say what it is and where to decide it.
+  if (target.tier === "foryou") return say(true, `${entryText(target)} · open mesh to decide it (it has no pane)${more > 0 ? ` · ${more} more wait` : ""}`);
   if (target.key === here) return say(true, `only this session waits on you (${entryText(target)})`);
   const s = target.session;
   const r =

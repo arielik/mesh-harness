@@ -181,7 +181,7 @@ describe("RL-4 AC-18 TUI keys", () => {
     const f = fakeClient();
     const { t, stop } = await start(f);
     t.mark();
-    await t.press("o");
+    await t.press("O");
     await sleep(120);
     const text = t.since();
     await stop();
@@ -196,7 +196,7 @@ describe("RL-4 AC-18 TUI keys", () => {
   it("test_AC18_u_reverts", async () => {
     const f = fakeClient();
     const { t, stop } = await start(f);
-    await t.press("o");
+    await t.press("O");
     await sleep(120);
     const loadsBefore = count(f, "debriefs");
     t.mark();
@@ -218,7 +218,7 @@ describe("RL-4 AC-18 TUI keys", () => {
       },
     });
     const { t, stop } = await start(f);
-    await t.press("o");
+    await t.press("O");
     await sleep(120);
     t.mark();
     await t.press(DOWN, DOWN, "u");
@@ -233,7 +233,7 @@ describe("RL-4 AC-18 TUI keys", () => {
   it("test_AC18_enter_on_debrief", async () => {
     const f = fakeClient();
     const { t, stop } = await start(f);
-    await t.press("o");
+    await t.press("O");
     await sleep(120);
     t.mark();
     await t.press(DOWN, ENTER);
@@ -257,7 +257,7 @@ describe("RL-4 AC-18 TUI keys", () => {
   it("test_AC18_offer_keys_control", async () => {
     const f = fakeClient();
     const { t, stop } = await start(f);
-    await t.press("o");
+    await t.press("O");
     await sleep(120);
     await t.press(ENTER);
     await sleep(120);
@@ -281,7 +281,7 @@ describe("RL-4 AC-18 TUI keys", () => {
     const { t, stop } = await start(f);
     t.mark();
     const header0 = t.since();
-    await t.press("o");
+    await t.press("O");
     await sleep(120);
     const failed = t.since();
     expect(failed).toContain("ASSIGNED TO YOU");
@@ -308,7 +308,8 @@ describe("RL-4 AC-18 TUI keys", () => {
     await sleep(150);
     const text = t.since();
     await stop();
-    expect(text).toContain("2 offered to you");
+    // RL-58 T3: offers and debriefs are FOR YOU rows; the header counts them.
+    expect(text).toContain("2 for you");
     // When debriefs() fails the badge counts offers only.
     const g = fakeClient({
       debriefs: async () => {
@@ -319,8 +320,8 @@ describe("RL-4 AC-18 TUI keys", () => {
     await sleep(150);
     const text2 = s2.t.since();
     await s2.stop();
-    expect(text2).toContain("1 offered to you");
-    expect(text2).not.toContain("2 offered to you");
+    expect(text2).toContain("1 for you");
+    expect(text2).not.toContain("2 for you");
   });
 });
 
@@ -430,7 +431,7 @@ describe("RL-33 update notice and Ctrl+R", () => {
     const s = await startUpdate({ version: "0.1.50", update: upd() });
     expect(s.t.since()).toContain(AVAILABLE);
     // The notice shows on every panel.
-    for (const k of ["o", "p", "m", "g"]) {
+    for (const k of ["O", "p", "m", "g"]) {
       s.t.mark();
       await s.t.press(k);
       await sleep(80);
@@ -697,7 +698,7 @@ describe("login notice and l", () => {
     expect(first).toContain(REFUSED);
     expect(first).toContain("↑↓ j k move · l log in · ? keys · q quit");
     // The notice and its key work on the panels too.
-    await s.t.press("o");
+    await s.t.press("O");
     await sleep(60);
     s.t.mark();
     await s.t.press("l");
@@ -1161,7 +1162,7 @@ describe("RL-45 AC-8 t asks the aide", () => {
     const f = aideFake();
     const { t, stop } = await start(f);
     const seen: boolean[] = [];
-    for (const panel of ["o", "p", "m", "g", "T"]) {
+    for (const panel of ["O", "p", "m", "g", "T"]) {
       await t.press(panel);
       await sleep(60);
       t.mark();
@@ -1255,7 +1256,7 @@ describe("RL-45 AC-9 T, the aide panel", () => {
     await t.press("T");
     await sleep(60);
     t.mark();
-    await t.press("o");
+    await t.press("O");
     await sleep(60);
     const offersText = t.since();
     await stop();
@@ -1491,7 +1492,7 @@ describe("RL-45-diff-tui r2: a short terminal, the old turns route, a failed tur
   it("N3: the o panel's header has the dim aide part with colour", async () => {
     const f = aideFake({ view: { enabled: true, state: "idle", turnsToday: 0, packs: [], openProposals: 0 } });
     const { t, stop } = await start(f);
-    await t.press("o");
+    await t.press("O");
     await sleep(80);
     const last = t.frames.at(-1) ?? "";
     await stop();
@@ -2081,7 +2082,7 @@ describe("RL-58 WP1 TUI input", () => {
     // test_AC18_u_reverts with the two Down keys and u written as one chunk.
     const f = fakeClient();
     const { t, stop } = await start(f);
-    await t.press("o");
+    await t.press("O");
     await sleep(120);
     t.mark();
     await t.press(`${DOWN}${DOWN}u`);

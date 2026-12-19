@@ -77,16 +77,16 @@ function seqEnd(s: string, i: number): number {
     if (j >= n) return -1;
     return isFinal(s.charCodeAt(j)) ? j + 1 : j;
   }
-  if (c1 === ESC) return i + 1; // ESC ESC: the first one is Esc on its own
-  // Alt+key: ESC and one code point.
-  const cp = s.codePointAt(i + 1) as number;
-  return i + 1 + (cp > 0xffff ? 2 : 1);
+  // RL-58 fix N5: ESC then any other key is Esc, then that key. The TUI has no Alt bindings, and Esc
+  // followed fast by a key (over SSH, or tmux with a low escape-time) arrives in one chunk.
+  return i + 1;
 }
 
 /**
  * Split `chunk` (after `carry`, the partial sequence the last call kept) into keys.
  *
- * - CSI (`ESC [ … final`, SGR mouse included), SS3 (`ESC O x`) and Alt+key (`ESC x`) are one key each.
+ * - CSI (`ESC [ … final`, SGR mouse included) and SS3 (`ESC O x`) are one key each. `ESC x` is Esc, then x
+ *   (RL-58 fix N5: no Alt bindings, and a fast Esc then a key must not be lost).
  * - Every other character is one key; a UTF-8 character outside the BMP (a surrogate pair) is one key.
  * - A bracketed paste (`ESC [200~ … ESC [201~`) is one key.
  * - A partial sequence at the end goes to `carry`, unless `flush` is set (the wait for the rest is over),
@@ -102,8 +102,8 @@ export function splitKeys(chunk: string, carry = "", flush = false): SplitResult
       const e = seqEnd(s, i);
       if (e < 0) {
         if (!flush) return { keys, carry: s.slice(i) };
-        // The wait is over: a paste cut short is still a paste; ESC alone is Esc, `ESC [` is Alt+[, and a
-        // longer sequence cut short is one key that matches nothing.
+        // The wait is over: a paste cut short is still a paste; ESC alone is Esc, `ESC [` is one key that
+        // matches nothing, and a longer sequence cut short is one key that matches nothing.
         const rest = s.slice(i);
         keys.push(rest.startsWith(PASTE_START) ? rest + PASTE_END : rest);
         return { keys, carry: "" };
