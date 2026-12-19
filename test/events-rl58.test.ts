@@ -258,7 +258,7 @@ describe("RL-58 WP3: GET /local/events", () => {
     await sleep(80);
     const inv = f.of("invalidate");
     expect(inv).toHaveLength(1);
-    expect([...inv[0]!.what].sort()).toEqual(["attention", "fleet", "goals", "pulses"]);
+    expect([...inv[0]!.what].sort()).toEqual(["attention", "fleet", "goals", "offers", "pulses"]);
     hub.write('event: wake\ndata: {"type":"wake","machine":"m-ann"}\n\n');
     await until(() => f.of("invalidate").some((e) => e.what.includes("offers")));
   });

@@ -149,7 +149,7 @@ import { AideHost, NOT_FOR_AIDE } from "./aide.ts";
 import { AideSupervisor, inSession } from "./aide-supervisor.ts";
 import { AidePinClient } from "./aide-pin.ts";
 import { HttpError } from "./http-error.ts";
-import { act } from "./act.ts";
+import { act, ActReplies } from "./act.ts";
 import { isOutdated, readRunningVersion, remoteControlOf, type InstalledClaudeCache, type VersionFs } from "./claude-versions.ts";
 import { AideProposals, NextReadError, OfflineBeforeSend } from "./aide-proposals.ts";
 import { AideDigests } from "./aide-digest.ts";
@@ -511,6 +511,8 @@ export class Daemon {
   private readonly bootId = randomUUID();
   /** RL-58 WP3: `GET /local/events` (created at start, closed at stop). */
   private events: EventStream | undefined;
+  /** RL-58 F1 N7: recent `/local/act` outcomes by the caller's idempotency key. */
+  private readonly actReplies = new ActReplies();
   /** RL-55 REQ-FU-6: the checkout lines of the chooser and the staleness check, once per change. */
   private readonly choiceLog = new ChoiceLog(
     (l) => this.deps.log(l),
@@ -704,6 +706,7 @@ export class Daemon {
           findCheckout: (repo) => this.chooseCheckout(repo),
           staleCheckout: () => this.staleCheckout(),
           logChoice: (k, l) => this.choiceLog.say(k, l),
+          changed: () => this.events?.invalidate(["aide"]),
           checkoutBehind: (dir) => checkoutBehind(dir, this.checkoutGit(), remoteNameForCwd),
           liveCount: () => this.liveCount(),
           maxSessions: () => this.config.maxSessions,
@@ -740,6 +743,7 @@ export class Daemon {
           log: (l) => this.deps.log(l),
           setRole: (sid, role) => this.setRole(sid, role),
           claimPin: () => this.aidePin?.claim() ?? Promise.resolve({ ok: true as const }),
+          changed: () => this.events?.invalidate(["aide"]),
         })
       : undefined;
     this.supervisor =
@@ -773,6 +777,7 @@ export class Daemon {
             held: () => this.proposals?.held() ?? false,
             claimPin: () => this.aidePin?.claim() ?? Promise.resolve({ ok: true as const }),
             checkLaunches: () => this.checkLaunches(),
+            changed: () => this.events?.invalidate(["aide"]),
             untype: (turn) => {
               this.typed = this.typed.filter((t) => t.turn !== turn);
             },
@@ -1935,6 +1940,8 @@ export class Daemon {
       },
       post: (path, body, key) => link.rpc("POST", path, body, key),
       log: (line) => this.deps.log(line),
+      replies: this.actReplies,
+      now: () => this.deps.now(),
     });
     send(res, r.status, r.body);
   }
@@ -3197,9 +3204,9 @@ export class Daemon {
     const what: Invalidation[] =
       path === "/local/accept" || path === "/local/decline" || path === "/local/next"
         ? ["offers", "attention", "goals"]
-        : path.startsWith("/local/aide") || path.startsWith("/local/proposal")
+        : path.startsWith("/local/aide") || path.startsWith("/local/proposal") || isAideToolPath(path)
           ? ["aide"]
-          : path === "/local/revert"
+          : path === "/local/revert" || path === "/local/act"
             ? ["attention"]
             : [];
     res.once("finish", () => {
@@ -3210,8 +3217,7 @@ export class Daemon {
 
   /** RL-58 WP3: the hub's event stream said something changed: event clients re-read the hub views. */
   private hubHint(type: "hello" | "changed" | "wake"): void {
-    if (type === "wake") this.events?.invalidate(["offers", "attention"]);
-    else this.events?.invalidate(["attention", "fleet", "pulses", "goals"]);
+    this.events?.invalidate(hubHintInvalidations(type));
   }
 
   /** Local requests only, from processes that know the key; never from a browser (plan §6.1). */
@@ -3244,6 +3250,19 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 }
 
 /** RL-44 REQ-AD-9: the refusal of a route that would give an aide session a text or a step. */
+/** RL-58 F1 M2: `POST /local/mcp/<aide tool>` (the aide's own tools change what `GET /local/aide` shows). */
+export function isAideToolPath(path: string): boolean {
+  return path.startsWith("/local/mcp/") && (AIDE_TOOL_NAMES as string[]).includes(path.slice("/local/mcp/".length));
+}
+
+/**
+ * RL-58 WP3, F1 M2: the views event clients re-read on a hub stream hint. `hello` (a reconnect) and
+ * `changed` may hide a missed offer or debrief, so both carry `offers` too.
+ */
+export function hubHintInvalidations(type: "hello" | "changed" | "wake"): Invalidation[] {
+  return type === "wake" ? ["offers", "attention"] : ["attention", "offers", "fleet", "pulses", "goals"];
+}
+
 function notTarget(s: Session): HttpError {
   return new HttpError(409, `${sessionName(s)} is the aide; the aide takes no step and no message`, "aide-not-target");
 }

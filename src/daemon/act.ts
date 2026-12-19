@@ -14,6 +14,47 @@ export interface ActDeps {
   /** A hub POST as the daemon's login, with an idempotency key. */
   post(path: string, body: unknown, idemKey: string): Promise<unknown>;
   log?(line: string): void;
+  /** RL-58 F1 N7: the answers of recent decisions by their idemKey (a retry gets the first answer). */
+  replies?: ActReplies;
+  now?(): number;
+}
+
+/** RL-58 F1 N7: the form of a caller's idempotency key. */
+export const ACT_IDEM_KEY = /^[A-Za-z0-9_.:-]{8,128}$/;
+
+type ActOutcome = { status: number; body: ActReply | ActRefusal };
+
+/**
+ * RL-58 F1 N7: the outcome of each recent decision by its key, for `ttlMs`. A retry of a decision
+ * whose first try still runs waits for it; one that went through (or was refused) gets the same
+ * answer, since the item is gone from the hub by then and a second read would say "gone". A try that
+ * threw (no hub) is forgotten, so a retry runs again (the hub's idempotency key covers a try that
+ * reached the hub before it failed).
+ */
+export class ActReplies {
+  private readonly m = new Map<string, { at: number; p: Promise<ActOutcome> }>();
+  private readonly ttlMs: number;
+  private readonly max: number;
+
+  constructor(ttlMs = 10 * 60_000, max = 200) {
+    this.ttlMs = ttlMs;
+    this.max = max;
+  }
+
+  run(key: string, now: number, fn: () => Promise<ActOutcome>): Promise<ActOutcome> {
+    for (const [k, v] of this.m) if (now - v.at >= this.ttlMs) this.m.delete(k);
+    const hit = this.m.get(key);
+    if (hit) return hit.p;
+    while (this.m.size >= this.max) this.m.delete(this.m.keys().next().value as string);
+    const p = fn();
+    this.m.set(key, { at: now, p });
+    p.catch(() => this.m.delete(key));
+    return p;
+  }
+
+  get size(): number {
+    return this.m.size;
+  }
 }
 
 /** Act names that are not acts, and what to do instead. */
@@ -32,13 +73,23 @@ function parse(raw: unknown): { ok: true; req: ActRequest } | { ok: false; statu
   if (!(ACT_SURFACES as readonly unknown[]).includes(b.surface)) return { ok: false, ...refuse(400, { error: `surface must be one of ${ACT_SURFACES.join(", ")}`, code: "act-args" }) };
   if (b.planVersion !== undefined && !(typeof b.planVersion === "number" && Number.isSafeInteger(b.planVersion) && b.planVersion > 0)) return { ok: false, ...refuse(400, { error: "planVersion is a whole number from 1", code: "act-args" }) };
   if (b.text !== undefined && typeof b.text !== "string") return { ok: false, ...refuse(400, { error: "text is a string", code: "act-args" }) };
+  if (b.reread !== undefined && typeof b.reread !== "boolean") return { ok: false, ...refuse(400, { error: "reread is true or false", code: "act-args" }) };
+  if (b.idemKey !== undefined && !(typeof b.idemKey === "string" && ACT_IDEM_KEY.test(b.idemKey))) return { ok: false, ...refuse(400, { error: "idemKey is 8 to 128 of A-Z a-z 0-9 _ . : -", code: "act-args" }) };
   const action = b.action as AttentionAct;
   if (action === "approve-plan" && b.planVersion === undefined) return { ok: false, ...refuse(400, { error: "approve-plan needs planVersion, the plan version you saw", code: "act-args" }) };
   const text = typeof b.text === "string" ? b.text.trim() : undefined;
   if (action === "answer-question" && !text) return { ok: false, ...refuse(400, { error: "answer-question needs text, the answer", code: "act-args" }) };
   return {
     ok: true,
-    req: { action, key: b.key, surface: b.surface as ActSurface, ...(typeof b.planVersion === "number" ? { planVersion: b.planVersion } : {}), ...(text ? { text } : {}) },
+    req: {
+      action,
+      key: b.key,
+      surface: b.surface as ActSurface,
+      ...(typeof b.planVersion === "number" ? { planVersion: b.planVersion } : {}),
+      ...(text ? { text } : {}),
+      ...(typeof b.idemKey === "string" ? { idemKey: b.idemKey } : {}),
+      ...(b.reread === false ? { reread: false } : {}),
+    },
   };
 }
 
@@ -75,6 +126,12 @@ export async function act(raw: unknown, deps: ActDeps): Promise<{ status: number
     return { status: p.status, body: p.body };
   }
   const req = p.req;
+  if (req.idemKey && deps.replies) return deps.replies.run(`${req.action}:${req.key}:${req.idemKey}`, (deps.now ?? Date.now)(), () => decide(req, deps));
+  return decide(req, deps);
+}
+
+/** The checked decision: read the item again, check it, commit through the hub, read again. */
+async function decide(req: ActRequest, deps: ActDeps): Promise<ActOutcome> {
   let list: Attention[];
   try {
     list = await deps.attention();
@@ -94,12 +151,14 @@ export async function act(raw: unknown, deps: ActDeps): Promise<{ status: number
   const call = hubCall(req, item);
   let result: unknown;
   try {
-    result = await deps.post(call.path, call.body, randomUUID());
+    // RL-58 F1 N7: the caller's key, so the hub answers a repeat with the first answer.
+    result = await deps.post(call.path, call.body, req.idemKey ? `act:${req.action}:${req.idemKey}` : randomUUID());
   } catch (e) {
     throw readError(e);
   }
   deps.log?.(`act: ${req.action} ${req.key}${req.planVersion !== undefined ? ` v${req.planVersion}` : ""} (${req.surface})`);
-  const after = await deps.attention().catch(() => null);
+  // RL-58 F1 N4: `reread: false` saves the second read of the hub's attention (the event stream says it changed).
+  const after = req.reread === false ? null : await deps.attention().catch(() => null);
   return { status: 200, body: { ok: true, action: req.action, key: req.key, result, item: after?.find((a) => keyOf(a) === req.key) ?? null, attention: after } };
 }
 

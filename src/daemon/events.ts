@@ -30,6 +30,8 @@ export interface EventStreamOptions {
   sweepMs?: number;
   /** A client whose unsent output passes this is dropped; it reconnects and re-lists (default 1 MiB). */
   maxBufferBytes?: number;
+  /** RL-58 F1 S5: after a snapshot that failed, the flush is tried again this much later (default 1 s). */
+  retryMs?: number;
 }
 
 interface Client {
@@ -68,6 +70,7 @@ export class EventStream {
       heartbeatMs: opts.heartbeatMs ?? 15_000,
       sweepMs: opts.sweepMs ?? 3_000,
       maxBufferBytes: opts.maxBufferBytes ?? 1 << 20,
+      retryMs: opts.retryMs ?? 1_000,
     };
   }
 
@@ -92,11 +95,16 @@ export class EventStream {
       return;
     }
     // Changes made before this client came are sent to the others first, so the hello below is
-    // exactly the state every client holds at this rev.
+    // exactly the state every client holds at this rev. RL-58 F1 S5: when that flush fails, the others
+    // would miss those changes once the hello below re-baselines: they are ended, so they reconnect
+    // and take a hello of their own.
     if (this.clients.size > 0) {
       this.dirty = true;
-      this.flush();
+      if (!this.flush()) this.endClients();
     }
+    // Read before the stream opens: a snapshot that throws is the route's error, not a broken stream.
+    const snapshot = this.deps.snapshot();
+    const status = this.deps.status();
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-accel-buffering": "no" });
     res.flushHeaders();
     req.socket.setNoDelay(true);
@@ -106,8 +114,6 @@ export class EventStream {
     const drop = () => this.drop(c);
     res.on("close", drop);
     res.on("error", drop);
-    const snapshot = this.deps.snapshot();
-    const status = this.deps.status();
     this.baseline(snapshot, status);
     this.write(c, frame("hello", { rev: this.rev, schema: LOCAL_EVENTS_SCHEMA, bootId: this.bootId, snapshot, status }));
     this.timers();
@@ -132,30 +138,40 @@ export class EventStream {
     this.closed = true;
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = undefined;
-    this.stopTimers();
+    this.endClients();
+  }
+
+  /** End every client's stream; each reconnects and takes a new hello. */
+  private endClients(): void {
     for (const c of [...this.clients.values()]) {
       this.clients.delete(c.id);
       c.res.end();
     }
+    this.stopTimers();
+    this.dirty = false;
+    this.pendingInvalid.clear();
   }
 
-  private schedule(): void {
+  private schedule(ms = this.o.coalesceMs): void {
     if (this.flushTimer || this.closed) return;
     this.flushTimer = setTimeout(() => {
       this.flushTimer = undefined;
       this.flush();
-    }, this.o.coalesceMs);
+    }, ms);
     this.flushTimer.unref();
   }
 
-  /** Send what changed since the last flush or hello. */
-  flush(): void {
+  /**
+   * Send what changed since the last flush or hello. False when the snapshot failed: nothing was sent,
+   * the change stays due (dirty) and a flush is tried again after `retryMs` (RL-58 F1 S5).
+   */
+  flush(): boolean {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = undefined;
     if (this.clients.size === 0) {
       this.dirty = false;
       this.pendingInvalid.clear();
-      return;
+      return true;
     }
     const out: string[] = [];
     const next = () => ++this.rev;
@@ -168,7 +184,10 @@ export class EventStream {
         status = this.deps.status();
       } catch (e) {
         this.deps.log(`events: snapshot failed: ${String(e)}`);
-        return;
+        // The "sent" maps are untouched, so the next flush that works sends every change since.
+        this.dirty = true;
+        this.schedule(this.o.retryMs);
+        return false;
       }
       const seen = new Set<string>();
       for (const s of snap.sessions) {
@@ -216,9 +235,10 @@ export class EventStream {
       out.push(frame("invalidate", { rev: next(), what: [...this.pendingInvalid] }));
       this.pendingInvalid.clear();
     }
-    if (out.length === 0) return;
+    if (out.length === 0) return true;
     const text = out.join("");
     for (const c of [...this.clients.values()]) this.write(c, text);
+    return true;
   }
 
   private baseline(snap: SessionsResponse, status: Record<string, unknown>): void {

@@ -112,6 +112,8 @@ export interface SupervisorDeps {
   claimPin?(): Promise<PinClaim>;
   /** RL-55 REQ-FU-4: the reconcile's pane check of the launching sessions; absent: no read. */
   checkLaunches?(): Promise<void>;
+  /** RL-58 F1 M2: the supervisor's state changed (down, stopped, a restart time): event clients re-read the aide. */
+  changed?(): void;
 }
 
 /** The state of the supervised aide in `GET /local/aide` (REQ-AS-9). */
@@ -217,6 +219,7 @@ export class AideSupervisor {
 
   private persist(): void {
     this.sess()?.saveSupervisor({ crashes: this.crashes, downReason: this.downReason, restartAt: this.restartAt, stoppedReason: this.stoppedReason });
+    this.deps.changed?.();
   }
 
   private config(): AideConfig | undefined {

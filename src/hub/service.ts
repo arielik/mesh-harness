@@ -4787,10 +4787,17 @@ export class HubService {
         return m ? machineName(m) : id;
       };
       const myMachines = new Set(machines.filter((m) => m.userId === viewer.userId).map((m) => m.id));
+      // RL-58 F1 N4: the steps of a goal are read once per goal, not once per ready gate.
+      const goalSteps = new Map<string, Promise<Step[]>>();
+      const stepsOf = (goal: string): Promise<Step[]> => {
+        let p = goalSteps.get(goal);
+        if (!p) goalSteps.set(goal, (p = this.store.listSteps({ goal })));
+        return p;
+      };
       for (const s of await this.store.listSteps({ state: "ready" })) {
         const g = goals.find((x) => x.id === s.goal);
         if (s.kind === "gate" && g && canApprove(viewer, g.ownerId)) {
-          const done = (await this.store.listSteps({ goal: s.goal })).filter((x) => x.state === "done" && s.deps.includes(x.id)).map((x) => x.id);
+          const done = (await stepsOf(s.goal)).filter((x) => x.state === "done" && s.deps.includes(x.id)).map((x) => x.id);
           out.push({ kind: "approval", text: `Gate ${s.policy?.gate ?? s.id} for ${s.goal} "${g.title}" waits for a decision`, goal: s.goal, step: s.id, at: s.updatedAt, rejectCommand: gateRejectCommand(s.id, done) });
         }
         const o = s.offer;

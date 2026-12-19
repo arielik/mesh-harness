@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { HelloEvent, LOCAL_EVENT_TYPES, type LocalEvent } from "../protocol/local-events.ts";
 import { secondsText } from "../core/aide-views.ts";
@@ -373,7 +374,9 @@ export class DaemonClient {
    */
   async act(body: ActBody): Promise<ActResult> {
     try {
-      return (await this.call("POST", "/local/act", { ...body, surface: body.surface ?? "tui" }, DECIDE_TIMEOUT_MS)) as ActResult;
+      // RL-58 F1 N7: one key per decision; a caller that retries passes the same `idemKey`.
+      const idemKey = body.idemKey ?? randomUUID();
+      return (await this.call("POST", "/local/act", { ...body, idemKey, surface: body.surface ?? "tui" }, DECIDE_TIMEOUT_MS)) as ActResult;
     } catch (e) {
       if (e instanceof DaemonHttpError && typeof e.body.code === "string" && e.body.code.startsWith("act-")) return { ...(e.body as unknown as ActRefusal), ok: false, status: e.status };
       throw e;
@@ -388,6 +391,10 @@ export interface ActBody {
   planVersion?: number | undefined;
   text?: string | undefined;
   surface?: "tui" | undefined;
+  /** RL-58 F1 N7: the decision's idempotency key (made here when absent); a retry passes the same one. */
+  idemKey?: string | undefined;
+  /** RL-58 F1 N4: false: the daemon does not read the attention list again after the act. */
+  reread?: boolean | undefined;
 }
 /** RL-58 WP4: what `DaemonClient.act` resolves. */
 export type ActResult = (ActReply & { ok: true }) | (ActRefusal & { ok: false; status: number });

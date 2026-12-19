@@ -1097,6 +1097,16 @@ export interface ActRequest {
   /** answer-question: the answer (required); else an optional comment. */
   text?: string | undefined;
   surface: ActSurface;
+  /**
+   * RL-58 F1 N7: one key per decision, made by the caller; a retry of the same decision sends the same
+   * key, and gets the first answer instead of deciding twice (8 to 128 of A-Z a-z 0-9 _ . : -).
+   */
+  idemKey?: string | undefined;
+  /**
+   * RL-58 F1 N4: false: no read of the attention list after the act (`item` and `attention` are null);
+   * a caller that follows `/local/events` gets an `attention` invalidation instead. Default true.
+   */
+  reread?: boolean | undefined;
 }
 
 /** 200: the act went through. `item`: the item read again after the act (null once it is gone, the usual case). */
