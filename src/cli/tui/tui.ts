@@ -13,6 +13,11 @@ import { refusalText, restartRefusal, restartSession } from "../restart.ts";
 import { selfArgv } from "../reexec.ts";
 import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type Picker } from "./columns.ts";
 import { createKeyQueue, createKeyReader, isPaste, PASTE_OFF, PASTE_ON, pasteText } from "./keys.ts";
+import { isMouse, MOUSE_OFF, MOUSE_ON, parseMouse, type MouseEvent } from "./mouse.ts";
+import { renderKeys, renderSettings } from "./overlays.ts";
+import { Screen, statsEnabled, visibleWidth } from "./screen.ts";
+import { DEFAULT_SETTINGS, settingsKey, type Layout, type SavedSetting, type SettingsPanel, type TuiSettings } from "./settings.ts";
+import { createTheme } from "./theme.ts";
 import {
   age,
   AIDE_NOTICE,
@@ -46,7 +51,8 @@ import {
   proposalPages,
   proposedNotice,
   READ_TO_THE_END,
-  render,
+  findFilter,
+  renderList,
   renderGoals,
   renderLoading,
   renderMachines,
@@ -200,6 +206,12 @@ export interface TuiOptions {
    * `tui` command); shown on the status line when it is free, then marked shown.
    */
   escapeHint?: (() => Promise<{ text: string; markShown(): void } | undefined>) | undefined;
+  /** RL-58 T1: the saved settings (tui.json); `columns` above wins over `settings.columns`. */
+  settings?: Partial<TuiSettings> | undefined;
+  /** RL-58 T1: save a setting the `c` panel changed (tui.json, other keys kept). */
+  saveSettings?: ((s: SavedSetting) => void) | undefined;
+  /** RL-58 T1: the layout of this run (`--layout`, MESH_TUI_LAYOUT, else the saved one). */
+  layout?: Layout | undefined;
 }
 
 /** RL-57: the installed Claude Code the daemon status reports (`claude`, missing from older daemons). */
@@ -333,7 +345,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   /** The `l` login runs on the normal screen; `loginPending`: it succeeded, the daemon has not said so yet. */
   let loggingIn = false;
   let loginPending: { hub: string; at: number; until: number } | undefined;
-  let prompt: { kind: "say" | "labels" | "aide"; label: string; value: string; target: string } | undefined;
+  let prompt: { kind: "say" | "labels" | "aide" | "find"; label: string; value: string; target: string } | undefined;
   let paused = false;
   /** The columns of the list, and the `c` picker while it is open. */
   let columns: readonly ColumnKey[] | undefined = opts.columns;
@@ -390,6 +402,22 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   /** RL-56 F2: the new-session panel (`N`), and a start on its way (no key but Esc, N and Ctrl+C counts). */
   let newPanel: NewPanelState | undefined;
   let starting = false;
+  /** RL-58 T1: the settings, the layout of this run, the `c` panel, the `?` overlay and the `/` find. */
+  let settings: TuiSettings = { ...DEFAULT_SETTINGS, ...opts.settings };
+  let layout: Layout = opts.layout ?? settings.layout;
+  let settingsPanel: SettingsPanel | undefined;
+  /** The picker was opened from the settings panel: closing it goes back there. */
+  let pickerFromSettings = false;
+  let keysHelp: { top: number } | undefined;
+  let find: string | undefined;
+  /** RL-58 T1: the list viewport's first item and the session on each screen line (mouse). */
+  let listTop = 0;
+  let sidAt: (string | undefined)[] = [];
+  /** RL-58 T1: the screen layer (line diff, one write per frame, mode 2026), the theme, the stats corner. */
+  const screen = new Screen(out);
+  const theme = createTheme(opts.env);
+  const stats = statsEnabled(opts.env);
+  const mouseOn = () => settings.mouse === "on";
 
   const noticeInput = (): NoticeInput => ({
     version: opts.version ?? "",
@@ -433,17 +461,16 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     // RL-45 REQ-TU-2: a prompt opened on a panel takes the panel's last line.
     const write = (lines: string[]) => {
       if (prompt && lines.length) lines[lines.length - 1] = promptLine(prompt.label, prompt.value, width);
-      out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
+      paintLines(lines, t0);
     };
-    if (watch) {
-      const lines = renderWatch(watch, { width, height: out.rows ?? 30, header: opts.header + hubTag, now: Date.now(), status });
-      out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
-      return;
-    }
-    if (picker) {
-      const lines = renderPicker(picker, { width, height: out.rows ?? 30, header: opts.header + hubTag, color, status });
-      out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
-      return;
+    const t0 = performance.now();
+    const height = out.rows ?? 30;
+    if (watch) return paintLines(renderWatch(watch, { width, height, header: opts.header + hubTag, now: Date.now(), status }), t0);
+    if (keysHelp) return paintLines(renderKeys({ width, height, header: opts.header + hubTag, color, theme, status, top: keysHelp.top }), t0);
+    if (picker) return paintLines(renderPicker(picker, { width, height, header: opts.header + hubTag, color, status }), t0);
+    if (settingsPanel) {
+      const layoutNote = layout === "list" ? undefined : `this version draws the list in every layout (now ${layout}${layout === settings.layout ? "" : `, saved ${settings.layout}`})`;
+      return paintLines(renderSettings(settingsPanel, { ...settings, columns: columns ?? settings.columns }, { width, height, header: opts.header + hubTag, color, theme, status, layoutNote }), t0);
     }
     if (newPanel) {
       return write(renderNewSession(newPanel, { width, height: out.rows ?? 30, header, color, home: opts.home ?? opts.env.HOME, status, ...extra }));
@@ -488,15 +515,16 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     if (goals) {
       return write(renderGoals(goals, { width: out.columns ?? 100, height: out.rows ?? 30, header, status, ...extra }));
     }
-    const list = ordered(data.sessions);
+    const list = visibleOrder();
     selected = followAide(list, selected, onAide);
-    if (!list.some((s) => s.sid === selected)) {
+    // RL-58 T1: a find that shows nothing keeps the cursor for when it is cleared.
+    if (list.length > 0 && !list.some((s) => s.sid === selected)) {
       selected = list[0]?.sid;
       onAide = list[0] !== undefined && groupOf(list[0]) === "AIDE";
     }
     // RL-57 REQ-V-7: the older-Claude notice, on the session list only (U acts there).
     const outdatedNotice = claudeNotice(outdatedCount(data.sessions), installedOf(daemonStatus)?.version, width, color);
-    const lines = render({
+    const frame = renderList({
       sessions: data.sessions,
       messages: data.messages,
       selected,
@@ -517,8 +545,33 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       ...extra,
       claudeNotice: outdatedNotice,
       upgradeKey: outdatedNotice !== undefined,
+      theme,
+      ctx: settings.ctx,
+      ctxWindow: settings.ctxWindow,
+      top: listTop,
+      find,
     });
-    out.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
+    listTop = frame.top;
+    sidAt = frame.sidAt;
+    paintLines(frame.lines, t0);
+  };
+
+  /** RL-58 T1: the sessions the cursor moves through: display order, after the find. */
+  const visibleOrder = (): Session[] => findFilter(ordered(data.sessions), find);
+
+  /** RL-58 T1: paint a frame through the screen layer; with MESH_TUI_STATS=1, the stats corner on line 2. */
+  let buildMs = 0;
+  const paintLines = (lines: string[], t0: number) => {
+    buildMs = performance.now() - t0;
+    if (stats && lines.length > 1) {
+      const s = screen.stats;
+      const text = ` build ${buildMs.toFixed(2)} ms · paint ${s.lastMs.toFixed(2)} ms · ${s.lastBytes} B/frame · ${s.writes}/${s.frames} writes `;
+      const width = out.columns ?? 100;
+      const used = visibleWidth(lines[1] ?? "");
+      const pad = width - used - visibleWidth(text);
+      if (pad >= 0) lines[1] = `${lines[1] ?? ""}${" ".repeat(pad)}${theme.dim(text)}`;
+    }
+    screen.paint(lines);
   };
 
   const refresh = async (reconcile = false) => {
@@ -553,18 +606,21 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   const enter = () => {
     input.setRawMode(true);
     input.resume();
-    out.write(ALT_ON);
+    // RL-58 T1: mouse reports only with the setting on (off: a drag selects text).
+    out.write(mouseOn() ? ALT_ON + MOUSE_ON : ALT_ON);
     paused = false;
+    // The alternate screen starts empty (or shows what another program left): paint all of it.
+    screen.invalidate();
     draw();
   };
   const leave = () => {
     paused = true;
-    out.write(ALT_OFF);
+    out.write(mouseOn() ? MOUSE_OFF + ALT_OFF : ALT_OFF);
     input.setRawMode(false);
   };
 
   const move = (delta: number) => {
-    const list = ordered(data.sessions);
+    const list = visibleOrder();
     if (list.length === 0) return;
     const i = Math.max(0, list.findIndex((s) => s.sid === selected));
     const next = list[Math.min(list.length - 1, Math.max(0, i + delta))];
@@ -573,7 +629,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     draw();
   };
 
-  const current = () => data.sessions.find((s) => s.sid === selected);
+  /** The session under the cursor; RL-58 T1: only one the find shows. */
+  const current = () => (find?.trim() ? visibleOrder() : data.sessions).find((s) => s.sid === selected);
 
   const loadFleet = async () => {
     try {
@@ -777,9 +834,13 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       stopAideTimers();
     };
     startTimers();
-    const onResize = () => draw();
+    const onResize = () => {
+      screen.resize();
+      draw();
+    };
     /** Leave the alternate screen with nothing of the TUI left running: no timer, no listener, stdin paused. */
     const shutdown = () => {
+      screen.cancel();
       closeProposalConfirm();
       stopTimers();
       out.off("resize", onResize);
@@ -1275,8 +1336,42 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       for (const k of keys) keyQueue.push(k);
     });
     const onData = (b: Buffer) => keyReader.feed(b);
+    /** RL-58 T1: a mouse report (only with the `mouse` setting on): on the list, a click selects, a click on the selected row jumps, the wheel moves. */
+    const onMouse = async (e: MouseEvent): Promise<void> => {
+      if (!mouseOn() || prompt || confirm || proposalConfirm || picker || settingsPanel || keysHelp || newPanel || watch) return;
+      if (aideOpen || offersOpen || machines || pulsesOpen || goals) return;
+      if (e.kind === "wheel" && (e.delta === 1 || e.delta === -1)) {
+        move(3 * e.delta);
+        return;
+      }
+      if (e.kind !== "press" || e.button !== 0) return;
+      const sid = sidAt[e.row];
+      if (sid === undefined) return;
+      if (sid === selected) {
+        await onKey("\r");
+        return;
+      }
+      selected = sid;
+      onAide = groupOf(data.sessions.find((s) => s.sid === sid) as Session) === "AIDE";
+      draw();
+    };
     const onKey = async (key: string) => {
       if (upgrading || loggingIn) return;
+      if (isMouse(key)) {
+        const e = parseMouse(key);
+        if (e) await onMouse(e);
+        return;
+      }
+      // RL-58 T1: the `?` overlay takes its own keys; ?, q, Esc and ← close it.
+      if (keysHelp) {
+        const h = keysHelp;
+        if (key === "?" || key === "q" || key === "\x1b" || key === "\x1b[D" || key === "\x1bOD") keysHelp = undefined;
+        else if (key === "\x03") return quit();
+        else if (key === "\x1b[B" || key === "j") h.top += 1;
+        else if (key === "\x1b[A" || key === "k") h.top = Math.max(0, h.top - 1);
+        else return;
+        return draw();
+      }
       // RL-54: the watch view takes only its own keys; nothing typed reaches the run.
       if (watch) {
         const w = watch;
@@ -1333,6 +1428,26 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         }
         if (c.kind === "upgrade") return await upgradeSession(c, key);
         if (key === "\r") return await runUpgrade(c.kind);
+        return draw();
+      }
+      if (prompt?.kind === "find") {
+        // RL-58 T1: the find filters while you type; ⏎ keeps it, Esc or Ctrl+C clears it, ↑↓ move.
+        if (key === "\r") {
+          prompt = undefined;
+          if (!find?.trim()) find = undefined;
+        } else if (key === "\x1b" || key === "\x03") {
+          prompt = undefined;
+          find = undefined;
+        } else if (key === "\x1b[A" || key === "\x1bOA") return move(-1);
+        else if (key === "\x1b[B" || key === "\x1bOB") return move(1);
+        else if (key === "\x7f" || key === "\b") prompt.value = [...prompt.value].slice(0, -1).join("");
+        else {
+          const add = askChunk(key);
+          if (!add) return;
+          prompt.value = [...(prompt.value + add)].slice(0, 200).join("");
+        }
+        if (prompt) find = prompt.value;
+        listTop = 0;
         return draw();
       }
       if (prompt) {
@@ -1406,6 +1521,34 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           picker = undefined;
           status = undefined;
         }
+        // RL-58 T1: a picker opened from the settings panel goes back to it.
+        if (!picker && pickerFromSettings) {
+          pickerFromSettings = false;
+          settingsPanel = { cursor: 0 };
+        }
+        return draw();
+      }
+      if (settingsPanel) {
+        const a = settingsKey(settingsPanel, { ...settings, columns: columns ?? settings.columns }, key);
+        if (a.kind === "close") {
+          settingsPanel = undefined;
+          status = undefined;
+        } else if (a.kind === "columns") {
+          settingsPanel = undefined;
+          pickerFromSettings = true;
+          picker = openPicker(columns ?? DEFAULT_COLUMNS);
+          status = undefined;
+        } else if (a.kind === "set") {
+          settings = { ...settings, ...a.change };
+          if (a.change.layout) layout = a.change.layout;
+          const [name, value] = Object.entries(a.change)[0] as [string, string];
+          try {
+            opts.saveSettings?.(a.change);
+            status = `${name}: ${value}${opts.saveSettings ? " (saved)" : ""}`;
+          } catch (e) {
+            status = `${name} not saved: ${e instanceof Error ? e.message : String(e)}`;
+          }
+        } else return;
         return draw();
       }
       if (newPanel) return await newPanelKey(newPanel, key);
@@ -1418,6 +1561,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       if (key === "q" || key === "\x03") return quit();
       // RL-56 REQ-NS-1: `N` opens the new-session panel, on every panel.
       if (key === "N") return openNew();
+      // RL-58 T1: `?` shows every key, on every panel.
+      if (key === "?") {
+        keysHelp = { top: 0 };
+        return draw();
+      }
       // RL-45 REQ-TU-2, REQ-TU-3: `t` asks the aide and `T` opens its panel, on every panel.
       if (key === "t" || key === "T") {
         if (aide === undefined && !aideMissing) {
@@ -1579,8 +1727,19 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         return void refresh(true);
       }
       if (key === "c") {
-        picker = openPicker(columns ?? DEFAULT_COLUMNS);
+        // RL-58 T1: the settings panel (Columns opens the column picker).
+        settingsPanel = { cursor: 0 };
         status = undefined;
+        return draw();
+      }
+      if (key === "/") {
+        prompt = { kind: "find", label: "find: ", value: find ?? "", target: "" };
+        find = prompt.value;
+        return draw();
+      }
+      if (find !== undefined && (key === "\x1b" || key === "\x1b[D" || key === "\x1bOD")) {
+        find = undefined;
+        listTop = 0;
         return draw();
       }
       const s = current();
@@ -1603,6 +1762,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         else {
           const r = await jump(target, opts.env, leave, enter);
           status = r.message || undefined;
+          // RL-58 T1: tmux switched panes; repaint all of it when this pane shows again.
+          if (r.ok) screen.invalidate();
         }
         draw();
       } else if (key === "a") {

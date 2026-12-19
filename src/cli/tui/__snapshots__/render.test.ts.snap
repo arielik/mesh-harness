@@ -457,7 +457,7 @@ exports[`render > renders the list (snapshot) 1`] = `
     NAME        REPO              STATUS                                        CTX  CLAUDE      AGE
 NEEDS YOU (2)
   ● —           frr-dplane-ovs    permission                                      —  —            2m
-  ● —           vpc-node-agent    asks: Keep the v4 fallback on by default?       —  —            6m
+› ● —           vpc-node-agent    asks: Keep the v4 fallback on by default?       —  —            6m
 
 WORKING (1)
   ◐ —           proto-defs        ✉1 working · turn 14 · 3m                       —  —            5s
@@ -475,5 +475,5 @@ ENDED (1)
 
 
 
-⏎ jump · N new · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · p …"
+⏎ jump · s say · a autopilot · n next step · c settings · / find · ↑↓ j k move · ? keys · q quit"
 `;

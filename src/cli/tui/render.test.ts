@@ -274,7 +274,8 @@ describe("AC-17 labels in the TUI", () => {
 // MM-3 AC-31: the "offered to you" badge, the session footer with `o offers`, and the offers panel.
 describe("AC-31 offers in the TUI", () => {
   // RL-56 REQ-NS-10: the hints gain `N new` right after `⏎ jump`.
-  const SESSIONS_FOOTER = "⏎ jump · N new · s say · a autopilot · L labels · n next step · c columns · o offers · g goals · p pulses · m machines · r refresh · ↑↓ move · q quit";
+  // RL-58 T1: `c settings`, `/ find`, `j k` and `? keys`; `? keys · q quit` are never dropped.
+  const SESSIONS_FOOTER = "⏎ jump · N new · s say · a autopilot · L labels · n next step · c settings · / find · o offers · g goals · p pulses · m machines · r refresh · ↑↓ j k move · ? keys · q quit";
   // RL-4 (Compatibility): the footer gains `u revert`.
   const OFFERS_FOOTER = "⏎ accept · d decline · u revert · o back to sessions · details: mesh offers";
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- new exports, read loosely
@@ -626,8 +627,8 @@ describe("login notice", () => {
     expect(both[hints - 2]).toBe(login);
     expect(both[hints - 1]).toBe(notice);
     expect(one[one.findIndex((l) => l.startsWith("⏎ jump")) - 1]).toBe(login);
-    expect(both[hints]).toContain("↑↓ move · l log in · q quit");
-    expect(s0.find((l) => l.startsWith("⏎ jump"))).toContain("↑↓ move · q quit");
+    expect(both[hints]).toContain("↑↓ j k move · l log in · ? keys · q quit");
+    expect(s0.find((l) => l.startsWith("⏎ jump"))).toContain("↑↓ j k move · ? keys · q quit");
     // The list gives up a row for the second notice; the status stays last.
     expect(both.at(-1)?.trimEnd()).toBe("st");
 
@@ -857,7 +858,7 @@ describe("RL-45 AC-10 header, hints and notice", () => {
   it("the hints name t and T only with an aide; the notice sits in the notice slot", () => {
     expect(render(v).join("\n")).not.toContain("t ask aide");
     const lines = render({ ...v, aideKeys: true, aideNotice: AIDE_NOTICE });
-    expect(lines.at(-1)).toContain("t ask aide · T aide · q quit");
+    expect(lines.at(-1)).toContain("t ask aide · T aide · ? keys · q quit");
     expect(lines.at(-2)).toBe(AIDE_NOTICE);
     expect(renderGoals([], { width: 80, height: 20, header: "h", aideNotice: AIDE_NOTICE }).join("\n")).toContain(AIDE_NOTICE);
   });
