@@ -14,6 +14,7 @@
 import type { ActivityFeedView, ActivityItem, PreviewView } from "../../protocol/views.ts";
 import { messageStage } from "../../core/index.ts";
 import type { Message, Session } from "../../protocol/index.ts";
+import type { ForYouInput } from "../../core/waiting.ts";
 import { cell, claudeCell, ctxPercent, ctxWindowOf, DEFAULT_COLUMNS, fitColumns, headerCells, statusWidth, textWidth, tokens } from "./columns.ts";
 import { age, cleanLine, detail, groupOf, listChrome, listHeadLine, renderList, since, themeOf, tildePath, wrapText, type ListFrame, type View } from "./render.ts";
 import type { Region } from "./screen.ts";
@@ -41,17 +42,13 @@ export function nextLayout(l: Layout, width: number): DrawnLayout {
  * One FOR YOU row (v2 M6: plan approvals, gates, questions, offers, failed steps, aide proposals, undelivered
  * messages; never a session). RL-58 T3 builds them; T4 draws them in the band and in the detail panel.
  */
-export interface ForYouRow {
-  /** Stable key of the item (for example `plan:G14`); `View.selected` names it when the cursor is on the row. */
-  key: string;
-  /** decision ◇, question ?, offer →, aide ◆, failed ✗. */
-  icon: IconName;
-  /** The NAME cell: `G14`, `#7 @bob`. */
-  name: string;
-  /** One line: what waits on you. */
-  text: string;
-  /** When it started to wait (ms), for the AGE cell. */
-  at?: number | undefined;
+export interface ForYouRow extends ForYouInput {
+  /** decision ◇, question ?, offer →, aide ◆, failed ✗ (default: from `kind`, else ◇). */
+  icon?: IconName | undefined;
+  /** The NAME cell: `G14`, `#7 @bob` (default: the key). */
+  name?: string | undefined;
+  /** One line: what waits on you (default: `label`, else the key). */
+  text?: string | undefined;
   /** The detail panel's title (default: `name · text`). */
   title?: string | undefined;
   /** The detail panel's text, one entry per paragraph (default: `text`); wrapped by the panel. */
@@ -114,6 +111,13 @@ export function ruleLine(left: string, right: string, width: number, th: Theme):
   return `${l ? th.fg("rule", r) + th.bold(l.slice(r.length)) : ""}${th.fg("rule", r.repeat(fill))}${rt ? th.dim(rt.slice(0, -r.length)) + th.fg("rule", r) : ""}`;
 }
 
+const KIND_ICON: Record<string, IconName> = { plan: "decision", gate: "decision", attention: "decision", question: "question", offer: "offer", proposal: "aide", instruction: "aide", aide: "aide", failed: "failed", step: "failed", message: "failed" };
+
+/** A FOR YOU item with every display field (the defaults of ForYouRow). */
+export function forYouView(r: ForYouRow): { icon: IconName; name: string; text: string } {
+  return { icon: r.icon ?? (r.kind !== undefined ? KIND_ICON[r.kind] : undefined) ?? "decision", name: r.name ?? r.key, text: r.text ?? r.label ?? r.key };
+}
+
 /** The column where AGE ends in the list (the FOR YOU rows put their age there), else the width. */
 function ageEnd(v: View): number {
   const keys = fitColumns(v.columns ?? DEFAULT_COLUMNS, v.width, 4);
@@ -123,7 +127,8 @@ function ageEnd(v: View): number {
 }
 
 /** One FOR YOU row: cursor mark, icon, NAME, the text, the age at the AGE column. Exactly `width` columns. */
-export function forYouLine(r: ForYouRow, selected: boolean, v: View, th: Theme): string {
+export function forYouLine(row: ForYouRow, selected: boolean, v: View, th: Theme): string {
+  const r = { ...row, ...forYouView(row) };
   const end = Math.min(v.width, ageEnd(v));
   const ago = r.at === undefined ? "" : age(Math.max(0, v.now - r.at));
   const textW = Math.max(0, end - 4 - 12 - 6);
@@ -286,7 +291,7 @@ function factLines(label: string, text: string, width: number, max: number, th: 
 /** The panel lines of the row under the cursor (a session, a FOR YOU item, or nothing). */
 export function detailBody(v: View, item: ForYouRow | undefined, s: Session | undefined, c: DetailContext, width: number, bottom: boolean, th: Theme): string[] {
   if (item) {
-    const paras = item.body ?? [item.text];
+    const paras = item.body ?? [forYouView(item).text];
     const lines = paras.flatMap((p) => wrapText(cleanLine(p), Math.max(8, width - 4)).map((l) => `  ${l}`));
     if (item.at !== undefined) lines.push(th.dim(`  waiting ${age(Math.max(0, c.now - item.at))} · ⏎ opens it`));
     return lines;
@@ -381,7 +386,7 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
   const item = inp.forYou.find((r) => r.key === v.selected);
   const s = item ? undefined : v.sessions.find((x) => x.sid === v.selected);
   const c: DetailContext = { now: v.now, messages: v.messages, installed: inp.installed, home: v.home, ctxWindow: v.ctxWindow };
-  const title = item ? { left: item.title ?? `${item.name} · ${cleanLine(item.text)}`, right: "" } : s ? sessionTitle(s, v.home) : { left: "DETAIL", right: "" };
+  const title = item ? { left: item.title ?? `${forYouView(item).name} · ${cleanLine(forYouView(item).text)}`, right: "" } : s ? sessionTitle(s, v.home) : { left: "DETAIL", right: "" };
 
   if (W >= DETAIL_SIDE_MIN) {
     const P = Math.min(100, Math.max(60, Math.floor(W * 0.4)));

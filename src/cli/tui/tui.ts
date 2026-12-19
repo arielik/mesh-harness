@@ -6,7 +6,11 @@ import { dirname } from "node:path";
 import { attachCommand, remoteControlWanted } from "../../claude/index.ts";
 import { jumpToPane, serverFromEnv, type Runner } from "../../mux/index.ts";
 import { HOOKS_VERSION, parseLabels, type InstalledClaude, type RestartRefusal, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
-import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus } from "../client.ts";
+import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus, type EventsHandle, type EventsOptions, type EventsState } from "../client.ts";
+import { SeenStore, unreadSids } from "../../core/seen.ts";
+import { NOTHING_WAITS, waiting, type ForYouInput, type WaitingEntry } from "../../core/waiting.ts";
+import type { Invalidation, LocalEvent } from "../../protocol/local-events.ts";
+import { BEL, BellWatch } from "./bell.ts";
 import { LoginCancelled } from "../login.ts";
 import { listFolders, startFolderSession } from "../new-session.ts";
 import { refusalText, restartRefusal, restartSession } from "../restart.ts";
@@ -213,7 +217,17 @@ export interface TuiOptions {
   saveSettings?: ((s: SavedSetting) => void) | undefined;
   /** RL-58 T1: the layout of this run (`--layout`, MESH_TUI_LAYOUT, else the saved one). */
   layout?: Layout | undefined;
+  /**
+   * RL-58 T2 hook for T3: called once at start with the setter of the FOR YOU items (stable keys). `i`
+   * walks them after the sessions that need you; with bell `for-you` a new key rings.
+   */
+  forYou?: ((set: (items: ForYouInput[]) => void) => void) | undefined;
+  /** RL-58 T2: options of the daemon's event stream (tests); `false`: poll only. */
+  events?: EventsOptions | false | undefined;
 }
+
+/** RL-58 T2: with the event stream open, the sessions are re-listed this often as a safety net. */
+export const SAFETY_POLL_MS = 30_000;
 
 /** RL-57: the installed Claude Code the daemon status reports (`claude`, missing from older daemons). */
 type ClaudeStatus = { claude?: { version: string; remoteControl: boolean; checkedAt?: number | undefined } | undefined };
@@ -415,15 +429,14 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   let listTop = 0;
   let sidAt: (string | undefined)[] = [];
   /**
-   * RL-58 T4: the aide line's turns and draft, the FOR YOU rows of the band and the detail panel (RL-58 T3 fills
-   * `forYouRows`; the cursor is on an item when `selected` is its key), and the Detail layout's pollers.
+   * RL-58 T4: the aide line's turns and draft, and the Detail layout's pollers. The band and the detail panel draw
+   * the FOR YOU items of `setForYou` (T2; a ForYouRow adds display fields), the cursor on one when `selected` is its key.
    */
   const aideTurns = new AideLineTurns(async (id) => (await client.aideTurn(id)).turn);
   let aideDraft = "";
   let lastAsked: string | undefined;
-  const forYouRows: ForYouRow[] = [];
-  const previewPoll = new PreviewPoller((sid, n) => client.preview(sid, n), () => draw());
-  const activityPoll = new ActivityPoller(() => client.activityFeed(), () => draw());
+  const previewPoll = new PreviewPoller((sid, n) => client.preview(sid, n), () => requestDraw());
+  const activityPoll = new ActivityPoller(() => client.activityFeed(), () => requestDraw());
   /** RL-58 T1: the screen layer (line diff, one write per frame, mode 2026), the theme, the stats corner. */
   const screen = new Screen(out);
   const theme = createTheme(opts.env);
@@ -544,7 +557,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const aideLineOn = settings.aide === "line" && aide !== undefined && aideShown();
     const inLine = aideLineOn && prompt?.kind === "aide";
     const aideLine = !aide || !aideLineOn ? undefined : inLine && prompt ? renderAidePrompt(prompt.value, width, theme) : renderAideLine(aideLineState(aide, aideTurns, now), width, theme);
-    const frame = composeLayout({ layout: drawnLayout(layout, width), forYou: forYouRows, activity: activityPoll.state, preview: previewPoll.state, installed: installedOf(daemonStatus)?.version, view: {
+    const frame = composeLayout({ layout: drawnLayout(layout, width), forYou, activity: activityPoll.state, preview: previewPoll.state, installed: installedOf(daemonStatus)?.version, view: {
       sessions: data.sessions,
       messages: data.messages,
       selected,
@@ -570,6 +583,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       ctxWindow: settings.ctxWindow,
       top: listTop,
       find,
+      unread,
       aideLine,
       hints: inLine ? AIDE_TYPING_HINTS : undefined,
       aideNotice: aideLineOn && aideNoticeText === AIDE_NOTICE ? undefined : aideNotice,
@@ -590,7 +604,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const head = regions.find((r) => r.name === "head");
     if (stats && head) {
       const s = screen.stats;
-      const text = ` build ${buildMs.toFixed(2)} ms · paint ${s.lastMs.toFixed(2)} ms · ${s.lastBytes} B/frame · ${s.writes}/${s.frames} writes `;
+      const text = ` build ${buildMs.toFixed(2)} ms · paint ${s.lastMs.toFixed(2)} ms · ${s.lastBytes} B/frame · ${s.writes}/${s.frames} writes · events ${streamState === "open" ? "open" : "poll"} `;
       const line = head.lines[0] ?? "";
       const pad = (out.columns ?? 100) - visibleWidth(line) - visibleWidth(text);
       if (pad >= 0) regions = regions.map((r) => (r === head ? { ...r, lines: [`${line}${" ".repeat(pad)}${theme.dim(text)}`] } : r));
@@ -607,7 +621,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     buildMs = performance.now() - t0;
     if (stats && lines.length > 1) {
       const s = screen.stats;
-      const text = ` build ${buildMs.toFixed(2)} ms · paint ${s.lastMs.toFixed(2)} ms · ${s.lastBytes} B/frame · ${s.writes}/${s.frames} writes `;
+      const text = ` build ${buildMs.toFixed(2)} ms · paint ${s.lastMs.toFixed(2)} ms · ${s.lastBytes} B/frame · ${s.writes}/${s.frames} writes · events ${streamState === "open" ? "open" : "poll"} `;
       const width = out.columns ?? 100;
       const used = visibleWidth(lines[1] ?? "");
       const pad = width - used - visibleWidth(text);
@@ -619,24 +633,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   const refresh = async (reconcile = false) => {
     try {
       data = withAideRole(reconcile ? await client.reconcile() : await client.sessions());
+      afterData(true);
       // Every 5 s; every second while a login waits for the daemon to report it.
       if (ticks++ % 5 === 0 || loginPending) {
         const asked = Date.now();
-        daemonStatus = await client.status();
-        hubTag = hubLabel(daemonStatus);
-        // A status asked after the login is fresh (the daemon re-read credentials.json for it), so it
-        // ends "logging in…": logged in, or still not (the hub refused the new login, or the daemon
-        // reads another config folder), which the status line says. LOGIN_PENDING_MS bounds the wait.
-        const pending = loginPending;
-        if (pending && asked >= pending.at) {
-          const still = loginCase({ ...loginInput(daemonStatus), pending: undefined });
-          loginPending = undefined;
-          if (still) status = LOGIN_NOT_PICKED_UP;
-        }
-        if (upgradedPending) {
-          upgradedPending = false;
-          if (status === upgradedLine(opts.version as string, undefined)) status = upgradedLine(opts.version as string, daemonStatus.oldHooks);
-        }
+        applyStatus(await client.status(), asked);
       }
       if (status?.startsWith("daemon")) status = undefined;
     } catch (e) {
@@ -644,6 +645,140 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     }
     draw();
   };
+
+  /**
+   * A daemon status: the hub tag, the pending login, the upgraded line. `asked`: when a read was asked; a
+   * pushed status passes 0, so only a read ends a pending login (the poll keeps running while one waits).
+   */
+  const applyStatus = (st: DaemonStatus, asked: number) => {
+    daemonStatus = st;
+    hubTag = hubLabel(daemonStatus);
+    // A status asked after the login is fresh (the daemon re-read credentials.json for it), so it
+    // ends "logging in…": logged in, or still not (the hub refused the new login, or the daemon
+    // reads another config folder), which the status line says. LOGIN_PENDING_MS bounds the wait.
+    const pending = loginPending;
+    if (pending && asked >= pending.at) {
+      const still = loginCase({ ...loginInput(daemonStatus), pending: undefined });
+      loginPending = undefined;
+      if (still) status = LOGIN_NOT_PICKED_UP;
+    }
+    if (upgradedPending) {
+      upgradedPending = false;
+      if (status === upgradedLine(opts.version as string, undefined)) status = upgradedLine(opts.version as string, daemonStatus.oldHooks);
+    }
+  };
+
+  // ---------- RL-58 T2: events, seen / unread, bell, `i` ----------
+  const seenStore = new SeenStore({ stateDir: opts.stateDir, pid: process.pid });
+  /** The idle sessions whose turn ended after you saw them (✓). */
+  let unread: Set<string> = new Set();
+  const bellWatch = new BellWatch();
+  /** RL-58 T3: the FOR YOU items `i` walks after the sessions that need you (set through `setForYou`). */
+  let forYou: ForYouRow[] = [];
+  let streamState: EventsState | undefined;
+  let stream: EventsHandle | undefined;
+  let drawQueued = false;
+  /** Draw on the next turn of the event loop; a burst of events is one frame. */
+  const requestDraw = () => {
+    if (drawQueued) {
+      screen.stats.coalesced++;
+      return;
+    }
+    drawQueued = true;
+    setImmediate(() => {
+      drawQueued = false;
+      draw();
+    });
+  };
+  const ring = () => {
+    if (!paused && !stopped) out.write(BEL);
+  };
+  /** After new session data: the seen map (prompt rule, another process's marks), unread, the bell. `full`: a whole list (prune). */
+  const afterData = (full: boolean) => {
+    seenStore.sync();
+    seenStore.update(data.sessions, Date.now());
+    if (full) seenStore.prune(data.sessions);
+    unread = unreadSids(data.sessions, seenStore.map);
+    if (bellWatch.sessions(data.sessions, settings.bell)) ring();
+  };
+  const markSeen = (sids: Iterable<string>) => {
+    if (seenStore.mark(sids, Date.now())) unread = unreadSids(data.sessions, seenStore.map);
+  };
+  /**
+   * RL-58 T3 hook: the FOR YOU items now (stable keys, see core/waiting.ts ForYouInput). `i` walks them
+   * after the sessions that need you; with bell `for-you` a new key rings (the first call sets the base).
+   */
+  const setForYou = (items: ForYouRow[]) => {
+    forYou = items;
+    requestDraw();
+    if (bellWatch.forYouItems(items.map((x) => x.key), settings.bell)) ring();
+  };
+  /** RL-58 T3 hook: `i` landed on a FOR YOU item; T3 moves its cursor there. Until then: its label. */
+  const showForYou = (e: Extract<WaitingEntry, { tier: "foryou" }>) => {
+    status = e.item.label ?? e.key;
+  };
+  /** `i`: the cursor to the next thing that waits on you (needs you, FOR YOU, unread ✓), after the current one. */
+  const nextWaitingKey = () => {
+    const e = waiting({ sessions: visibleOrder(), forYou, seen: seenStore.map }).next(selected);
+    if (!e) status = NOTHING_WAITS;
+    else if (e.tier === "foryou") showForYou(e);
+    else {
+      selected = e.key;
+      onAide = groupOf(e.session) === "AIDE";
+      if (status === NOTHING_WAITS) status = undefined;
+    }
+    draw();
+  };
+  /** Re-read what an invalidation names, only what is in use (the header reads offers and the aide). */
+  const reread = (what: readonly Invalidation[]) => {
+    for (const w of new Set(what)) {
+      if (w === "offers") void loadOffers();
+      else if (w === "aide") {
+        void loadAide().then(requestDraw);
+        if (aideOpen) void loadAideLists().then(requestDraw);
+      } else if (w === "fleet" && machines) void loadFleet();
+      else if (w === "pulses" && pulsesOpen) void loadPulses();
+      else if (w === "goals" && goals) {
+        void client.goals().then(
+          (g) => {
+            if (goals) goals = g;
+            requestDraw();
+          },
+          () => undefined,
+        );
+      }
+      // "attention": the FOR YOU list of RL-58 T3 re-reads here.
+    }
+  };
+  const onEvent = (e: LocalEvent) => {
+    if (e.type === "hello") {
+      data = withAideRole(e.snapshot);
+      applyStatus(e.status as unknown as DaemonStatus, 0);
+      afterData(true);
+      if (status?.startsWith("daemon")) status = undefined;
+      // Invalidations may have been missed while the stream was down.
+      reread(["offers", "aide", "fleet", "pulses", "goals", "attention"]);
+    } else if (e.type === "session") {
+      const sid = "session" in e ? e.session.sid : e.sid;
+      const sessions = data.sessions.filter((s) => s.sid !== sid);
+      if ("session" in e) {
+        const at = data.sessions.findIndex((s) => s.sid === sid);
+        sessions.splice(at < 0 ? sessions.length : at, 0, e.session);
+      }
+      data = withAideRole({ ...data, sessions });
+      afterData(false);
+    } else if (e.type === "messages") {
+      const gone = new Set([...e.gone, ...e.messages.map((m) => m.id)]);
+      data = { ...data, messages: [...data.messages.filter((m) => !gone.has(m.id)), ...e.messages] };
+    } else if (e.type === "status") applyStatus(e.status as unknown as DaemonStatus, 0);
+    else if (e.type === "invalidate") {
+      // A changed aide role list: re-list, so the role marks follow it.
+      if (e.aide) void refresh();
+      reread(e.what);
+    }
+    requestDraw();
+  };
+  // ---------- end RL-58 T2 data ----------
 
   const enter = () => {
     input.setRawMode(true);
@@ -859,25 +994,66 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   return new Promise<number>((resolve) => {
     let timer: NodeJS.Timeout | undefined;
     let offersTimer: NodeJS.Timeout | undefined;
-    const startTimers = () => {
+    // ---------- RL-58 T2: the polls follow the event stream ----------
+    let safetyTimer: NodeJS.Timeout | undefined;
+    let timersOn = false;
+    /**
+     * Stream open: a 1 s redraw (ages; a waiting login still polls) and a 30 s safety re-list; the 5 s
+     * offers / aide poll gives way to invalidations. Otherwise (no stream, 404, 429, down): today's polls.
+     */
+    const armPolls = () => {
+      if (timer) clearInterval(timer);
+      if (offersTimer) clearInterval(offersTimer);
+      if (safetyTimer) clearInterval(safetyTimer);
+      timer = offersTimer = safetyTimer = undefined;
+      if (streamState === "open") {
+        timer = setInterval(() => (loginPending ? void refresh() : requestDraw()), 1_000);
+        safetyTimer = setInterval(() => void refresh(), SAFETY_POLL_MS);
+        return;
+      }
       timer = setInterval(() => void refresh(), 1_000);
       offersTimer = setInterval(() => {
         void loadOffers();
         // RL-45 REQ-TU-3: with the panel closed, the aide is read with the offers.
         if (!aideOpen) void loadAide().then(draw);
       }, 5_000);
+    };
+    const startEvents = () => {
+      if (stream || opts.events === false || typeof client.events !== "function") return;
+      stream = client.events(onEvent, {
+        ...(opts.events ?? {}),
+        onState: (s) => {
+          if (s === streamState) return;
+          streamState = s;
+          if (timersOn) armPolls();
+        },
+      });
+    };
+    const stopEvents = () => {
+      stream?.close();
+      stream = undefined;
+      streamState = undefined;
+    };
+    const startTimers = () => {
+      timersOn = true;
+      armPolls();
+      startEvents();
       startAideTimers();
       if (machines && !fleetTimer) fleetTimer = setInterval(() => void (machines ? loadFleet() : undefined), 5_000);
       if (pulsesOpen && !pulsesTimer) pulsesTimer = setInterval(() => void (pulsesOpen ? loadPulses() : undefined), 10_000);
     };
     const stopTimers = () => {
       stopWatchTimer();
+      timersOn = false;
+      stopEvents();
       if (timer) clearInterval(timer);
       if (offersTimer) clearInterval(offersTimer);
+      if (safetyTimer) clearInterval(safetyTimer);
       if (fleetTimer) clearInterval(fleetTimer);
       if (pulsesTimer) clearInterval(pulsesTimer);
-      timer = offersTimer = fleetTimer = pulsesTimer = undefined;
+      timer = offersTimer = safetyTimer = fleetTimer = pulsesTimer = undefined;
       stopAideTimers();
+      seenStore.flush();
     };
     startTimers();
     const onResize = () => {
@@ -1180,6 +1356,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           else {
             const r = await jump(s, opts.env, leave, enter);
             status = r.message || undefined;
+            if (r.ok) markSeen([s.sid]);
           }
         } else {
           const pending = pendingInstructions(aideNotes);
@@ -1813,8 +1990,23 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         listTop = 0;
         return draw();
       }
+      // ---------- RL-58 T2: i (next that waits), Z (all read) ----------
+      if (key === "i") return nextWaitingKey();
+      if (key === "Z") {
+        const n = unread.size;
+        markSeen([...unread]);
+        status = n ? `marked ${n} read` : "nothing unread";
+        return draw();
+      }
       const s = current();
       if (!s) return;
+      if (key === "z") {
+        // RL-58 T2: mark this row's ✓ read (T3: on a FOR YOU item, z snoozes it).
+        const was = unread.has(s.sid);
+        markSeen([s.sid]);
+        status = was ? `marked read: ${whoOf(s)}` : `nothing unread: ${whoOf(s)}`;
+        return draw();
+      }
       if (key === "\r") {
         // RL-54: a headless run's session has no terminal: Enter opens its watch view instead.
         if (s.kind === "print" && !s.pane) {
@@ -1835,6 +2027,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           status = r.message || undefined;
           // RL-58 T1: tmux switched panes; repaint all of it when this pane shows again.
           if (r.ok) screen.invalidate();
+          // RL-58 T2: a session you jumped to is seen.
+          if (r.ok) markSeen([target.sid]);
         }
         draw();
       } else if (key === "a") {
@@ -1894,6 +2088,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     void refresh(true);
     void loadOffers();
     void loadAide().then(draw);
+    opts.forYou?.(setForYou);
     void opts.escapeHint?.().then(
       (h) => {
         if (!h || stopped || status !== undefined) return;

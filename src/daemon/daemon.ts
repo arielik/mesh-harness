@@ -1000,7 +1000,13 @@ export class Daemon {
     // RL-8: run sessions left live by a finished run (also by v0.1.21) end now.
     this.runs?.sweepLeftovers();
     // RL-58 WP3: the local event stream.
-    this.events = new EventStream({ snapshot: () => this.snapshot(), status: () => this.status(), log: (l) => this.deps.log(l) }, { ...this.deps.events, bootId: this.bootId });
+    this.events = new EventStream({ snapshot: () => this.snapshot(), status: () => this.status(), log: (l) => this.deps.log(l) }, {
+      // RL-58 T2: the safety sweep for status-only changes, every 3 s while a client listens (measured
+      // about 0.08 ms CPU per sweep with 30 sessions, 0.24 ms with 100).
+      sweepMs: 3_000,
+      ...this.deps.events,
+      bootId: this.bootId,
+    });
     this.server = createServer((req, res) => void this.handle(req, res));
     await new Promise<void>((resolve, reject) => {
       this.server?.once("error", reject);

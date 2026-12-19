@@ -696,6 +696,17 @@ describe("RL-58 T4 keys through runTui", () => {
     expect(previews.length).toBeLessThanOrEqual(2);
   });
 
+  it("test_RL58_T4_for_you_hook: the items of setForYou (T3) fill the band and the detail panel", async () => {
+    let set: ((items: ForYouRow[]) => void) | undefined;
+    const s = await start([140, 40], { layout: "band", forYou: (f) => (set = f) });
+    set?.([{ key: "plan:G14", kind: "plan", label: "plan v2 waits for your approval", at: NOW - 9 * 60_000 }]);
+    await sleep(80);
+    const band = s.t.screen();
+    await s.stop();
+    expect(band).toContain("─ FOR YOU 1 · pinned");
+    expect(band).toMatch(/ {2}◇ plan:G14 +plan v2 waits for your approval +9m/);
+  });
+
   it("test_RL58_T4_aide_off: no aide line; t opens the prompt on the hint line as before", async () => {
     const s = await start([120, 30], { layout: "list", settings: { aide: "off" } });
     const before = s.t.screen();

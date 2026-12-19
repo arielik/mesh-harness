@@ -3,7 +3,7 @@
  * (columns, ctx, layout, aide, bell); two are in the file only (`mouse`, `ctxWindow`). All live in
  * ~/.config/mesh/tui.json next to keys other code keeps there (the escape-time hint); a save keeps them.
  *
- * RL-58 T4 draws every `layout` (layouts.ts) and the `aide` line (aideline.ts); `bell` is stored for T2.
+ * RL-58 T4 draws every `layout` (layouts.ts) and the `aide` line (aideline.ts); `bell` rings since RL-58 T2 (bell.ts).
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -108,7 +108,7 @@ export const SETTING_ABOUT: Record<SettingRow, string> = {
   ctx: "CTX in percent of the context window, or tokens",
   layout: "auto (detail from 180 columns, else list), list, band, detail · w: for this run",
   aide: "line: the aide's answer or state above the hints (t asks in it) · off",
-  bell: "the terminal bell (saved; rings in a later version)",
+  bell: "the terminal bell: when a session needs you (needs-you), or also a new FOR YOU item (for-you)",
 };
 
 /** The value of a row as text. */

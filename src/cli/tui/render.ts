@@ -153,6 +153,8 @@ export interface View {
   hints?: string | undefined;
   /** RL-58 T4: only the scrolled part (column header and rows; the find line when a find is on): a layout draws the header and the bottom lines itself. */
   bare?: boolean | undefined;
+  /** RL-58 T2: idle sessions whose last turn ended after you saw them: `✓` for `○`, a count on the IDLE head. */
+  unread?: ReadonlySet<string> | undefined;
 }
 
 /** The cells of one session's row; STATUS is `statusW` wide (Infinity: not cut). */
@@ -317,12 +319,14 @@ export function listHints(v: Pick<View, "killKey" | "upgradeKey" | "loginKey" | 
     { t: "n next step", p: 6 },
     { t: "c settings", p: 5 },
     { t: "/ find", p: 4 },
+    { t: "i next waiting", p: 16 },
+    { t: "z read", p: 17 },
     { t: "o offers", p: 10 },
     { t: "g goals", p: 11 },
     { t: "p pulses", p: 13 },
     { t: "m machines", p: 14 },
     { t: "r refresh", p: 15 },
-    { t: "w layout", p: 16 },
+    { t: "w layout", p: 18 },
     { t: "↑↓ j k move", p: 3 },
     v.loginKey && { t: `${LOGIN_KEY} log in`, p: 2 },
     v.aideKeys && { t: "t ask aide", p: 5 },
@@ -402,9 +406,10 @@ export function renderList(v: View): ListFrame {
     const it = items[i] as Item;
     if (it.k === "gap") lines.push("");
     else if (it.k === "head") {
-      const label = `${it.g} (${it.n})`;
+      const unreadN = it.g === "IDLE" && v.unread?.size ? list.filter((s) => v.unread?.has(s.sid) && groupOf(s) === "IDLE").length : 0;
+      const label = `${it.g} (${it.n})${unreadN ? ` · ${unreadN} unread` : ""}`;
       lines.push(it.g === "AIDE" ? th.bold(label) : it.g === "NEEDS YOU" ? th.fg("warn", label) : it.g === "STALLED / QUIET" ? th.fg("bad", label) : th.dim(label));
-    } else lines.push(sessionRow(it.s, it.g, it.s.sid === v.selected, keys, statusW, { ...rowOpts, pending: pendingBySid.get(it.s.sid) ?? 0 }, v.width, th));
+    } else lines.push(sessionRow(it.s, it.g, it.s.sid === v.selected, keys, statusW, { ...rowOpts, pending: pendingBySid.get(it.s.sid) ?? 0, unread: it.g === "IDLE" && v.unread?.has(it.s.sid) === true }, v.width, th));
     sidAt.push(it.k === "row" ? it.s.sid : undefined);
   }
   if (vp.below > 0) {
@@ -447,12 +452,12 @@ function sessionRow(
   selected: boolean,
   keys: readonly ColumnKey[],
   statusW: number,
-  o: { now: number; pending: number; home?: string | undefined; ctx: "percent" | "tokens"; ctxWindow?: Readonly<Record<string, number>> | undefined },
+  o: { now: number; pending: number; home?: string | undefined; ctx: "percent" | "tokens"; ctxWindow?: Readonly<Record<string, number>> | undefined; unread?: boolean },
   width: number,
   th: Theme,
 ): string {
   const cells = rowCells(s, keys, statusW, o);
-  const icon = GROUP_ICON[g];
+  const icon: IconName | undefined = o.unread ? "unread" : GROUP_ICON[g];
   const mark = selected ? th.glyph("cursor") : " ";
   const glyph = icon ? th.glyph(icon) : th.glyph("dot");
   const plain = `${mark} ${glyph} ${cells.join("  ")}`;
