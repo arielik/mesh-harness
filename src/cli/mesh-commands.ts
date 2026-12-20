@@ -29,11 +29,10 @@ import {
   uninstallMcp,
   uninstallSettingsFile,
 } from "../claude/index.ts";
-import { findSession } from "../core/index.ts";
 import { installPlugin, opencodeSupported, opencodeVersion, pluginStatus, uninstallPlugin, type PluginOptions } from "../opencode/index.ts";
 import { bindReturnKey, hasSession, newSession, newWindow, paneSocket, serverFromEnv, tmuxVersion, type TmuxServer } from "../mux/index.ts";
 import { MESH_AIDE_TEXT } from "../core/aide-text.ts";
-import { aideConfigReason, aideFolderInState, aideKeyText, AideConfig, compareSemver, HOOKS_VERSION, MESH_DEBRIEF_SKILL, MESH_SKILL, MIN_OPENCODE_VERSION, OPENCODE_PLUGIN_VERSION, parseAccept, parseLabels, ShareLevel, type DaemonConfig, type NotifyMode, type GoalDetail, type MessageResult, type Session, type Step, type UpdateCheckOffReason } from "../protocol/index.ts";
+import { aideConfigReason, aideFolderInState, aideKeyText, AideConfig, compareSemver, HOOKS_VERSION, MESH_DEBRIEF_SKILL, MESH_SKILL, MIN_OPENCODE_VERSION, OPENCODE_PLUGIN_VERSION, parseAccept, parseLabels, ShareLevel, type DaemonConfig, type NotifyMode, type GoalDetail, type MessageResult, type Session, type Step } from "../protocol/index.ts";
 import { aideRow, proposalRows } from "./aide-commands.ts";
 import { DaemonClient } from "./client.ts";
 import { lsCommand } from "./ls-command.ts";
@@ -58,9 +57,9 @@ import { COLUMN_KEYS, loadColumns, parseColumns, saveColumns, type ColumnKey } f
 import { layoutFor, LAYOUTS, loadSettings, saveSettings, type Layout } from "./tui/settings.ts";
 import { ESCAPE_TIME_MAX_MS, escapeTimeHint, escapeTimeText, tmuxEscapeTime } from "./tui/keys.ts";
 import { labelsLine } from "./tui/render.ts";
-import { jump, runTui } from "./tui/tui.ts";
+import { runTui } from "./tui/tui.ts";
+import { jumpTo, printStatus, sayText } from "./lean-commands.ts";
 import { JUMP_USAGE, jumpNext } from "./jump-next.ts";
-import { markSeenFile } from "../core/seen.ts";
 import { install, installInfo, installKindLabel, installText, processUpgradeDeps, restartOnly, upgradeCommand } from "./upgrade.ts";
 import { reexec, selfArgv } from "./reexec.ts";
 import { killCommand } from "./kill-command.ts";
@@ -648,7 +647,7 @@ export function sayCommand(c: CliEnv): Command {
         }
       }
       const r = await client(c).say(target, words.join(" "));
-      c.io.out(r.message.state === "delivered" ? "Delivered." : "Queued; mesh delivers it as soon as the session can take it.");
+      c.io.out(sayText(r.message.state));
       return 0;
     },
   };
@@ -703,22 +702,8 @@ export function jumpCommand(c: CliEnv): Command {
         c.io.err(JUMP_USAGE);
         return 2;
       }
-      const s = findSession((await client(c).sessions()).sessions, target);
-      if (!s) {
-        c.io.err(`no live session matches "${target}"`);
-        return 1;
-      }
-      const r = await jump(s, c.env);
-      if (r.message) (r.ok ? c.io.out : c.io.err)(r.message);
-      // RL-59 T2: a session you jumped to is seen (its ✓ in the TUI goes).
-      if (r.ok && c.paths.stateDir) {
-        try {
-          markSeenFile(c.paths.stateDir, [s.sid], Date.now(), process.pid);
-        } catch {
-          // the state folder cannot be written: the jump still happened
-        }
-      }
-      return r.ok ? 0 : 1;
+      // RL-61: the rest is shared with the lean `mesh jump` (lean-commands.ts).
+      return jumpTo(c, (await client(c).sessions()).sessions, target);
     },
   };
 }
@@ -1060,49 +1045,21 @@ export async function stepWorktree(
   return { ok: true, path, branch, created: true, base: exists ? branch : (base ?? "HEAD") };
 }
 
-/** `mesh status`: why the daemon makes no release checks. */
-const UPDATE_OFF_TEXT: Record<UpdateCheckOffReason, string> = {
-  config: "mesh setup --update-check on",
-  env: "MESH_UPDATE_CHECK=off in the daemon's environment",
-  checkout: "the daemon runs from a source checkout",
-  version: "the daemon's version is not a release version",
-};
-
 export function statusCommand(c: CliEnv): Command {
   return {
     name: "status",
     summary: "the daemon and hub: team, Solo, or offline and working locally",
     async run() {
       const st = await client(c).status();
-      const mode = st.mode === "solo" ? `Solo (local hub ${st.hubUrl ?? ""})` : st.mode === "team" ? `team hub ${st.hubUrl ?? ""}` : "no hub";
-      c.io.out(`daemon on ${st.host}: ${mode}${st.user ? ` as ${st.user}` : ""}`);
-      if (st.hub === "offline") c.io.out(`hub offline${st.offlineSince ? ` since ${new Date(st.offlineSince).toISOString().slice(11, 16)} UTC` : ""}: working locally; ${st.outbox} event(s) and ${st.queued ?? 0} call(s) are sent when it is back`);
-      else if (st.hub === "auth-failed") c.io.out("the hub refused our login; run: mesh login");
-      else if (st.outbox || st.queued) c.io.out(`${st.outbox} event(s) and ${st.queued ?? 0} call(s) waiting to sync`);
-      // RL-24: the fleet pause of the hub's last sync reply.
-      const p = st.fleetPaused;
-      if (p) c.io.out(`fleet paused since ${new Date(p.since).toISOString().slice(11, 16)} UTC by @${p.by}${p.via ? ` via ${p.via}` : ""}: ${p.reason} (no pulses or headless offers; running work goes on)`);
-      // RL-33: a known release (the daemon's view; held while a team hub is older).
-      const u = st.update;
-      if (u?.target !== undefined && compareSemver(u.target, c.version) === 1) c.io.out(`update: mesh ${u.target} is available; run: mesh upgrade`);
-      else if (u?.held !== undefined && compareSemver(u.latest, c.version) === 1) c.io.out(`update: mesh ${u.latest} waits for your hub (${u.hubVersion ?? "version unknown"}) to be upgraded`);
-      // RL-26: the owner's consent settings (mesh setup --remote-stop, --team-offers).
-      let off = st.updateOff;
+      // RL-26: the owner's consent settings (mesh setup --remote-stop, --team-offers); none for no readable daemon.json.
+      let cfg: DaemonConfig | undefined;
       try {
-        const cfg = loadConfig(c.paths);
-        c.io.out(`remote stops: ${cfg.remoteStop ? "on" : "off"} · team offers: ${cfg.teamOffers ? "on" : "off"}`);
-        if (cfg.updateCheck === false) off ??= "config";
-        // RL-56: say so only when the TUI does not start tmux.
-        if (cfg.tuiTmux === false) c.io.out("tui tmux: off (mesh setup --tui-tmux on)");
-        else if (c.env.MESH_TMUX === "off") c.io.out("tui tmux: off (MESH_TMUX=off in this environment)");
-        // RL-57 D7: say so only when new sessions do not get Remote Control.
-        if (cfg.claudeRemoteControl === false) c.io.out("remote control: off (mesh setup --remote-control on)");
-        else if (!remoteControlWanted({ config: cfg, env: c.env })) c.io.out("remote control: off (MESH_REMOTE_CONTROL=off in this environment)");
+        cfg = loadConfig(c.paths);
       } catch {
-        // No readable daemon.json: nothing to say.
+        cfg = undefined;
       }
-      // RL-33: the daemon's own reason (MESH_UPDATE_CHECK=off is in its environment, not ours).
-      if (off) c.io.out(`update checks: off (${UPDATE_OFF_TEXT[off]})`);
+      // RL-61: shared with the lean `mesh status` (lean-commands.ts).
+      printStatus(c, st, cfg);
       return 0;
     },
   };
