@@ -3,7 +3,8 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { age, sessionLabel } from "../../core/index.ts";
+import { age } from "../../core/fleet.ts";
+import { sessionLabel } from "../../core/session-state.ts";
 import type { Session } from "../../protocol/index.ts";
 
 export const COLUMN_KEYS = [

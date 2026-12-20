@@ -1,32 +1,14 @@
 // Pure rendering of the session list (plan §9). No I/O, so it can be snapshot-tested.
 
 import { basename, dirname } from "node:path";
-import { activityLine, age, confirmLine, messageStage, needsLabel, offerLine, renderFleet, SESSION_STAGES, sessionLabel, sessionStage, type SessionStage } from "../../core/index.ts";
+import { activityLine, age, confirmLine, messageStage, needsLabel, offerLine, renderFleet, sessionLabel, sessionStage } from "../../core/index.ts";
 import { cell, columnWidths, COLUMNS, cpWidth, ctxPercent, DEFAULT_COLUMNS, fitColumns, headerCells, longestName, PICKER_FOOTER, textWidth, type ColumnKey, type ColumnWidths, type Picker } from "./columns.ts";
 import { createTheme, type IconName, type Theme } from "./theme.ts";
+import { groupOf, GROUP_ORDER, isAide, ordered, since, type Group, type RoleSession } from "./order.ts";
 import type { AideInstruction, AideNotes, AideProposal, AideTurn, AideView } from "../client.ts";
 import type { FolderEntry } from "../new-session.ts";
 import type { ForYouInput } from "../../core/waiting.ts";
 import { compareSemver, stripUnsafe, type DebriefSummary, type DecidedView, type FleetView, type Message, type OfferView, type PulseView, type Session, type UpdateInfo } from "../../protocol/index.ts";
-
-/**
- * RL-45 REQ-TU-6: a session with the aide role. `Session.role` comes with REQ-AS-10; the TUI also sets
- * it on a copy of a live session whose sid is in `SessionsResponse.aide` (RL-44).
- */
-export type RoleSession = Session & { role?: "aide" | undefined };
-
-/** RL-45: the session has the aide role. */
-export function isAide(s: Session): boolean {
-  return (s as RoleSession).role === "aide";
-}
-
-/** Session groups come from the stage table in core (one source for every panel); RL-45: the live aide first. */
-export type Group = SessionStage | "AIDE";
-export const GROUP_ORDER: readonly Group[] = ["AIDE", ...SESSION_STAGES];
-
-export function groupOf(s: Session): Group {
-  return isAide(s) && s.state !== "ended" ? "AIDE" : sessionStage(s);
-}
 
 /**
  * RL-55 REQ-FU-8: after an aide restart, a cursor that was on the `AIDE` row (`onAide`) goes to the
@@ -40,15 +22,8 @@ export function followAide(list: readonly Session[], selected: string | undefine
   return live ? live.sid : selected;
 }
 
-/** Sessions in display order (the order the cursor moves through). */
-export function ordered(sessions: readonly Session[]): Session[] {
-  const rank = (s: Session) => GROUP_ORDER.indexOf(groupOf(s));
-  return [...sessions].sort(
-    (a, b) => rank(a) - rank(b) || Number(a.suspended === true) - Number(b.suspended === true) || (b.lastEventAt ?? 0) - (a.lastEventAt ?? 0) || a.sid.localeCompare(b.sid),
-  );
-}
-
 export { age };
+export { groupOf, GROUP_ORDER, isAide, ordered, since, type Group, type RoleSession };
 
 export function detail(s: Session, now: number): string {
   // RL-37: stopped by Ctrl+Z; its pane (if any) shows the program in the shell's foreground now.
@@ -87,13 +62,6 @@ export function whoOf(s: Session): string {
 /** `<who>: labels a, b` or `<who>: no labels` (MM-2). */
 export function labelsLine(s: Session): string {
   return s.labels?.length ? `${whoOf(s)}: labels ${s.labels.join(", ")}` : `${whoOf(s)}: no labels`;
-}
-
-/** Time since the session last did something: its last hook, or its transcript's last write. */
-export function since(s: Session, now: number): number {
-  const transcript = s.transcriptMtime ?? 0;
-  if (s.state === "needs_you" || s.state === "idle") return now - Math.max(s.lastStopAt ?? s.lastEventAt, s.lastStopAt === undefined ? transcript : 0);
-  return now - Math.max(s.lastEventAt, transcript);
 }
 
 /** Text cut or padded to `width` terminal columns (wide characters count 2). */

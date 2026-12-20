@@ -1,0 +1,178 @@
+// RL-60: the request half of the local daemon client, on node:net. `fetch` costs about 25 ms to load
+// (undici) and node:http about the same; a plain HTTP/1.1 exchange with the daemon on 127.0.0.1 needs
+// neither. One request per connection (`connection: close`), no keep-alive, no redirects, no compression
+// (the request asks for none). The lean `mesh ls` (ls-command.ts) calls `daemonCall`; DaemonClient (client.ts)
+// stays on fetch and shares the error classes, so both give the same texts. Nothing here runs at load.
+
+import { connect } from "node:net";
+import { secondsText } from "../core/seconds.ts";
+import { KEY_HEADER } from "../protocol/paths.ts";
+
+export class DaemonUnreachable extends Error {
+  constructor(port: number) {
+    super(`the mesh daemon is not running on 127.0.0.1:${port}. Start it with: mesh up`);
+  }
+}
+
+/** RL-43: the daemon took the connection but did not answer in time (it is running; it is not "not running"). */
+export class DaemonTimeout extends Error {
+  constructor(ms: number) {
+    super(`the mesh daemon did not answer within ${secondsText(ms)} s`);
+  }
+}
+
+/** The daemon answered with an error status (the message is its `error`; `body` the whole answer). */
+export class DaemonHttpError extends Error {
+  status: number;
+  body: Record<string, unknown>;
+  constructor(status: number, message: string, body: Record<string, unknown>) {
+    super(message);
+    this.status = status;
+    this.body = body;
+  }
+}
+
+/** The default wait of one daemon call. */
+export const CALL_TIMEOUT_MS = 5_000;
+
+/** Where the daemon listens and its key (the `port` and `key` of daemon.json). */
+export interface DaemonAddress {
+  port: number;
+  key: string;
+}
+
+/** One HTTP answer: its status and, when the whole body arrived, the body (else undefined). */
+export interface RawReply {
+  status: number;
+  body: Buffer | undefined;
+}
+
+/** Thrown by `localRequest` when its wait passed; `name` is "TimeoutError" as for AbortSignal.timeout. */
+class RequestTimeout extends Error {
+  override name = "TimeoutError";
+}
+
+const HEAD_END = "\r\n\r\n";
+const BOM = String.fromCharCode(0xfeff);
+
+/** Decode a chunked body; undefined while it is incomplete or malformed. Trailers are ignored. */
+export function dechunk(buf: Buffer): Buffer | undefined {
+  const parts: Buffer[] = [];
+  let at = 0;
+  for (;;) {
+    const eol = buf.indexOf("\r\n", at);
+    if (eol < 0) return undefined;
+    const sizeText = (buf.subarray(at, eol).toString("latin1").split(";")[0] ?? "").trim();
+    if (!/^[0-9a-fA-F]+$/.test(sizeText)) return undefined;
+    const size = Number.parseInt(sizeText, 16);
+    if (size === 0) return Buffer.concat(parts);
+    const start = eol + 2;
+    if (buf.length < start + size + 2) return undefined;
+    parts.push(buf.subarray(start, start + size));
+    at = start + size + 2;
+  }
+}
+
+/**
+ * One HTTP/1.1 request to 127.0.0.1:`port`. Rejects with an error named "TimeoutError" once `timeoutMs`
+ * has passed (connecting, sending or reading), and with another error when the connection fails or
+ * closes before the answer's head arrived. After the head, a connection that breaks resolves with
+ * `body: undefined` (the caller reads that as a body that is not JSON).
+ */
+export function localRequest(port: number, method: string, path: string, headers: Record<string, string>, payload: string | undefined, timeoutMs: number): Promise<RawReply> {
+  return new Promise<RawReply>((resolve, reject) => {
+    const body = payload === undefined ? undefined : Buffer.from(payload, "utf8");
+    const lines = [`${method} ${path} HTTP/1.1`, `host: 127.0.0.1:${port}`, "connection: close", "accept: */*"];
+    for (const [k, v] of Object.entries(headers)) lines.push(`${k}: ${v}`);
+    if (body !== undefined) lines.push(`content-length: ${body.length}`);
+    else if (method !== "GET" && method !== "HEAD") lines.push("content-length: 0");
+    const head = Buffer.from(`${lines.join("\r\n")}${HEAD_END}`, "latin1");
+
+    let done = false;
+    let status: number | undefined;
+    let length: number | undefined;
+    let chunked = false;
+    let rest: Buffer = Buffer.alloc(0);
+    const socket = connect({ port, host: "127.0.0.1" });
+    const timer = setTimeout(() => finish(() => reject(new RequestTimeout(`no answer within ${timeoutMs} ms`))), timeoutMs);
+    function finish(fn: () => void): void {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      socket.destroy();
+      fn();
+    }
+    /** The whole body, or undefined while more is to come (or, at the end, when it was cut short). */
+    const complete = (): Buffer | undefined => {
+      if (chunked) return dechunk(rest);
+      if (length !== undefined) return rest.length >= length ? rest.subarray(0, length) : undefined;
+      return undefined;
+    };
+    const ended = () => {
+      if (status === undefined) return finish(() => reject(new Error("the connection closed before an answer")));
+      // With neither a length nor chunks, the body is everything before the close.
+      const whole = chunked || length !== undefined ? complete() : rest;
+      finish(() => resolve({ status: status as number, body: whole }));
+    };
+    socket.on("connect", () => {
+      socket.write(body === undefined ? head : Buffer.concat([head, body]));
+    });
+    socket.on("data", (d: Buffer) => {
+      rest = rest.length === 0 ? d : Buffer.concat([rest, d]);
+      if (status === undefined) {
+        const end = rest.indexOf(HEAD_END);
+        if (end < 0) return;
+        const [first = "", ...fields] = rest.subarray(0, end).toString("latin1").split("\r\n");
+        const m = /^HTTP\/1\.[01] (\d{3})/.exec(first);
+        if (!m) return finish(() => reject(new Error(`not an HTTP answer: ${first.slice(0, 40)}`)));
+        const code = Number(m[1]);
+        for (const f of fields) {
+          const colon = f.indexOf(":");
+          if (colon < 0) continue;
+          const name = f.slice(0, colon).trim().toLowerCase();
+          const value = f.slice(colon + 1).trim();
+          if (name === "content-length" && /^\d+$/.test(value)) length = Number(value);
+          else if (name === "transfer-encoding") chunked = value.toLowerCase().split(",").some((x) => x.trim() === "chunked");
+        }
+        if (chunked) length = undefined;
+        if (code === 204 || code === 304 || method === "HEAD") length = 0;
+        rest = rest.subarray(end + HEAD_END.length);
+        status = code;
+      }
+      const whole = complete();
+      if (whole !== undefined) finish(() => resolve({ status: status as number, body: whole }));
+    });
+    socket.on("end", ended);
+    socket.on("close", ended);
+    socket.on("error", (e) => {
+      if (status === undefined) finish(() => reject(e));
+      else ended();
+    });
+  });
+}
+
+/**
+ * One call to the local daemon API, as DaemonClient makes it: the key header and a JSON body; the answer
+ * read as JSON (`{}` when it is not JSON). A timeout is DaemonTimeout, no connection DaemonUnreachable,
+ * a status outside 200-299 DaemonHttpError with the daemon's `error` text.
+ */
+export async function daemonCall(daemon: DaemonAddress, method: string, path: string, body?: unknown, timeoutMs = CALL_TIMEOUT_MS): Promise<unknown> {
+  let reply: RawReply;
+  try {
+    reply = await localRequest(daemon.port, method, path, { [KEY_HEADER]: daemon.key, "content-type": "application/json" }, body !== undefined ? JSON.stringify(body) : undefined, timeoutMs);
+  } catch (e) {
+    // RL-43: a timeout is a daemon that runs and does not answer; anything else is no daemon.
+    if (e instanceof Error && e.name === "TimeoutError") throw new DaemonTimeout(timeoutMs);
+    throw new DaemonUnreachable(daemon.port);
+  }
+  let json: { error?: string };
+  try {
+    // As Response.json(): UTF-8, a leading byte order mark dropped.
+    const text = (reply.body ?? Buffer.alloc(0)).toString("utf8");
+    json = JSON.parse(text.startsWith(BOM) ? text.slice(1) : text) as { error?: string };
+  } catch {
+    json = {};
+  }
+  if (reply.status < 200 || reply.status > 299) throw new DaemonHttpError(reply.status, typeof json.error === "string" ? json.error : `daemon returned ${reply.status}`, json);
+  return json;
+}

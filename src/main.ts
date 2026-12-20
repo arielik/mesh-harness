@@ -73,7 +73,7 @@ const trustSystemCa = () => void trustSystemCertificates(process.getBuiltinModul
 if (name !== undefined && EAGER_SYSTEM_CA.has(name)) trustSystemCa();
 else trustSystemCaOnFirstRemoteFetch(trustSystemCa);
 
-const { paths, parseArgs, stdio } = await import("./cli/context.ts");
+const { paths, parseArgs, stdio } = await import("./cli/cli-env.ts");
 const p = paths();
 const self = [process.execPath, process.argv[1] ?? "mesh"];
 const env: CliEnv = { io: stdio, paths: p, env: process.env, cwd: process.cwd(), self, version: pkg.version };
@@ -269,9 +269,9 @@ const snapshot: Command = {
   },
 };
 
-// `mesh up`, `mesh hub` and `mesh mcp` need nothing of the CLI chunk; every other command (and the list of
-// commands) loads it.
-const own = [up, hub, mcp, snapshot].find((c) => c.name === name);
+// `mesh up`, `mesh hub` and `mesh mcp` need nothing of the CLI chunk; RL-60: `mesh ls` loads only its own lean
+// file. Every other command (and the list of commands) loads the CLI chunk.
+const own = name === "ls" ? (await import("./cli/ls-command.ts")).lsCommand(env) : [up, hub, mcp, snapshot].find((c) => c.name === name);
 const commands: Command[] = own ? [own] : [up, hub, mcp, snapshot, ...(await import("./cli/mesh-commands.ts")).meshCommands(env)];
 
 try {

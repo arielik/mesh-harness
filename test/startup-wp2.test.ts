@@ -3,7 +3,9 @@
 // MCP SDK, OIDC or pg into every command fails here on any machine. The timing check is generous: it
 // catches a return to eager loading (about 350 ms before WP2), not noise.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import module from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -71,8 +73,30 @@ describe.skipIf(!hasHooks)(`what each command loads (RL-59 WP2)${hasHooks ? "" :
 
   it("a local command (mesh ls) loads no hub, daemon, store, MCP SDK, OIDC or pg", { timeout: 30_000 }, async () => {
     const files = await loaded(["ls"]);
-    expect(files).toContain("src/cli/mesh-commands.ts");
+    expect(files).toContain("src/cli/ls-command.ts");
     expect(offenders(files, NEVER_LOCAL)).toEqual([]);
+  });
+
+  it("test_RL60_ls_loads_no_zod_schemas_fetch_client_renderer_or_cli_chunk", { timeout: 30_000 }, async () => {
+    // RL-60: `mesh ls` against a fake daemon (a set-up machine) loads its own lean file only.
+    const key = "k".repeat(32);
+    const server = createServer((req, res) => {
+      res.writeHead(req.headers["x-mesh-key"] === key ? 200 : 401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ sessions: [], messages: [] }));
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const cfg = join(dir, "config", "daemon.json");
+    mkdirSync(join(dir, "config"), { recursive: true });
+    writeFileSync(cfg, JSON.stringify({ port: (server.address() as AddressInfo).port, key }));
+    let files: string[];
+    try {
+      files = await loaded(["ls"]);
+    } finally {
+      rmSync(cfg, { force: true });
+      await new Promise((done) => server.close(done));
+    }
+    expect(files).toContain("src/cli/ls-command.ts");
+    expect(offenders(files, [/node_modules\/.*\/zod\//, /^src\/protocol\/(index|session|config)\.ts$/, /^src\/cli\/(mesh-commands|client|context|commands-.*)\.ts$/, /^src\/cli\/tui\/(render|tui)\.ts$/, /^src\/core\/index\.ts$/])).toEqual([]);
   });
 
   it("the TUI command and its help load the same lean set", { timeout: 30_000 }, async () => {
