@@ -20,10 +20,10 @@ interface Frame {
 export const KEY_SECTIONS: readonly (readonly [string, readonly string[]])[] = [
   ["MOVE", ["↑↓ j k move · / find (name, repo, step, label) · Esc or ← clears the find", "i next thing that waits on you: a session that needs you, then FOR YOU, then an unread ✓ (again: the one after)", "o the first offer in FOR YOU", 'mouse, with "mouse": "on" in tui.json: click selects, click again jumps, wheel scrolls']],
   ["SESSION", ["⏎ jump (headless run: watch) · s say · a autopilot nudge·chain·off · L labels", "n take the next ready step · U restart on the installed Claude · x kill (Ctrl+Z only)", "✓ turn ended since you looked · z mark this row read · Z mark every row read"]],
-  ["FOR YOU", ["⏎ or Space opens an item in place (Detail: marks it open); no key decides on a closed row", "inside it: y does what it says (approve plan vN, pass the gate, resume, accept, confirm, keep) · d declines or rejects (a gate: shows the mesh step reject command) · s answers a question · v the full text · Esc ← q close", "z snoozes a closed item for 1 h (this TUI only)"]],
+  ["FOR YOU", ["⏎ or Space opens an item in place (Detail: marks it open); no key decides on a closed row", "inside it: y does what it says (approve plan vN, pass the gate, resume, accept, confirm, keep) · d declines or rejects (a gate: shows the mesh step reject command) · s answers a question · v the full text · Esc ← q close", "on a failed, parked or paused step: x closes it as overridden (asks a reason; Esc cancels; mesh step resume undoes it)", "z snoozes a closed item for 1 h (this TUI only) · items older than the For you age (c) fold into one last row: ⏎ on it shows them"]],
   ["AIDE", ["t ask the aide · T the aide's turns, notes and proposals", "t turns the aide line into the prompt: ⏎ sends, Esc or ← back, ↑ your last question"]],
   ["PANELS", ["g goals · p pulses · m machines · O offers and debriefs · N new session · each key again goes back"]],
-  ["OTHER", ["c settings (columns, ctx, layout, aide, bell) · r refresh", "w next layout (list → band → detail) for this run; ⏎ on Layout in c saves it", "Ctrl+R upgrade or reload (when ▲ offers it) · l log in (when asked) · q quit"]],
+  ["OTHER", ["c settings (columns, ctx, layout, aide, bell, for you age) · r refresh", "w next layout (list → band → detail) for this run; ⏎ on Layout in c saves it", "Ctrl+R upgrade or reload (when ▲ offers it) · l log in (when asked) · q quit"]],
   ["PROMPTS", ["⏎ sends · Esc or Ctrl+C cancels · a confirm line: the key it names, any other key cancels"]],
 ];
 
@@ -66,9 +66,9 @@ export function renderKeys(v: Frame & { top?: number | undefined }): string[] {
   return [...head, ...shown, ...footer].slice(0, Math.max(0, v.height));
 }
 
-const LABELS: Record<SettingRow, string> = { columns: "Columns", ctx: "CTX", layout: "Layout", aide: "Aide", bell: "Bell" };
+const LABELS: Record<SettingRow, string> = { columns: "Columns", ctx: "CTX", layout: "Layout", aide: "Aide", bell: "Bell", forYouAge: "For you" };
 
-/** RL-59 T1: the `c` panel: five settings, the cursor on one, then the file-only keys. Exactly `height` lines. */
+/** RL-59 T1: the `c` panel: six settings (RL-60: For you), the cursor on one, then the file-only keys. Exactly `height` lines. */
 export function renderSettings(p: SettingsPanel, s: TuiSettings, v: Frame & { layoutNote?: string | undefined }): string[] {
   const th = themeOf(v);
   const fit = (t: string) => cell(t, v.width);

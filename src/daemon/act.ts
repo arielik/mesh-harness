@@ -1,12 +1,12 @@
 // RL-59 WP4: `POST /local/act`, the hub decisions a local surface (the TUI) may take through the
 // daemon, as the daemon's hub login: approve a plan (the version seen), pass a gate, resume a failed
-// or parked step, answer a question. Before it commits, the daemon reads the item again from the hub
+// or parked step, answer a question; RL-60: close a failed, parked or paused step as overridden. Before it commits, the daemon reads the item again from the hub
 // and refuses (409, with the fresh item) when it changed or went away. The caller never holds a hub
 // token. A gate reject is not an act (it needs the steps to reopen): the item carries the CLI line.
 
 import { randomUUID } from "node:crypto";
-import { ACT_SURFACES, ATTENTION_ACTS, attentionAct, attentionKey, gateRejectCommand, type ActRefusal, type ActReply, type ActRequest, type ActSurface, type Attention, type AttentionAct } from "../protocol/index.ts";
-import { readError } from "./hub-link.ts";
+import { ACT_SURFACES, ATTENTION_ACTS, attentionAct, attentionKey, canCloseStep, closeStepCommand, gateRejectCommand, type ActRefusal, type ActReply, type ActRequest, type ActSurface, type Attention, type AttentionAct } from "../protocol/index.ts";
+import { HubRpcError, readError } from "./hub-link.ts";
 
 export interface ActDeps {
   /** The personal attention form (`GET /v1/attention`) as the daemon's login; hub errors throw (HubRpcError). */
@@ -14,6 +14,8 @@ export interface ActDeps {
   /** A hub POST as the daemon's login, with an idempotency key. */
   post(path: string, body: unknown, idemKey: string): Promise<unknown>;
   log?(line: string): void;
+  /** RL-60: the hub's features (its `/healthz`); undefined or an error: not known (a 404 of the route then says "too old"). */
+  features?(): Promise<readonly string[] | undefined>;
   /** RL-59 F1 N7: the answers of recent decisions by their idemKey (a retry gets the first answer). */
   replies?: ActReplies;
   now?(): number;
@@ -79,6 +81,8 @@ function parse(raw: unknown): { ok: true; req: ActRequest } | { ok: false; statu
   if (action === "approve-plan" && b.planVersion === undefined) return { ok: false, ...refuse(400, { error: "approve-plan needs planVersion, the plan version you saw", code: "act-args" }) };
   const text = typeof b.text === "string" ? b.text.trim() : undefined;
   if (action === "answer-question" && !text) return { ok: false, ...refuse(400, { error: "answer-question needs text, the answer", code: "act-args" }) };
+  if (action === "close-step" && !text) return { ok: false, ...refuse(400, { error: "close-step needs text, the reason", code: "act-args" }) };
+  if (action === "close-step" && text && text.length > 500) return { ok: false, ...refuse(400, { error: "the reason of close-step is at most 500 characters", code: "act-args" }) };
   return {
     ok: true,
     req: {
@@ -93,7 +97,7 @@ function parse(raw: unknown): { ok: true; req: ActRequest } | { ok: false; statu
   };
 }
 
-/** The hub call of an act on `item` (the same routes as `mesh goal approve`, `mesh step approve|resume`, `mesh answer`). */
+/** The hub call of an act on `item` (the same routes as `mesh goal approve`, `mesh step approve|resume|close`, `mesh answer`). */
 function hubCall(req: ActRequest, item: Attention): { path: string; body: Record<string, unknown> } {
   const enc = encodeURIComponent;
   const comment = req.text ? { comment: req.text } : {};
@@ -106,6 +110,8 @@ function hubCall(req: ActRequest, item: Attention): { path: string; body: Record
       return { path: `/v1/steps/${enc(item.step ?? "")}/resume`, body: comment };
     case "answer-question":
       return { path: `/v1/questions/${enc(String(item.question ?? ""))}/answer`, body: { text: req.text } };
+    case "close-step":
+      return { path: `/v1/steps/${enc(item.step ?? "")}/close`, body: { reason: req.text } };
   }
 }
 
@@ -140,8 +146,16 @@ async function decide(req: ActRequest, deps: ActDeps): Promise<ActOutcome> {
   }
   const item = list.find((a) => keyOf(a) === req.key);
   if (!item) return refuse(409, { error: `the item ${req.key} is gone (decided, or no longer yours); nothing was done`, code: "act-gone", item: null });
-  const allowed = item.act ?? attentionAct(item);
-  if (allowed !== req.action) return refuse(400, { error: `${req.action} does not apply to ${req.key}${allowed ? ` (it takes ${allowed})` : " (it takes no act)"}`, code: "act-mismatch", item });
+  // RL-60: a close applies to any failed, parked or paused step, beside the item's own act.
+  const tooOld = (command: string) => refuse(409, { error: `the hub is too old to close a step from here (it has no step-close); nothing was done. Upgrade the hub, or run: ${command}`, code: "act-hub-old", item, command });
+  if (req.action === "close-step") {
+    if (!canCloseStep(item)) return refuse(400, { error: `close-step does not apply to ${req.key} (only a failed, parked or paused step closes)`, code: "act-mismatch", item });
+    const features = deps.features ? await deps.features().catch(() => undefined) : undefined;
+    if (features && !features.includes("step-close")) return tooOld(closeStepCommand(item.step ?? ""));
+  } else {
+    const allowed = item.act ?? attentionAct(item);
+    if (allowed !== req.action) return refuse(400, { error: `${req.action} does not apply to ${req.key}${allowed ? ` (it takes ${allowed})` : " (it takes no act)"}`, code: "act-mismatch", item });
+  }
   if (req.action === "approve-plan") {
     if (item.planVersion === undefined) {
       return refuse(409, { error: `the hub does not say which plan version waits (an older hub); nothing was done. Upgrade the hub, or run: mesh goal approve ${item.goal ?? ""}`, code: "act-hub-old", item });
@@ -154,6 +168,8 @@ async function decide(req: ActRequest, deps: ActDeps): Promise<ActOutcome> {
     // RL-59 F1 N7: the caller's key, so the hub answers a repeat with the first answer.
     result = await deps.post(call.path, call.body, req.idemKey ? `act:${req.action}:${req.idemKey}` : randomUUID());
   } catch (e) {
+    // RL-60: a hub without the close route answers 404 with no code (an unknown step says step-unknown).
+    if (req.action === "close-step" && e instanceof HubRpcError && e.status === 404 && e.code !== "step-unknown") return tooOld(closeStepCommand(item.step ?? ""));
     throw readError(e);
   }
   deps.log?.(`act: ${req.action} ${req.key}${req.planVersion !== undefined ? ` v${req.planVersion}` : ""} (${req.surface})`);

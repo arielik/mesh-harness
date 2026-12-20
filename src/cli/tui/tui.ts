@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { dirname } from "node:path";
 import { attachCommand, remoteControlWanted } from "../../claude/index.ts";
 import { jumpToPane, serverFromEnv, type Runner } from "../../mux/index.ts";
-import { attentionKey, HOOKS_VERSION, parseLabels, type Attention, type InstalledClaude, type RestartRefusal, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
+import { attentionKey, HOOKS_VERSION, parseLabels, type Attention, type AttentionAct, type InstalledClaude, type RestartRefusal, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
 import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus, type EventsHandle, type EventsOptions, type EventsState } from "../client.ts";
 import { SeenStore, unreadSids } from "../../core/seen.ts";
 import { NOTHING_WAITS, waiting, type ForYouInput, type WaitingEntry } from "../../core/waiting.ts";
@@ -21,9 +21,9 @@ import { isMouse, MOUSE_OFF, MOUSE_ON, parseMouse, type MouseEvent } from "./mou
 import { renderKeys, renderSettings } from "./overlays.ts";
 import { AIDE_TYPING_HINTS, AideLineTurns, aideLineState, renderAideLine, renderAidePrompt } from "./aideline.ts";
 import { ActivityPoller, composeLayout, detailPanelWidth, drawnLayout, nextLayout, PreviewPoller, previewVersion, type ForYouRow } from "./layouts.ts";
-import { actOutcome, buildForYou, itemKeys, itemPages, openHints, openLines, pagerLines, proposalTextPages, renderPager, SnoozeStore, type ForYouItem, type PagerState } from "./foryou.ts";
+import { actOutcome, buildForYou, freshRows, itemKeys, OLDER_KEY, olderRow, itemPages, openHints, openLines, pagerLines, proposalTextPages, renderPager, SnoozeStore, type ForYouItem, type PagerState } from "./foryou.ts";
 import { Screen, statsEnabled, visibleWidth, type Region } from "./screen.ts";
-import { DEFAULT_SETTINGS, settingsKey, type Layout, type SavedSetting, type SettingsPanel, type TuiSettings } from "./settings.ts";
+import { DEFAULT_SETTINGS, forYouAgeMs, settingsKey, type Layout, type SavedSetting, type SettingsPanel, type TuiSettings } from "./settings.ts";
 import { createTheme } from "./theme.ts";
 import {
   age,
@@ -107,22 +107,54 @@ export function suspendedText(s: Session): string {
 }
 
 /**
+ * RL-60: a `claude attach` that ends with an exit code this soon after it started could not connect (no such
+ * session, no background service). Later, any end is the person coming back: Claude Code documents no exit
+ * code for a detach (← to agent view, Ctrl+Z, Ctrl+B d, Ctrl+C twice), so a code then is not a failure.
+ */
+export const ATTACH_FAIL_MS = 2_000;
+
+/** How a `claude attach` child ended: it could not be started, or it closed (code or signal) after `ms`. */
+export type AttachEnd = { error: string } | { code: number | null; signal: NodeJS.Signals | null; ms: number };
+
+/** RL-60: what a jump to a background session reports, from how its attach ended. */
+export function attachResult(bgId: string, cmdline: string, end: AttachEnd): JumpResult {
+  if ("error" in end) return { ok: false, message: `${cmdline} failed (${end.error})` };
+  // A signal, Ctrl+C (130), exit 0, or any exit after the first seconds: back from the session.
+  const failed = end.signal === null && end.code !== null && end.code !== 0 && end.code !== 130 && end.ms < ATTACH_FAIL_MS;
+  if (failed) return { ok: false, message: `${cmdline} failed (exit ${end.code})` };
+  return { ok: true, message: `back from ${bgId}` };
+}
+
+/** RL-60: what a jump needs of the attach child. */
+export interface AttachChild {
+  on(ev: "close", f: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
+  on(ev: "error", f: (e: Error) => void): unknown;
+}
+
+/** RL-60: the spawn and clock of a jump's attach (tests). */
+export interface AttachDeps {
+  spawn?: ((cmd: string, args: string[], o: { stdio: "inherit" }) => AttachChild) | undefined;
+  now?: (() => number) | undefined;
+}
+
+/**
  * Bring a session to the front: switch tmux to its pane, or attach a background session. `runner`:
  * the tmux runner (tests; RL-49 REQ-TS-6).
  */
-export async function jump(s: Session, env: Record<string, string | undefined>, beforeAttach?: () => void, afterAttach?: () => void, runner?: Runner): Promise<JumpResult> {
+export async function jump(s: Session, env: Record<string, string | undefined>, beforeAttach?: () => void, afterAttach?: () => void, runner?: Runner, attach: AttachDeps = {}): Promise<JumpResult> {
   if (s.kind === "background" && s.bgId) {
     beforeAttach?.();
     const [cmd, ...args] = attachCommand(s.bgId);
-    // RL-59 F1 S3: a failed attach (an exit code, or no claude) is a failure, not "back from".
-    const code = await new Promise<number | string>((resolve) => {
-      const child = spawn(cmd as string, args, { stdio: "inherit" });
-      child.on("close", (c, sig) => resolve(c ?? sig ?? 1));
-      child.on("error", (e) => resolve(e.message));
+    const now = attach.now ?? Date.now;
+    const started = now();
+    const end = await new Promise<AttachEnd>((resolve) => {
+      const sp: NonNullable<AttachDeps["spawn"]> = attach.spawn ?? ((c, a, o) => spawn(c, a, o));
+      const child = sp(cmd as string, args, { stdio: "inherit" });
+      child.on("close", (code: number | null, signal: NodeJS.Signals | null) => resolve({ code, signal, ms: now() - started }));
+      child.on("error", (e: Error) => resolve({ error: e.message }));
     });
     afterAttach?.();
-    if (code !== 0) return { ok: false, message: `${[cmd, ...args].join(" ")} failed (${typeof code === "number" ? `exit ${code}` : code})` };
-    return { ok: true, message: `back from ${s.bgId}` };
+    return attachResult(s.bgId, [cmd as string, ...args].join(" "), end);
   }
   // RL-37: the pane of a suspended session shows the program in the shell's foreground now.
   if (s.suspended && s.state !== "ended") return { ok: false, message: suspendedText(s) };
@@ -228,6 +260,8 @@ export interface TuiOptions {
   forYou?: ((set: (items: ForYouInput[]) => void) => void) | undefined;
   /** RL-59 T2: options of the daemon's event stream (tests); `false`: poll only. */
   events?: EventsOptions | false | undefined;
+  /** RL-60: brings a session to the front (`jump` above); tests inject a fake. */
+  jump?: typeof jump | undefined;
 }
 
 /** RL-59 T2: with the event stream open, the sessions are re-listed this often as a safety net. */
@@ -368,7 +402,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   /** The `l` login runs on the normal screen; `loginPending`: it succeeded, the daemon has not said so yet. */
   let loggingIn = false;
   let loginPending: { hub: string; at: number; until: number } | undefined;
-  let prompt: { kind: "say" | "labels" | "aide" | "find" | "answer"; label: string; value: string; target: string } | undefined;
+  let prompt: { kind: "say" | "labels" | "aide" | "find" | "answer" | "close"; label: string; value: string; target: string } | undefined;
   let paused = false;
   /** The columns of the list, and the `c` picker while it is open. */
   let columns: readonly ColumnKey[] | undefined = opts.columns;
@@ -702,6 +736,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   let fyProposals: AideProposal[] = [];
   let fyNotes: AideNotes | undefined;
   let fySnoozed = 0;
+  /** RL-60: ⏎ on the fold row shows the items older than the `forYouAge` setting, for this run. */
+  let fyShowOlder = false;
   /** A test or embedder sets the rows itself (opts.forYou): nothing is built here. */
   const forYouExternal = opts.forYou !== undefined;
   /** The first full load of every source is done: from then on a new key may ring the bell. */
@@ -755,10 +791,12 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     if (forYouExternal) return;
     // The aide's proposals and instructions only while the aide is on (RL-45: no aide, no aide items).
     const aideOn = aide?.enabled !== false;
-    const b = buildForYou({ attention, offers, debriefs, proposals: aideOn ? fyProposals : [], notes: aideOn ? fyNotes : undefined, messages: data.messages, sessions: data.sessions, snoozed: snoozeStore.map, now: Date.now() });
+    const b = buildForYou({ attention, offers, debriefs, proposals: aideOn ? fyProposals : [], notes: aideOn ? fyNotes : undefined, messages: data.messages, sessions: data.sessions, snoozed: snoozeStore.map, now: Date.now(), maxAgeMs: forYouAgeMs(settings.forYouAge), showOlder: fyShowOlder });
+    // RL-60: the items older than the setting fold into one last row.
+    const rows: ForYouRow[] = b.older && !fyShowOlder ? [...b.rows, olderRow(b.older)] : b.rows;
     const was = forYou;
-    if (selected !== undefined && was.some((r) => r.key === selected) && !b.rows.some((r) => r.key === selected)) selected = neighbourOf(selected) ?? selected;
-    forYou = b.rows;
+    if (selected !== undefined && was.some((r) => r.key === selected) && !rows.some((r) => r.key === selected)) selected = neighbourOf(selected) ?? selected;
+    forYou = rows;
     fySnoozed = b.snoozed;
     if (opened && !forYou.some((r) => r.key === opened?.key)) {
       const gone = was.find((r) => r.key === opened?.key);
@@ -766,7 +804,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       if (status === undefined) status = `${gone?.name ?? "the item"} is no longer waiting on you`;
     }
     requestDraw();
-    if (forYouBased && bellWatch.forYouItems(forYou.map((x) => x.key), settings.bell)) ring();
+    // RL-60: the bell ignores the fold row and the older items.
+    if (forYouBased && bellWatch.forYouItems(freshRows(forYou).map((x) => x.key), settings.bell)) ring();
   };
   /** RL-59 T3: the attention list (`GET /local/read/attention?format=json`); an error or offline hub: none. */
   const loadAttention = async () => {
@@ -845,7 +884,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   const setForYou = (items: ForYouRow[]) => {
     forYou = items;
     requestDraw();
-    if (bellWatch.forYouItems(items.map((x) => x.key), settings.bell)) ring();
+    if (bellWatch.forYouItems(freshRows(items).map((x) => x.key), settings.bell)) ring();
   };
   /** RL-59 T3 hook: `i` landed on a FOR YOU item; T3 moves its cursor there. Until then: its label. */
   const showForYou = (e: Extract<WaitingEntry, { tier: "foryou" }>) => {
@@ -856,7 +895,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   };
   /** `i`: the cursor to the next thing that waits on you (needs you, FOR YOU, unread ✓), after the current one. */
   const nextWaitingKey = () => {
-    const e = waiting({ sessions: visibleOrder(), forYou: visibleForYou(), seen: seenStore.map }).next(selected);
+    // RL-60: `i` skips the fold row and the older items.
+    const e = waiting({ sessions: visibleOrder(), forYou: freshRows(visibleForYou()), seen: seenStore.map }).next(selected);
     if (!e) status = NOTHING_WAITS;
     else if (e.tier === "foryou") showForYou(e);
     else {
@@ -923,9 +963,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   // ---------- end RL-59 T2 data ----------
 
   /** RL-59 fix S4: set by the key loop: drop the keys typed while away (a jump, an attach) and reset the reader. */
-  let dropTyped: (() => void) | undefined;
+  let dropTyped: ((drain?: boolean) => void) | undefined;
   const enter = () => {
-    dropTyped?.();
+    dropTyped?.(true);
     input.setRawMode(true);
     input.resume();
     // RL-59 T1: mouse reports only with the setting on (off: a drag selects text).
@@ -1524,7 +1564,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           const s = aideSession();
           if (!s) status = `the aide is ${aide?.state ?? "unknown"}`;
           else {
-            const r = await jump(s, opts.env, leave, enter);
+            const r = await (opts.jump ?? jump)(s, opts.env, leave, enter);
             status = r.message || undefined;
             if (r.ok) markSeen([s.sid]);
           }
@@ -1613,8 +1653,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       forYou = forYou.filter((r) => r.key !== key);
     };
     /** An act's reply: the status, the item dropped, or (stale) the fresh item shown in its place, still open. */
-    const applyAct = (r: Awaited<ReturnType<DaemonClient["act"]>>, item: ForYouItem) => {
-      const o = actOutcome(r, item);
+    const applyAct = (r: Awaited<ReturnType<DaemonClient["act"]>>, item: ForYouItem, action?: AttentionAct) => {
+      const o = actOutcome(r, item, action);
       status = o.status;
       if (r.ok && r.attention) attention = r.attention;
       if (o.fresh) {
@@ -1633,18 +1673,19 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       rebuildForYou();
       if (r.ok || o.drop) void loadAttention();
     };
-    /** `y` (yes) or `d` (no) on an opened item: one call through /local/act or the offer and aide routes. */
-    const decideItem = async (item: ForYouItem, yes: boolean, text?: string) => {
+    /** `y` (yes) or `d` (no) on an opened item: one call through /local/act or the offer and aide routes. RL-60: `action` (x: close-step) instead of the item's act. */
+    const decideItem = async (item: ForYouItem, yes: boolean, text?: string, action?: AttentionAct) => {
       if (opened) opened.busy = true;
-      status = (item.name ?? item.key) + (yes ? ": doing it…" : ": declining…");
+      status = (item.name ?? item.key) + (action === "close-step" ? ": closing…" : yes ? ": doing it…" : ": declining…");
       draw();
       const src = item.src;
       try {
         if (src.type === "attention") {
           const k = itemKeys(item);
-          if (!k.act) throw new Error("nothing to decide here");
-          const r = await client.act({ action: k.act, key: item.key, ...(k.act === "approve-plan" && src.item.planVersion !== undefined ? { planVersion: src.item.planVersion } : {}), ...(text !== undefined ? { text } : {}) });
-          applyAct(r, item);
+          const act = action ?? k.act;
+          if (!act) throw new Error("nothing to decide here");
+          const r = await client.act({ action: act, key: item.key, ...(act === "approve-plan" && src.item.planVersion !== undefined ? { planVersion: src.item.planVersion } : {}), ...(text !== undefined ? { text } : {}) });
+          applyAct(r, item, act);
           return draw();
         }
         if (src.type === "offer") {
@@ -1776,6 +1817,16 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           return draw();
         }
         prompt = { kind: "answer", label: "answer " + name + ": ", value: "", target: item.key };
+        return draw();
+      }
+      // RL-60: x closes a failed, parked or paused step as overridden; the reason is asked on the status line.
+      if (key === "x") {
+        if (!k.x) {
+          status = "x does nothing on " + name;
+          return draw();
+        }
+        const step = item.src.type === "attention" ? (item.src.item.step ?? name) : name;
+        prompt = { kind: "close", label: "close " + step + " as overridden, reason (Esc cancels): ", value: "", target: item.key };
         return draw();
       }
     };
@@ -1920,7 +1971,17 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       }
     });
     const onData = (b: Buffer) => keyReader.feed(b);
-    dropTyped = () => {
+    dropTyped = (drain = false) => {
+      // RL-60 (S4): back from another program, what the stream read while paused waits in its buffer; read it
+      // out here, unseen, so resume() does not hand it to the TUI. Only on the way back: a read() while the
+      // other program runs would start reading the terminal again.
+      if (drain && input.isPaused() && (input.listeners("data") as unknown[]).includes(onData)) {
+        input.off("data", onData);
+        while (input.read() !== null) {
+          // dropped
+        }
+        input.on("data", onData);
+      }
       keyReader.reset();
       keyQueue.clear();
     };
@@ -2088,6 +2149,18 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         if (key === "\r") {
           const p = prompt;
           prompt = undefined;
+          if (p.kind === "close") {
+            // RL-60: the close of a step, sent through /local/act as you; an empty reason sends nothing.
+            const item = itemOf(p.target);
+            const text = p.value.trim();
+            if (!item) status = "the item is gone; nothing was sent";
+            else if (!text) status = "a close needs a reason; nothing was sent";
+            else {
+              if (!opened || opened.key !== item.key) openItem(item);
+              await decideItem(item, true, text, "close-step");
+            }
+            return draw();
+          }
           if (p.kind === "answer") {
             // RL-59 T3: the answer to a hub question, sent through /local/act as you.
             const item = itemOf(p.target);
@@ -2148,6 +2221,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           }
           await refresh();
         } else if (key === "\x1b" || key === "\x03") {
+          // RL-60: Esc on the reason of a close: nothing is sent.
+          if (prompt.kind === "close") status = "not closed; nothing was sent";
           prompt = undefined;
           draw();
         } else if (key === "\x7f" || key === "\b") {
@@ -2199,6 +2274,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           status = undefined;
         } else if (a.kind === "set") {
           settings = { ...settings, ...a.change };
+          if (a.change.forYouAge) rebuildForYou();
           if (a.change.layout) {
             layout = a.change.layout;
             screen.invalidate();
@@ -2440,6 +2516,21 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       // RL-59 T3: a closed FOR YOU row: ⏎ or Space opens it, z snoozes it; no decision here (v2 M2).
       const row = visibleForYou().find((r) => r.key === selected);
       if (row) {
+        // RL-60: the fold row: ⏎ shows the older items for this run (the cursor goes to the first); nothing else acts.
+        if (row.key === OLDER_KEY) {
+          if (key === "\r" || key === " ") {
+            fyShowOlder = true;
+            rebuildForYou();
+            selected = forYou.find((r) => r.old)?.key ?? selected;
+            status = `showing ${row.older ?? 0} older ${row.older === 1 ? "item" : "items"} (this run; c For you sets the age)`;
+            return draw();
+          }
+          if (key === "z") {
+            status = "⏎ shows the older items; c For you sets the age";
+            return draw();
+          }
+          return;
+        }
         if (key === "\r" || key === " ") {
           const item = itemOf(row.key);
           if (!item) status = row.label ?? row.text ?? row.key;
@@ -2486,7 +2577,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         const target = isAide(s) && s.state === "ended" ? aideSession() : s;
         if (!target) status = `the aide is ${aide?.state ?? "unknown"}`;
         else {
-          const r = await jump(target, opts.env, leave, enter);
+          const r = await (opts.jump ?? jump)(target, opts.env, leave, enter);
           status = r.message || undefined;
           // RL-59 T1: tmux switched panes; repaint all of it when this pane shows again.
           if (r.ok) screen.invalidate();
@@ -2555,7 +2646,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       if (forYouExternal || stopped) return;
       forYouBased = true;
       bellWatch.forYouItems(
-        forYou.map((x) => x.key),
+        freshRows(forYou).map((x) => x.key),
         settings.bell,
       );
     });

@@ -343,7 +343,7 @@ describe("RL-59 T4 layouts at 100x30, 140x40, 200x50", () => {
     expect(nextLayout("band", 200)).toBe("detail");
     expect(nextLayout("detail", 100)).toBe("list");
     // ⏎ on Layout in the settings panel saves the layout of this run.
-    expect(settingsKey({ cursor: 2 }, { columns: [], ctx: "percent", layout: "band", aide: "line", bell: "off", mouse: "off", ctxWindow: {} }, ENTER)).toEqual({ kind: "set", change: { layout: "band" } });
+    expect(settingsKey({ cursor: 2 }, { columns: [], ctx: "percent", layout: "band", aide: "line", bell: "off", forYouAge: "7d", mouse: "off", ctxWindow: {} }, ENTER)).toEqual({ kind: "set", change: { layout: "band" } });
   });
 
   it("test_RL59_T4_small_terminals: band and detail fall back to the list when they cannot fit", () => {

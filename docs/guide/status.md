@@ -301,7 +301,13 @@ POST /local/act
 The daemon reads the attention list again as its hub login, finds the item by `key`, checks it,
 and then calls the route the CLI uses (`mesh goal approve` with the version, `mesh step approve`,
 `mesh step resume`, `mesh answer`) with a new idempotency key. `text` is the answer of
-`answer-question` (required) and the comment of the others. `surface` is `tui`; the CLI calls the hub
+`answer-question` (required) and the comment of the others.
+
+From 0.1.81, `close-step` closes a failed, parked or paused step (any such item, whatever its `act`)
+as overridden: `text` is the reason (required, at most 500 characters), and the daemon calls
+`POST /v1/steps/:id/close` (`mesh step close`). It first reads the hub's features (`/healthz`); a hub
+without `step-close`, or one that answers the route with a 404 that is not `step-unknown`, is
+refused with `act-hub-old` and `command` set to `mesh step close <step> --reason "…"`. `surface` is `tui`; the CLI calls the hub
 itself. The caller never sees a hub token.
 
 Reply 200: `{ok: true, action, key, result, item, attention}`: `result` is the hub's reply,
@@ -312,13 +318,13 @@ Refusals have the body `{error, code}`, plus `item` or `command`:
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `act-args` | no `action` or `key`, `surface` not `tui`, `approve-plan` without `planVersion`, `answer-question` without `text` |
+| 400 | `act-args` | no `action` or `key`, `surface` not `tui`, `approve-plan` without `planVersion`, `answer-question` or `close-step` without `text` |
 | 400 | `act-unknown` | an action not in the list |
 | 400 | `act-cli-only` | `reject-gate` (or `reject`): `command` has the line to run |
 | 400 | `act-mismatch` | the action does not apply to the item (`item` is the item) |
 | 409 | `act-gone` | no item has the key any more (decided, or not yours); `item: null`; nothing was done |
 | 409 | `act-stale` | another plan version waits now; `item` is the fresh item; nothing was done |
-| 409 | `act-hub-old` | a plan approval on a hub that sends no `planVersion`; upgrade the hub or use `mesh goal approve` |
+| 409 | `act-hub-old` | a plan approval on a hub that sends no `planVersion`; upgrade the hub or use `mesh goal approve`. A `close-step` on a hub without `step-close`: `command` has the `mesh step close` line |
 | 409 | `hub-login` | this daemon has no hub login |
 | other | the hub's code | the hub refused the decision (for example 403 `not-approver`) |
 

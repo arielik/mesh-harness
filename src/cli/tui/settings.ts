@@ -1,6 +1,6 @@
 /**
- * RL-59 T1: the TUI settings (docs/analysis/2026-12-19-tui-redesign-v2.md section 4). Five are in the `c` panel
- * (columns, ctx, layout, aide, bell); two are in the file only (`mouse`, `ctxWindow`). All live in
+ * RL-59 T1: the TUI settings (docs/analysis/2026-12-19-tui-redesign-v2.md section 4). Six are in the `c` panel
+ * (columns, ctx, layout, aide, bell; RL-60 forYouAge); two are in the file only (`mouse`, `ctxWindow`). All live in
  * ~/.config/mesh/tui.json next to keys other code keeps there (the escape-time hint); a save keeps them.
  *
  * RL-59 T4 draws every `layout` (layouts.ts) and the `aide` line (aideline.ts); `bell` rings since RL-59 T2 (bell.ts).
@@ -18,6 +18,14 @@ export type AideMode = (typeof AIDE_MODES)[number];
 export const BELL_MODES = ["off", "needs-you", "for-you"] as const;
 export type BellMode = (typeof BELL_MODES)[number];
 export const MOUSE_MODES = ["off", "on"] as const;
+/** RL-60: FOR YOU items older than this fold into one last row of the group (`all`: none fold). */
+export const FOR_YOU_AGES = ["1d", "3d", "7d", "30d", "all"] as const;
+export type ForYouAge = (typeof FOR_YOU_AGES)[number];
+const DAY_MS = 86_400_000;
+/** RL-60: a `forYouAge` setting in ms (undefined: `all`, nothing folds). */
+export function forYouAgeMs(a: ForYouAge): number | undefined {
+  return a === "all" ? undefined : Number(a.slice(0, -1)) * DAY_MS;
+}
 export type MouseMode = (typeof MOUSE_MODES)[number];
 
 export interface TuiSettings {
@@ -26,13 +34,15 @@ export interface TuiSettings {
   layout: Layout;
   aide: AideMode;
   bell: BellMode;
+  /** RL-60: FOR YOU items older than this fold into one row (`⏎` on it shows them for this run). */
+  forYouAge: ForYouAge;
   /** File only: SGR mouse reports (click selects, click again jumps, wheel scrolls). Off: a drag selects text. */
   mouse: MouseMode;
   /** File only: the context window per model, for a session the 200k / 1M rule gets wrong. */
   ctxWindow: Readonly<Record<string, number>>;
 }
 
-export const DEFAULT_SETTINGS: TuiSettings = { columns: DEFAULT_COLUMNS, ctx: "percent", layout: "auto", aide: "line", bell: "off", mouse: "off", ctxWindow: {} };
+export const DEFAULT_SETTINGS: TuiSettings = { columns: DEFAULT_COLUMNS, ctx: "percent", layout: "auto", aide: "line", bell: "off", forYouAge: "7d", mouse: "off", ctxWindow: {} };
 
 function oneOf<T extends string>(values: readonly T[], v: unknown): T | undefined {
   return typeof v === "string" && (values as readonly string[]).includes(v) ? (v as T) : undefined;
@@ -71,13 +81,14 @@ export function loadSettings(configDir: string): TuiSettings {
     layout: oneOf(LAYOUTS, j.layout) ?? DEFAULT_SETTINGS.layout,
     aide: oneOf(AIDE_MODES, j.aide) ?? DEFAULT_SETTINGS.aide,
     bell: oneOf(BELL_MODES, j.bell) ?? DEFAULT_SETTINGS.bell,
+    forYouAge: oneOf(FOR_YOU_AGES, j.forYouAge) ?? DEFAULT_SETTINGS.forYouAge,
     mouse: oneOf(MOUSE_MODES, j.mouse) ?? DEFAULT_SETTINGS.mouse,
     ctxWindow: windows(j.ctxWindow),
   };
 }
 
 /** The settings the `c` panel changes; saved into tui.json, every other key of the file stays. */
-export type SavedSetting = Partial<Pick<TuiSettings, "ctx" | "layout" | "aide" | "bell" | "columns">>;
+export type SavedSetting = Partial<Pick<TuiSettings, "ctx" | "layout" | "aide" | "bell" | "forYouAge" | "columns">>;
 
 export function saveSettings(configDir: string, s: SavedSetting): void {
   const p = tuiConfigPath(configDir);
@@ -94,14 +105,14 @@ export function layoutFor(flag: string | undefined, env: Record<string, string |
 // ---------------------------------------------------------------------------------------------
 // The `c` panel: one row per setting; ←/→ or Space change a value (saved at once), ⏎ on Columns opens the picker.
 
-export type SettingRow = "columns" | "ctx" | "layout" | "aide" | "bell";
-export const SETTING_ROWS: readonly SettingRow[] = ["columns", "ctx", "layout", "aide", "bell"];
+export type SettingRow = "columns" | "ctx" | "layout" | "aide" | "bell" | "forYouAge";
+export const SETTING_ROWS: readonly SettingRow[] = ["columns", "ctx", "layout", "aide", "bell", "forYouAge"];
 
 export interface SettingsPanel {
   cursor: number;
 }
 
-const CHOICES: Record<Exclude<SettingRow, "columns">, readonly string[]> = { ctx: CTX_MODES, layout: LAYOUTS, aide: AIDE_MODES, bell: BELL_MODES };
+const CHOICES: Record<Exclude<SettingRow, "columns">, readonly string[]> = { ctx: CTX_MODES, layout: LAYOUTS, aide: AIDE_MODES, bell: BELL_MODES, forYouAge: FOR_YOU_AGES };
 
 export const SETTING_ABOUT: Record<SettingRow, string> = {
   columns: "the columns of the list (⏎ chooses)",
@@ -109,6 +120,7 @@ export const SETTING_ABOUT: Record<SettingRow, string> = {
   layout: "auto (detail from 180 columns, else list), list, band, detail · w: for this run",
   aide: "line: the aide's answer or state above the hints (t asks in it) · off",
   bell: "the terminal bell: when a session needs you (needs-you), or also a new FOR YOU item (for-you)",
+  forYouAge: "FOR YOU items older than this fold into one row (⏎ on it shows them) · all: none fold",
 };
 
 /** The value of a row as text. */
