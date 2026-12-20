@@ -276,16 +276,19 @@ export function buildSnapshot(w: SnapshotWhere, env: Record<string, string | und
   return { ok: true, blob: f.blob, ms, bytes };
 }
 
-/** Remove snapshots (and leftovers) of other mesh or Node versions. */
-function pruneOthers(f: SnapshotFiles): void {
+/** Remove snapshots (and leftovers) of other mesh or Node versions; returns how many files. */
+function pruneOthers(f: SnapshotFiles): number {
+  let n = 0;
   try {
     for (const name of readdirSync(f.dir)) {
       if (!name.startsWith("tui-") || name.startsWith(`${f.key}.`)) continue;
       rmSync(join(f.dir, name), { force: true });
+      n++;
     }
   } catch {
-    // Best effort.
+    // Best effort (no folder yet: nothing to remove).
   }
+  return n;
 }
 
 /** Remove every snapshot file (`mesh snapshot clear`); returns how many. */
@@ -308,29 +311,111 @@ function lastLine(s: string | undefined): string {
   return (s ?? "").trim().split("\n").filter((l) => l.trim() !== "").pop()?.trim().slice(0, 300) ?? "";
 }
 
+/** A build lock older than this is left over from a build that died: it is taken over. */
+export const SNAPSHOT_LOCK_STALE_MS = 5 * 60_000;
+
+/** What starting a background build needs from the machine (tests pass fakes). */
+export interface BackgroundDeps {
+  /** Starts the detached `mesh snapshot build --quiet`; calls onError when it could not start. */
+  spawn: (file: string, args: readonly string[], env: Record<string, string | undefined>, onError: () => void) => void;
+  now: () => number;
+  pid: number;
+}
+
+const realBackground = (): BackgroundDeps => ({
+  spawn(file, args, env, onError) {
+    const { spawn } = process.getBuiltinModule("node:child_process");
+    // stdio "ignore": the build holds no pipe of the caller (`mesh upgrade` waits for setup's pipes to close).
+    const child = spawn(file, [...args], { detached: true, stdio: "ignore", env });
+    child.on("error", onError);
+    child.unref();
+  },
+  now: () => Date.now(),
+  pid: process.pid,
+});
+
+/**
+ * RL-60: take the build lock of this key. Created with O_EXCL, so of a TUI start and `mesh setup` (or two
+ * TUI starts) at the same moment only one gets it; a lock older than SNAPSHOT_LOCK_STALE_MS is taken over.
+ * Returns the lock's path, or undefined when another build holds it.
+ */
+export function takeSnapshotLock(f: SnapshotFiles, now: number, pid: number): string | undefined {
+  mkdirSync(f.dir, { recursive: true });
+  const lock = join(f.dir, `${f.key}.lock`);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      writeFileSync(lock, String(pid), { flag: "wx" });
+      return lock;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    }
+    try {
+      if (now - statSync(lock).mtimeMs < SNAPSHOT_LOCK_STALE_MS) return undefined;
+      rmSync(lock, { force: true });
+    } catch {
+      // Gone meanwhile: try again.
+    }
+  }
+  return undefined;
+}
+
 /**
  * Start `mesh snapshot build --quiet` detached from this process, so the next start is fast and this
- * one is not slowed down. A lock file keeps two builds from running at once (a stale one, older than
- * five minutes, is ignored).
+ * one is not slowed down. The build lock (takeSnapshotLock) keeps two builds from running at once; the
+ * build removes it when it ends. "locked": another build runs; "error": it could not start.
  */
-export function buildSnapshotInBackground(w: SnapshotWhere, env: Record<string, string | undefined>, script: string): void {
+export function buildSnapshotInBackground(w: SnapshotWhere, env: Record<string, string | undefined>, script: string, deps: BackgroundDeps = realBackground()): "started" | "locked" | "error" {
+  let lock: string | undefined;
   try {
-    const f = snapshotFiles(w);
-    mkdirSync(f.dir, { recursive: true });
-    const lock = join(f.dir, `${f.key}.lock`);
-    try {
-      if (Date.now() - statSync(lock).mtimeMs < 5 * 60_000) return;
-    } catch {
-      // No lock.
-    }
-    writeFileSync(lock, String(process.pid));
-    const { spawn } = process.getBuiltinModule("node:child_process");
-    const child = spawn(w.execPath, [script, "snapshot", "build", "--quiet"], { detached: true, stdio: "ignore", env: { ...env, MESH_SNAPSHOT_LOCK: lock } });
-    child.on("error", () => rmSync(lock, { force: true }));
-    child.unref();
+    lock = takeSnapshotLock(snapshotFiles(w), deps.now(), deps.pid);
+    if (lock === undefined) return "locked";
+    const held = lock;
+    deps.spawn(w.execPath, [script, "snapshot", "build", "--quiet"], { ...env, MESH_SNAPSHOT_LOCK: held }, () => rmSync(held, { force: true }));
+    return "started";
   } catch {
     // The snapshot is only a speed-up.
+    if (lock !== undefined) rmSync(lock, { force: true });
+    return "error";
   }
+}
+
+/** What `mesh setup` did about the snapshot (RL-60). */
+export type SetupSnapshot =
+  | { kind: "off" } // MESH_TUI_SNAPSHOT=off: nothing touched
+  | { kind: "unavailable" } // run from source, or a Node or platform without process.execve: nothing touched
+  | { kind: "ready"; pruned: number } // already built for this mesh and Node
+  | { kind: "started"; pruned: number } // a background build was started
+  | { kind: "building"; pruned: number } // another build holds the lock
+  | { kind: "error"; pruned: number; error: string }; // could not start a build (setup goes on)
+
+/**
+ * RL-60: `mesh setup` (and so `mesh upgrade`, whose last step runs the new mesh's setup) prepares the
+ * TUI startup snapshot: it removes the snapshots of other mesh (and Node) versions from the cache folder
+ * and, when the one for this mesh and Node is missing, stale or failed, starts its build in the
+ * background (detached; the same build and lock as a first TUI start). Never throws.
+ */
+export function snapshotAtSetup(w: SnapshotWhere, env: Record<string, string | undefined>, script: string, hasExecve: boolean, deps: BackgroundDeps = realBackground()): SetupSnapshot {
+  try {
+    const st = snapshotState(w, env, hasExecve, deps.now());
+    if (st.kind === "off" || st.kind === "unavailable") return st;
+    const pruned = pruneOthers(snapshotFiles(w));
+    if (st.kind === "ready") return { kind: "ready", pruned };
+    const r = buildSnapshotInBackground(w, env, script, deps);
+    if (r === "error") return { kind: "error", pruned, error: "could not start the build" };
+    return { kind: r === "started" ? "started" : "building", pruned };
+  } catch (e) {
+    return { kind: "error", pruned: 0, error: (e as Error).message };
+  }
+}
+
+/** The line `mesh setup` prints for its snapshot step, or "" for none. */
+export function setupSnapshotLine(r: SetupSnapshot): string {
+  const old = "pruned" in r && r.pruned > 0 ? ` Removed ${r.pruned} file(s) of other versions.` : "";
+  if (r.kind === "started") return `Building the TUI startup snapshot in the background (mesh snapshot shows it; MESH_TUI_SNAPSHOT=off turns it off).${old}`;
+  if (r.kind === "building") return `The TUI startup snapshot is being built (mesh snapshot shows it).${old}`;
+  if (r.kind === "ready") return old ? `TUI startup snapshot ready.${old}` : "";
+  if (r.kind === "error") return `warning: the TUI startup snapshot was not built (${r.error}); the TUI builds it on its first start.`;
+  return "";
 }
 
 /** The snapshot facts of the running process. */

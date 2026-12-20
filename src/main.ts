@@ -227,7 +227,7 @@ const snapshot: Command = {
   summary: "the TUI startup snapshot of this machine (status | build | clear); MESH_TUI_SNAPSHOT=off turns it off",
   help: [
     "usage: mesh snapshot          where the snapshot is and whether it is used",
-    "       mesh snapshot build    build it now (mesh also builds it in the background on the first TUI start)",
+    "       mesh snapshot build    build it now (mesh setup, mesh upgrade and the first TUI start build it in the background)",
     "       mesh snapshot clear    remove it (and those of other versions)",
     "",
     "The TUI (plain `mesh`, `mesh tui`) and `mesh jump` start from a V8 startup snapshot of the CLI, built on",
@@ -259,7 +259,7 @@ const snapshot: Command = {
     const text: Record<typeof s.kind, string> = {
       off: "off (MESH_TUI_SNAPSHOT=off)",
       unavailable: hasExecve ? `not available (no ${f.bundle}: mesh runs from source)` : "not available (this Node has no process.execve)",
-      missing: "not built yet (the next TUI start builds it in the background, or: mesh snapshot build)",
+      missing: "not built yet (mesh setup or the next TUI start builds it in the background, or: mesh snapshot build)",
       stale: "out of date (the next TUI start rebuilds it in the background, or: mesh snapshot build)",
       failed: `the last build failed${s.kind === "failed" ? ` (${s.error})` : ""}; retry with: mesh snapshot build`,
       ready: "ready: the TUI and mesh jump start from it",

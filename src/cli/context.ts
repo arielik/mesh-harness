@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import type { Runner } from "../claude/index.ts";
+import type { BackgroundDeps } from "./snapshot.ts";
 import { DaemonConfig, resolvePaths, writeFileAtomic, type MeshPaths } from "../protocol/index.ts";
 
 export interface Io {
@@ -95,4 +96,6 @@ export interface CliEnv {
   version: string;
   /** RL-43: the wait of a status read from the daemon (tests set it; the binary does not). */
   daemonReadTimeoutMs?: number;
+  /** RL-60: how `mesh setup` starts the snapshot build, and whether this Node has process.execve (tests set it). */
+  snapshot?: { deps: BackgroundDeps; hasExecve: boolean };
 }
