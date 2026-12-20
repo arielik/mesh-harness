@@ -8,8 +8,22 @@ import { connect } from "node:net";
 import { KEY_HEADER } from "../protocol/paths.ts";
 
 export class DaemonUnreachable extends Error {
+  constructor(port: number, message?: string) {
+    super(message ?? `the mesh daemon is not running on 127.0.0.1:${port}. Start it with: mesh up`);
+  }
+}
+
+/** RL-61: the text of a reply the daemon cut off (its connection closed before the body was complete). */
+export const CUT_OFF_TEXT = "the mesh daemon closed the connection before its reply ended";
+
+/**
+ * RL-61: a lost connection in the middle of a reply (the content-length not reached, or a chunked body
+ * without its last chunk). A DaemonUnreachable, so callers treat it as any other connection error (same
+ * exit code); its own text says what happened.
+ */
+export class DaemonConnectionLost extends DaemonUnreachable {
   constructor(port: number) {
-    super(`the mesh daemon is not running on 127.0.0.1:${port}. Start it with: mesh up`);
+    super(port, CUT_OFF_TEXT);
   }
 }
 
@@ -46,15 +60,23 @@ export interface DaemonAddress {
   key: string;
 }
 
-/** One HTTP answer: its status and, when the whole body arrived, the body (else undefined). */
+/** One HTTP answer: its status and its whole body. */
 export interface RawReply {
   status: number;
-  body: Buffer | undefined;
+  body: Buffer;
 }
 
 /** Thrown by `localRequest` when its wait passed; `name` is "TimeoutError" as for AbortSignal.timeout. */
 class RequestTimeout extends Error {
   override name = "TimeoutError";
+}
+
+/** RL-61: thrown by `localRequest` when the connection closed after the head, before the body was complete. */
+export class ReplyCutOff extends Error {
+  override name = "ReplyCutOff";
+  constructor() {
+    super(CUT_OFF_TEXT);
+  }
 }
 
 const HEAD_END = "\r\n\r\n";
@@ -81,8 +103,9 @@ export function dechunk(buf: Buffer): Buffer | undefined {
 /**
  * One HTTP/1.1 request to 127.0.0.1:`port`. Rejects with an error named "TimeoutError" once `timeoutMs`
  * has passed (connecting, sending or reading), and with another error when the connection fails or
- * closes before the answer's head arrived. After the head, a connection that breaks resolves with
- * `body: undefined` (the caller reads that as a body that is not JSON).
+ * closes before the answer's head arrived. RL-61: after the head, a connection that breaks before the
+ * body is complete (content-length not reached, a chunked body without its last chunk) rejects with
+ * ReplyCutOff; a body with neither a length nor chunks is everything before the close.
  */
 export function localRequest(port: number, method: string, path: string, headers: Record<string, string>, payload: string | undefined, timeoutMs: number): Promise<RawReply> {
   return new Promise<RawReply>((resolve, reject) => {
@@ -138,6 +161,7 @@ export function localRequest(port: number, method: string, path: string, headers
       if (status === undefined) return finish(() => reject(new Error("the connection closed before an answer")));
       // With neither a length nor chunks, the body is everything before the close.
       const whole = complete(true);
+      if (whole === undefined) return finish(() => reject(new ReplyCutOff()));
       finish(() => resolve({ status: status as number, body: whole }));
     };
     socket.on("connect", () => {
@@ -185,7 +209,8 @@ export function localRequest(port: number, method: string, path: string, headers
 /**
  * One call to the local daemon API, as DaemonClient makes it: the key header and a JSON body; the answer
  * read as JSON (`{}` when it is not JSON). A timeout is DaemonTimeout, no connection DaemonUnreachable,
- * a status outside 200-299 DaemonHttpError with the daemon's `error` text.
+ * a status outside 200-299 DaemonHttpError with the daemon's `error` text. RL-61: a reply cut off
+ * before its body ended is DaemonConnectionLost (a DaemonUnreachable).
  */
 export async function daemonCall(daemon: DaemonAddress, method: string, path: string, body?: unknown, timeoutMs = CALL_TIMEOUT_MS): Promise<unknown> {
   let reply: RawReply;
@@ -194,12 +219,13 @@ export async function daemonCall(daemon: DaemonAddress, method: string, path: st
   } catch (e) {
     // RL-43: a timeout is a daemon that runs and does not answer; anything else is no daemon.
     if (e instanceof Error && e.name === "TimeoutError") throw new DaemonTimeout(timeoutMs);
+    if (e instanceof ReplyCutOff) throw new DaemonConnectionLost(daemon.port);
     throw new DaemonUnreachable(daemon.port);
   }
   let json: { error?: string };
   try {
     // As Response.json(): UTF-8, a leading byte order mark dropped.
-    const text = (reply.body ?? Buffer.alloc(0)).toString("utf8");
+    const text = reply.body.toString("utf8");
     json = JSON.parse(text.startsWith(BOM) ? text.slice(1) : text) as { error?: string };
   } catch {
     json = {};

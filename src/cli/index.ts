@@ -1,5 +1,5 @@
 // Command-line entry: command table, TUI (plan §9).
-export { DaemonClient, DaemonHttpError, DaemonTimeout, DaemonUnreachable, updateCheckOffReason, type DaemonStatus } from "./client.ts";
+export { DaemonClient, DaemonConnectionLost, DaemonHttpError, DaemonTimeout, DaemonUnreachable, updateCheckOffReason, type DaemonStatus } from "./client.ts";
 export { dispatch, usage, webRootFor, type Command } from "./commands.ts";
 export { loadConfig, NotSetUp, parseArgs, paths, stdio, type Io } from "./context.ts";
 export { exitQuietlyOnClosedPipe } from "./pipes.ts";
