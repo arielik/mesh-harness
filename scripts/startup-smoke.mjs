@@ -4,8 +4,15 @@
 // 2. Module-load probe: `mesh ls` loads no chunk holding the hub, the daemon, the store, the MCP SDK or
 //    OIDC (chunks are recognised by the source comments the bundler writes in them).
 // 3. The TUI startup snapshot builds with this Node and starts (`mesh snapshot build`, then the check).
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// 4. RL-60: `mesh ls` against a fake daemon (a child process on 127.0.0.1, never the user's) lists its
+//    sessions, loads no zod, protocol schemas or fetch client, and its median of 10 is under the budget:
+//    80 ms, or twice the `--version` median of step 1 on a slower machine, whichever is larger
+//    (MESH_SMOKE_LS_MS sets it). Why: the lean `mesh ls` is the `--version` start plus one small file
+//    read, one loopback request and the list code, about 10 ms more (45 ms against 35 ms on the machine
+//    that set it); before RL-60 it was about 4.5 times `--version` (158 ms), so either bound fails a
+//    return to loading the CLI chunk, zod or fetch.
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import module from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +25,7 @@ const env = { ...process.env, MESH_CONFIG_DIR: join(dir, "config"), MESH_STATE_D
 delete env.TMUX;
 const budgetMs = Number(process.env.MESH_SMOKE_VERSION_MS ?? 400);
 let failed = 0;
+let fake;
 const check = (ok, what) => {
   console.log(`${ok ? "ok  " : "FAIL"} ${what}`);
   if (!ok) failed++;
@@ -58,7 +66,48 @@ try {
   check(b.status === 0, `mesh snapshot build: ${(b.stdout + b.stderr).trim()}`);
   const s = spawnSync(process.execPath, [main, "snapshot"], { env, encoding: "utf8" });
   check(/ready/.test(s.stdout), `mesh snapshot reports ready`);
+
+  // 4
+  const key = "k".repeat(32);
+  const now = Date.now();
+  const sessions = Array.from({ length: 12 }, (_, i) => ({ sid: `smoke-${i}`, claudeSessionIds: [`c${i}`], cwd: `/tmp/smoke/repo${i}`, kind: "interactive", name: `smoke-${i}`, state: i % 3 === 0 ? "working" : "idle", quiet: false, startedAt: now - 3_600_000, lastEventAt: now - i * 60_000, turns: i, humanPrompts: i, seenByReconciler: true }));
+  const daemonCode = `const key = ${JSON.stringify(key)}; const body = ${JSON.stringify(JSON.stringify({ sessions, messages: [] }))};
+require("node:http").createServer((req, res) => { const ok = req.headers["x-mesh-key"] === key && req.url === "/local/sessions"; res.writeHead(ok ? 200 : 401, { "content-type": "application/json" }); res.end(ok ? body : '{"error":"unauthorized"}'); })
+  .listen(0, "127.0.0.1", function () { process.stdout.write("PORT " + this.address().port + "\\n"); });`;
+  fake = spawn(process.execPath, ["-e", daemonCode], { stdio: ["ignore", "pipe", "inherit"] });
+  const port = await new Promise((done, fail) => {
+    let text = "";
+    fake.stdout.on("data", (d) => {
+      text += d;
+      const m = /PORT (\d+)/.exec(text);
+      if (m) done(Number(m[1]));
+    });
+    fake.on("exit", (code) => fail(new Error(`the fake daemon exited (${code})`)));
+  });
+  mkdirSync(env.MESH_CONFIG_DIR, { recursive: true });
+  writeFileSync(join(env.MESH_CONFIG_DIR, "daemon.json"), JSON.stringify({ port, key }));
+  const lsTimes = [];
+  let ls;
+  for (let i = 0; i < 11; i++) {
+    const t = performance.now();
+    ls = spawnSync(process.execPath, [main, "ls"], { env, encoding: "utf8" });
+    if (i > 0) lsTimes.push(performance.now() - t);
+  }
+  check(ls.status === 0 && ls.stdout.trim().split("\n").length === sessions.length && ls.stdout.includes("smoke-0"), `mesh ls lists the fake daemon's ${sessions.length} sessions${ls.status === 0 ? "" : ` (${ls.status}: ${ls.stderr.trim()})`}`);
+  lsTimes.sort((a, b) => a - b);
+  const lsP50 = lsTimes[Math.floor(lsTimes.length / 2)];
+  const lsBudget = Number(process.env.MESH_SMOKE_LS_MS ?? Math.max(80, 2 * p50));
+  check(lsP50 < lsBudget, `mesh ls median ${lsP50.toFixed(0)} ms < ${lsBudget.toFixed(0)} ms (--version median ${p50.toFixed(0)} ms)`);
+  if (typeof module.registerHooks === "function") {
+    const r = spawnSync(process.execPath, ["--import", pathToFileURL(join(dir, "probe.mjs")).href, main, "ls"], { env, encoding: "utf8" });
+    const line = r.stderr.split("\n").find((l) => l.startsWith("MESH_LOADED ")) ?? "MESH_LOADED []";
+    const files = JSON.parse(line.slice(12)).filter((u) => u.startsWith("file:")).map((u) => fileURLToPath(u));
+    const lean = /^\/\/ (?:\S*node_modules\/\.pnpm\/zod@|src\/protocol\/(?:index|session|config)\.ts|src\/cli\/(?:client|mesh-commands|context)\.ts|src\/cli\/tui\/(?:render|tui)\.ts)/m;
+    const bad = files.filter((f) => lean.test(readFileSync(f, "utf8"))).map((f) => f.slice(root.length + 1));
+    check(r.status === 0 && files.length > 1 && bad.length === 0, `mesh ls (set up) loads ${files.length} files, none with zod, the protocol schemas, the fetch client or the CLI chunk${bad.length ? ` (loaded: ${bad.join(", ")})` : ""}`);
+  }
 } finally {
+  fake?.kill();
   rmSync(dir, { recursive: true, force: true });
 }
 process.exit(failed ? 1 : 0);

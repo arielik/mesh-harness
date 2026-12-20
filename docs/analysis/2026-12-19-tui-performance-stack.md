@@ -338,3 +338,61 @@ Events that bring the date forward:
 - The list must show thousands of rows with live text, or inline images become a requirement.
 - tmux 4.0 ships the kitty keyboard protocol (planned, per the maintainer on 2026-12-19): revisit key input only.
 - The memory of per-session `mesh mcp` processes becomes a complaint: evaluate one MCP endpoint served by the daemon over HTTP (size L), which removes most of the 1.3 GB per user and is independent of the TUI stack.
+
+## 10. Update 2026-12-20: `mesh ls` made lean (RL-60, 0.1.81)
+
+**Method.** Built package (`dist/main.mjs`), Node 24.22.2, Linux, against a fake daemon (a child process on
+127.0.0.1 serving 12 sessions, own temp config, state and cache folders; never the user's daemon). Median of
+10 runs after one warm-up (compile cache warm), same machine, same minute, before = the RL-59 build
+(7980927), after = feat/rl60-ls. One `--cpu-prof` run (100 µs sampling) of each `mesh ls`.
+
+| Command | Before (median, min-max) | After (median, min-max) |
+|---|---|---|
+| `mesh --version` | 36 ms (33-42) | 36 ms (31-41) |
+| `mesh ls` | 160 ms (155-176) | 47 ms (41-52) |
+| `mesh ls --json` | 160 ms (153-166) | 84 ms (80-88) |
+
+**Where the 160 ms went** (profile, self time of 170 ms in-process): zod and building every protocol schema
+53 ms (zod 44, the protocol chunk 9), undici (the first `fetch`) 23 ms, compiling the CLI chunk 13 ms,
+internal module loading 16 ms, GC 10 ms. `mesh ls` loaded the whole CLI chunk (`mesh-commands.ts`: every
+command, the TUI, the renderer) because `src/main.ts` built the full command list for it, and
+`cli/context.ts` (imported by main for every command) pulled `protocol/index.ts`, so zod and all schemas.
+Measured separately: `node:http` costs about as much as `fetch` to load (26 ms against 28 ms; its
+`_http_*` modules), `node:net` about 2 ms.
+
+**What changed.**
+
+- `src/main.ts` loads only `src/cli/ls-command.ts` for `mesh ls` (as it does `up`, `hub`, `mcp`), and the
+  lean half of the CLI context (`src/cli/cli-env.ts`: `stdio`, `paths`, `parseArgs`, `CliEnv`) for every
+  command; `context.ts` re-exports it and keeps `loadConfig`.
+- `src/cli/daemon-call.ts`: one HTTP/1.1 request over `node:net` (`connection: close`; content-length and
+  chunked bodies), the same key header, waits and error texts (`DaemonUnreachable`, `DaemonTimeout`,
+  `DaemonHttpError` now live here; `client.ts` re-exports them). `DaemonClient` itself stays on `fetch`:
+  dozens of tests stub `fetch` to see and shape its calls, and every other command loads the CLI chunk
+  anyway. The TUI's `events()` stream is unchanged.
+- No zod on the plain path: daemon.json is read for `port` and `key` (the same bounds as `DaemonConfig`),
+  and the reply is checked field by field for what the list reads (`leanSessions`, tested against the
+  schema's enums, required fields and wrong values). Anything odd goes through `loadConfig` and
+  `SessionsResponse.parse`, so the errors are the old ones. `--json` and `--columns` always parse with the
+  schema (from `protocol/session.ts` only: 84 ms, not 160), so `--json` prints exactly what it printed.
+- Pure helpers moved out of zod-holding files: `protocol/paths.ts` (`resolvePaths`, `KEY_HEADER`),
+  `core/seconds.ts` (`secondsText`), `cli/tui/order.ts` (`groupOf`, `ordered`, `since`); the old files
+  re-export them.
+
+**Differences on purpose.** A daemon.json field that `mesh ls` does not use but `DaemonConfig` refuses (say
+`notify: "loud"`), or a reply field the plain list does not read with the wrong type (say `turns: "x"`),
+no longer makes plain `mesh ls` fail: it lists. `--json` and `--columns` still fail on the second; every
+other command still fails on the first. Compared by hand against the old build for: plain, `--json`,
+`-o …`, `--columns` with no list, chunked reply, a refused enum value, empty, a 500 with text, wrong key,
+no daemon, not set up, a hanging daemon (5 s timeout text), `--help`: output and exit code identical.
+
+**Kept by.** `scripts/startup-smoke.mjs` step 4: `mesh ls` against a fake daemon lists its sessions,
+loads no zod, protocol schema, fetch client or CLI chunk, and its median of 10 is under 80 ms or twice the
+`--version` median, whichever is larger (MESH_SMOKE_LS_MS overrides): the lean path is `--version` plus
+about 10 ms; the old one was 4.5 times `--version`. `test/startup-wp2.test.ts`
+(`test_RL60_ls_loads_no_zod_schemas_fetch_client_renderer_or_cli_chunk`) checks the same from source, and
+`test/rl60-ls.test.ts` holds the behaviour.
+
+**Left.** Every other CLI command still loads the CLI chunk and zod, as `mesh ls` did before. The next step,
+if wanted: the same lean entry for other commands that make one local daemon call (`mesh say`, `mesh
+next`), or schemas built on first use across `protocol/` (a larger change).

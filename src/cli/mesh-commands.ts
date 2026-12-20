@@ -29,17 +29,19 @@ import {
   uninstallMcp,
   uninstallSettingsFile,
 } from "../claude/index.ts";
-import { findSession, needsLabel, sessionLabel } from "../core/index.ts";
+import { findSession } from "../core/index.ts";
 import { installPlugin, opencodeSupported, opencodeVersion, pluginStatus, uninstallPlugin, type PluginOptions } from "../opencode/index.ts";
 import { bindReturnKey, hasSession, newSession, newWindow, paneSocket, serverFromEnv, tmuxVersion, type TmuxServer } from "../mux/index.ts";
 import { MESH_AIDE_TEXT } from "../core/aide-text.ts";
 import { aideConfigReason, aideFolderInState, aideKeyText, AideConfig, compareSemver, HOOKS_VERSION, MESH_DEBRIEF_SKILL, MESH_SKILL, MIN_OPENCODE_VERSION, OPENCODE_PLUGIN_VERSION, parseAccept, parseLabels, ShareLevel, type DaemonConfig, type NotifyMode, type GoalDetail, type MessageResult, type Session, type Step, type UpdateCheckOffReason } from "../protocol/index.ts";
 import { aideRow, proposalRows } from "./aide-commands.ts";
 import { DaemonClient } from "./client.ts";
+import { lsCommand } from "./ls-command.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, newConfig, parseArgs, saveConfig, type CliEnv } from "./context.ts";
 
 export type { CliEnv } from "./context.ts";
+export { lsCommand };
 import { HubClient, loadCredentials } from "./hub-client.ts";
 import { hubCommands } from "./hub-commands.ts";
 import { statusCommands } from "./status-commands.ts";
@@ -55,7 +57,7 @@ import { notATopic } from "./machine-commands.ts";
 import { COLUMN_KEYS, loadColumns, parseColumns, saveColumns, type ColumnKey } from "./tui/columns.ts";
 import { layoutFor, LAYOUTS, loadSettings, saveSettings, type Layout } from "./tui/settings.ts";
 import { ESCAPE_TIME_MAX_MS, escapeTimeHint, escapeTimeText, tmuxEscapeTime } from "./tui/keys.ts";
-import { age, groupOf, labelsLine, ordered, since, table } from "./tui/render.ts";
+import { labelsLine } from "./tui/render.ts";
 import { jump, runTui } from "./tui/tui.ts";
 import { JUMP_USAGE, jumpNext } from "./jump-next.ts";
 import { markSeenFile } from "../core/seen.ts";
@@ -617,53 +619,6 @@ export function doctorCommand(c: CliEnv): Command {
         }
       }
       return failed ? 1 : 0;
-    },
-  };
-}
-
-function line(s: Session, now: number, aide: readonly string[] = []): string {
-  const g = groupOf(s);
-  const what =
-    s.suspended && s.state !== "ended" ? `suspended (Ctrl+Z)${s.pane ? ` in ${s.pane}` : ""}: fg in its shell to resume` : g === "NEEDS YOU" ? needsLabel(s) : g === "IDLE" && s.lastMessage ? `done: ${s.lastMessage}` : g.toLowerCase();
-  const ago = age(since(s, now));
-  // RL-44 REQ-AD-9: the aide is marked as OpenCode is.
-  const label = s.agent === "opencode" ? `${sessionLabel(s)} [oc]` : aide.includes(s.sid) ? `${sessionLabel(s)} [aide]` : sessionLabel(s);
-  return `${label.padEnd(24)} ${(s.step ?? "-").padEnd(14)} ${s.state.padEnd(9)} ${ago.padStart(4)}  ${s.pane ?? s.bgId ?? "-"}  ${what}`;
-}
-
-export function lsCommand(c: CliEnv): Command {
-  return {
-    name: "ls",
-    help: `usage: mesh ls [--json] [--columns|-o name,repo,…]\n  columns: ${COLUMN_KEYS.join(", ")}`,
-    summary: "list your agent sessions (--json, --columns name,repo,ctx,…); [oc] marks OpenCode, [aide] the aide",
-    async run(args) {
-      const a = parseArgs(args.map((x) => (x === "-o" ? "--columns" : x)), ["columns"]);
-      let keys: ColumnKey[] | undefined;
-      if (a.has("columns")) {
-        const spec = a.str("columns");
-        try {
-          if (spec === undefined || spec.startsWith("-")) throw new Error(`--columns needs a list; columns: ${COLUMN_KEYS.join(", ")}`);
-          keys = parseColumns(spec);
-        } catch (e) {
-          c.io.err(`mesh: ${e instanceof Error ? e.message : String(e)}`);
-          return 2;
-        }
-      }
-      const data = await client(c).sessions();
-      if (a.has("json")) {
-        c.io.out(JSON.stringify(data, null, 2));
-        return 0;
-      }
-      if (keys) {
-        if (data.sessions.length === 0) c.io.out("No sessions.");
-        else for (const l of table(data.sessions, data.messages, keys, { now: Date.now(), home: c.env.HOME })) c.io.out(l);
-        return 0;
-      }
-      const now = Date.now();
-      const list = ordered(data.sessions);
-      if (list.length === 0) c.io.out("No sessions.");
-      for (const s of list) c.io.out(line(s, now, data.aide));
-      return 0;
     },
   };
 }

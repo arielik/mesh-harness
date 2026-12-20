@@ -165,10 +165,7 @@ export function parseSince(s: string, now: number): number | undefined {
   return Number.isNaN(t) ? undefined : t;
 }
 
-/** Whole seconds of `ms`, rounded up, at least 1. */
-export function secondsText(ms: number): string {
-  return String(Math.max(1, Math.ceil(ms / 1000)));
-}
+export { secondsText } from "./seconds.ts";
 
 // ---------- Terms: repo matches ----------
 

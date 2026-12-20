@@ -1,23 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { CALL_TIMEOUT_MS, DaemonHttpError, DaemonTimeout, DaemonUnreachable } from "./daemon-call.ts";
 import { HelloEvent, LOCAL_EVENT_TYPES, type LocalEvent } from "../protocol/local-events.ts";
-import { secondsText } from "../core/aide-views.ts";
 import type { ActivityFeedView, PreviewView } from "../protocol/views.ts";
 import type { ActRefusal, ActReply, Attention, AttentionAct } from "../protocol/index.ts";
 import { KEY_HEADER, Proposal, SayResponse, type RunActivityView, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult, type TurnOrigin, type RestartCode } from "../protocol/index.ts";
 
-export class DaemonUnreachable extends Error {
-  constructor(port: number) {
-    super(`the mesh daemon is not running on 127.0.0.1:${port}. Start it with: mesh up`);
-  }
-}
-
-/** RL-43: the daemon took the connection but did not answer in time (it is running; it is not "not running"). */
-export class DaemonTimeout extends Error {
-  constructor(ms: number) {
-    super(`the mesh daemon did not answer within ${secondsText(ms)} s`);
-  }
-}
+// RL-60: the error classes live with the request code (daemon-call.ts, no zod); every caller keeps importing them from here.
+export { DaemonHttpError, DaemonTimeout, DaemonUnreachable } from "./daemon-call.ts";
 
 /** RL-43: the reply of `GET /local/read/:view` (REQ-SR-2). */
 export interface ReadReply {
@@ -31,7 +21,6 @@ export interface ReadReply {
 
 /** RL-43: the default wait of `DaemonClient.read`, longer than the daemon's read deadline (20 s). */
 export const READ_TIMEOUT_MS = 30_000;
-const CALL_TIMEOUT_MS = 5_000;
 /** RL-46 REQ-TP-1: the wait of `proposalDecide`. */
 const DECIDE_TIMEOUT_MS = 30_000;
 /** RL-48 REQ-PIN-10: the wait of `aideMove` and `aideRelease` (the daemon waits for the hub up to 10 s). */
@@ -44,18 +33,10 @@ export const AIDE_STATE_TIMEOUT_MS = 150_000;
 
 const isTimeout = (e: unknown): boolean => e instanceof Error && (e.name === "TimeoutError" || (e.cause instanceof Error && e.cause.name === "TimeoutError"));
 
-/** The daemon answered with an error status (the message is its `error`; `body` the whole answer). */
-export class DaemonHttpError extends Error {
-  status: number;
-  body: Record<string, unknown>;
-  constructor(status: number, message: string, body: Record<string, unknown>) {
-    super(message);
-    this.status = status;
-    this.body = body;
-  }
-}
-
-/** HTTP client for the local daemon API (plan §6.1). */
+/**
+ * HTTP client for the local daemon API (plan §6.1). It stays on fetch (the tests stub fetch to see and shape
+ * its calls); `mesh ls` makes its one call with `daemonCall` (daemon-call.ts), which keeps these error texts.
+ */
 export class DaemonClient {
   private base: string;
   private key: string;
