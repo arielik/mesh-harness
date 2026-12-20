@@ -85,3 +85,4 @@ release/0.1.79 (merge it before the version commit). The RL-58 names in tests, c
 - feat/rl60-snap (agent ab3e87410d358a92d): setup and upgrade build the startup snapshot, old blobs removed.
 - Then: merge, review, full check, v0.1.81, push main + tag, hub deploy (close-step is daemon-side, but the hub moves so the update gate offers 0.1.81), upgrade both daemons.
 - 2026-12-20 01:03: all RL-60 branches merged plus review fixes (feat/rl60-fix); v0.1.81 committed and tagged locally; full check green (5080 tests, smoke 8/8). Next: push main + v0.1.81, hub deploy, daemon upgrades.
+- 2026-12-20 02:29: shipped. main 07a7a51 + tag v0.1.81 (release ok), hub DEPLOY-287 (vpc-infra-deploy edf07e58) /healthz 0.1.81, ghost2 and ghost daemons on 0.1.81. Live: mesh ls 40-50 ms, snapshot built by upgrade, FOR YOU "10 for you (1 older)".
