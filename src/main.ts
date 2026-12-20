@@ -41,10 +41,20 @@ const script = (): string => {
 };
 const where = () => snapshotWhere(pkg.version, script(), meshCacheDir(process.env, homedir()));
 
+/**
+ * RL-61: the commands with a lean path (src/cli/lean-commands.ts LEAN_COMMANDS; test_RL61_lean_* keeps the two
+ * lists equal). For them src/main.ts loads that file alone; it hands back to the full command for what it
+ * does not handle.
+ */
+const LEAN_COMMANDS = new Set(["say", "status", "jump", "attention", "questions", "stuck", "runs", "health", "debriefs", "changes", "audit"]);
+const leanFirst = name !== undefined && LEAN_COMMANDS.has(name);
+
 // RL-59 WP2 (A+): the TUI and `mesh jump` start from this machine's startup snapshot when there is one
 // for this mesh and Node: this process is replaced by one started from the snapshot, which has the
 // whole CLI loaded already. Missing: run as before and build it in the background for next time.
-if (startsFromSnapshot(argv)) {
+// RL-61: `mesh jump` tries its lean path first (about 50 ms against 140 ms from the snapshot) and comes
+// here only when that hands back.
+function startFromSnapshot(): void {
   const execve = (process as { execve?: (file: string, args: string[], env: NodeJS.ProcessEnv) => never }).execve;
   const w = where();
   const state = snapshotState(w, process.env, typeof execve === "function");
@@ -61,6 +71,7 @@ if (startsFromSnapshot(argv)) {
     buildSnapshotInBackground(w, process.env, script());
   }
 }
+if (startsFromSnapshot(argv) && !leanFirst) startFromSnapshot();
 
 // Every module loaded from here on is compiled once and then read from the cache (the built package only:
 // a run from source, as in the tests, leaves the user's cache folder alone).
@@ -269,13 +280,24 @@ const snapshot: Command = {
   },
 };
 
-// `mesh up`, `mesh hub` and `mesh mcp` need nothing of the CLI chunk; RL-60: `mesh ls` loads only its own lean
-// file. Every other command (and the list of commands) loads the CLI chunk.
-const own = name === "ls" ? (await import("./cli/ls-command.ts")).lsCommand(env) : [up, hub, mcp, snapshot].find((c) => c.name === name);
-const commands: Command[] = own ? [own] : [up, hub, mcp, snapshot, ...(await import("./cli/mesh-commands.ts")).meshCommands(env)];
+/** RL-61: the lean path of a command of LEAN_COMMANDS: its exit code, or undefined to run the full command. */
+async function lean(): Promise<number | undefined> {
+  if (!leanFirst) return undefined;
+  const code = await (await import("./cli/lean-commands.ts")).runLean(name as string, argv.slice(1), env);
+  if (code === undefined && startsFromSnapshot(argv)) startFromSnapshot();
+  return code;
+}
 
 try {
-  process.exitCode = await dispatch(argv, commands, pkg.version, (s) => stdio.out(s));
+  const leanCode = await lean();
+  if (leanCode !== undefined) process.exitCode = leanCode;
+  else {
+    // `mesh up`, `mesh hub` and `mesh mcp` need nothing of the CLI chunk; RL-60: `mesh ls` loads only its own lean
+    // file. Every other command (and the list of commands) loads the CLI chunk.
+    const own = name === "ls" ? (await import("./cli/ls-command.ts")).lsCommand(env) : [up, hub, mcp, snapshot].find((c) => c.name === name);
+    const commands: Command[] = own ? [own] : [up, hub, mcp, snapshot, ...(await import("./cli/mesh-commands.ts")).meshCommands(env)];
+    process.exitCode = await dispatch(argv, commands, pkg.version, (s) => stdio.out(s));
+  }
 } catch (e) {
   stdio.err(`mesh: ${e instanceof Error ? e.message : String(e)}`);
   process.exitCode = 1;

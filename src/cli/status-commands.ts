@@ -1,37 +1,13 @@
 // RL-43 REQ-SR-7: the eight status reads. Each reads `GET /local/read/<view>` of this machine's
 // daemon and prints its text, or with --json its json.
 
-import { jsonSafe, parseSince, type View } from "../core/aide-views.ts";
-import { DaemonClient, DaemonConnectionLost, DaemonHttpError, DaemonTimeout, DaemonUnreachable, type ReadReply } from "./client.ts";
+import { jsonSafe, parseSince } from "../core/aide-views.ts";
+import { DaemonClient, type ReadReply } from "./client.ts";
+import { NOT_RUNNING, printRead, readFailure, SPECS, type StatusSpec } from "./daemon-read.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, NotSetUp, parseArgs, type CliEnv } from "./context.ts";
 
-export const NOT_RUNNING = "mesh is not running here: mesh up";
-export const OLD_DAEMON = "the mesh daemon is older than this command; restart it: mesh upgrade --restart";
-const TEAM_FORBIDDEN = "the team form is for admins";
-
-interface StatusSpec {
-  name: View;
-  usage: string;
-  summary: string;
-  /** Flags that take a value. */
-  values: string[];
-  /** Flags without a value (besides --json). */
-  switches: string[];
-  /** Positional arguments it takes (0 or 1). */
-  positional: number;
-}
-
-const SPECS: StatusSpec[] = [
-  { name: "attention", usage: "usage: mesh attention [--team] [--json]", summary: "what waits on you (--team: on the team; admins)", values: [], switches: ["team"], positional: 0 },
-  { name: "questions", usage: "usage: mesh questions [--json]", summary: "open questions of agents", values: [], switches: [], positional: 0 },
-  { name: "stuck", usage: "usage: mesh stuck [--repo R] [--json]", summary: "stuck sessions and steps, and your parked, paused, failed and gate items", values: ["repo"], switches: [], positional: 0 },
-  { name: "runs", usage: "usage: mesh runs [--since D] [--json]", summary: "headless runs of this machine and of the hub", values: ["since"], switches: [], positional: 0 },
-  { name: "health", usage: "usage: mesh health [--json]", summary: "the health scorecard per pulse", values: [], switches: [], positional: 0 },
-  { name: "debriefs", usage: "usage: mesh debriefs [--json]", summary: "your debriefs", values: [], switches: [], positional: 0 },
-  { name: "changes", usage: "usage: mesh changes [--since D] [--json]", summary: "new agent, profile and preset versions", values: ["since"], switches: [], positional: 0 },
-  { name: "audit", usage: "usage: mesh audit [<pulse> | --repo R] [--json]", summary: "the newest fired slot of the review pulses: items and delta", values: ["repo"], switches: [], positional: 1 },
-];
+export { NOT_RUNNING, OLD_DAEMON } from "./daemon-read.ts";
 
 const HELP_MORE: Partial<Record<string, string>> = {
   runs: "  --since D   hub runs since a duration (30m, 4h, 7d) or an ISO time (2026-12-01T00:00Z)",
@@ -85,28 +61,9 @@ function statusCommand(c: CliEnv, s: StatusSpec): Command {
         c.io.err(readFailure(e));
         return 1;
       }
-      if (reply.offline && s.name !== "runs") {
-        c.io.err(reply.text);
-        return 1;
-      }
-      c.io.out(json ? jsonSafe(JSON.stringify(reply.json, null, 2)) : reply.text);
-      return 0;
+      return printRead(c.io, s.name, reply, () => (json ? jsonSafe(JSON.stringify(reply.json, null, 2)) : reply.text));
     },
   };
-}
-
-/** REQ-SR-7: what a failed read prints. */
-function readFailure(e: unknown): string {
-  if (e instanceof DaemonConnectionLost) return e.message;
-  if (e instanceof DaemonUnreachable) return NOT_RUNNING;
-  if (e instanceof DaemonTimeout) return e.message;
-  if (e instanceof DaemonHttpError) {
-    const code = e.body.code;
-    if (e.status === 403 && code === "team-forbidden") return TEAM_FORBIDDEN;
-    if (e.status === 404 && code === undefined) return OLD_DAEMON;
-    return e.message;
-  }
-  return e instanceof Error ? e.message : String(e);
 }
 
 /** The eight commands of REQ-SR-7. */

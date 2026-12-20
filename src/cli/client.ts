@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { CALL_TIMEOUT_MS, DaemonConnectionLost, DaemonHttpError, DaemonTimeout, DaemonUnreachable } from "./daemon-call.ts";
+import { attentionOf, READ_TIMEOUT_MS } from "./daemon-read.ts";
 import { HelloEvent, LOCAL_EVENT_TYPES, type LocalEvent } from "../protocol/local-events.ts";
 import type { ActivityFeedView, PreviewView } from "../protocol/views.ts";
 import type { ActRefusal, ActReply, Attention, AttentionAct } from "../protocol/index.ts";
@@ -19,8 +20,8 @@ export interface ReadReply {
   authored: string[];
 }
 
-/** RL-43: the default wait of `DaemonClient.read`, longer than the daemon's read deadline (20 s). */
-export const READ_TIMEOUT_MS = 30_000;
+/** RL-43: the default wait of `DaemonClient.read` (RL-61: defined in daemon-read.ts). */
+export { READ_TIMEOUT_MS } from "./daemon-read.ts";
 /** RL-46 REQ-TP-1: the wait of `proposalDecide`. */
 const DECIDE_TIMEOUT_MS = 30_000;
 /** RL-48 REQ-PIN-10: the wait of `aideMove` and `aideRelease` (the daemon waits for the hub up to 10 s). */
@@ -348,9 +349,7 @@ export class DaemonClient {
 
   /** The personal attention list (`GET /local/read/attention?format=json`); null when the hub is offline. */
   async attention(): Promise<Attention[] | null> {
-    const r = await this.read("attention", {}, "json");
-    const list = (r.json as { attention?: unknown } | undefined)?.attention;
-    return r.offline || !Array.isArray(list) ? null : (list as Attention[]);
+    return attentionOf(await this.read("attention", {}, "json"));
   }
 
   /**

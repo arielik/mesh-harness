@@ -99,6 +99,36 @@ describe.skipIf(!hasHooks)(`what each command loads (RL-59 WP2)${hasHooks ? "" :
     expect(offenders(files, [/node_modules\/.*\/zod\//, /^src\/protocol\/(index|session|config)\.ts$/, /^src\/cli\/(mesh-commands|client|context|commands-.*)\.ts$/, /^src\/cli\/tui\/(render|tui)\.ts$/, /^src\/core\/index\.ts$/])).toEqual([]);
   });
 
+  it("test_RL61_lean_commands_load_no_zod_schemas_fetch_client_renderer_or_cli_chunk", { timeout: 60_000 }, async () => {
+    // RL-61: say, status, the status reads and jump (and --next) against a fake daemon load lean-commands.ts and no CLI chunk.
+    const key = "k".repeat(32);
+    const now = Date.now();
+    const session = { sid: "s-1", claudeSessionIds: ["c1"], cwd: "/tmp/x", kind: "interactive", name: "one", state: "needs_you", needs: "permission", pane: "%1", quiet: false, startedAt: now, lastEventAt: now, turns: 1, humanPrompts: 1, seenByReconciler: true };
+    const server = createServer((req, res) => {
+      res.writeHead(req.headers["x-mesh-key"] === key ? 200 : 401, { "content-type": "application/json" });
+      const url = req.url ?? "";
+      if (url === "/local/sessions") return res.end(JSON.stringify({ sessions: [session], messages: [] }));
+      if (url === "/local/say") return res.end(JSON.stringify({ message: { id: 1, sid: "s-1", text: "hi", state: "delivered", createdAt: now }, sid: "s-1" }));
+      if (url === "/local/status") return res.end(JSON.stringify({ hub: "ok", mode: "team", outbox: 0, host: "box", hubUrl: "https://hub.invalid" }));
+      res.end(JSON.stringify({ view: "x", at: now, offline: false, text: "text", json: { attention: [] }, authored: [] }));
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const cfg = join(dir, "config", "daemon.json");
+    mkdirSync(join(dir, "config"), { recursive: true });
+    writeFileSync(cfg, JSON.stringify({ port: (server.address() as AddressInfo).port, key }));
+    const runs: Record<string, string[]> = {};
+    try {
+      for (const args of [["say", "one", "hi"], ["status"], ["attention"], ["questions"], ["jump", "one"], ["jump", "--next"]]) runs[args.join(" ")] = await loaded(args);
+    } finally {
+      rmSync(cfg, { force: true });
+      await new Promise((done) => server.close(done));
+    }
+    for (const [cmd, files] of Object.entries(runs)) {
+      expect(files, cmd).toContain("src/cli/lean-commands.ts");
+      expect(offenders(files, [/node_modules\/.*\/zod\//, /^src\/protocol\/(index|session|config|update)\.ts$/, /^src\/cli\/(mesh-commands|client|context|commands-.*|status-commands|ls-command)\.ts$/, /^src\/cli\/tui\/(render|tui|foryou)\.ts$/, /^src\/core\/index\.ts$/]), cmd).toEqual([]);
+    }
+  });
+
   it("the TUI command and its help load the same lean set", { timeout: 30_000 }, async () => {
     const files = await loaded(["tui", "--help"]);
     expect(offenders(files, NEVER_LOCAL)).toEqual([]);

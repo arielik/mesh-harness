@@ -1,18 +1,19 @@
 // RL-59 WP5: `mesh jump --next`: go to the pane of the next session that waits on you
 // (docs/analysis/2026-12-19-tui-redesign-v2.md, N1). The order is core/waiting.ts; the tmux key
 // (`prefix + J`, bound on the whole tmux server of the mesh session, see tui-tmux.ts) runs it with --from and --client.
+// RL-61: this file loads no zod, protocol schemas, fetch client or TUI: the lean `mesh jump --next`
+// (lean-commands.ts) passes its own `sessions` and `attention`; the defaults load DaemonClient when called.
 
 import { needsLabel } from "../core/session-state.ts";
 import { markSeenFile, readSeenFile } from "../core/seen.ts";
 import { NOTHING_WAITS, nextWaiting, waitingOrder, type WaitingEntry } from "../core/waiting.ts";
 import { displayMessage, jumpToPane, serverFromEnv, type TmuxOpts } from "../mux/index.ts";
 import type { Attention, Session } from "../protocol/index.ts";
-import { DaemonClient } from "./client.ts";
-import { type CliEnv, loadConfig, parseArgs } from "./context.ts";
-import { attachCommand } from "../claude/index.ts";
-import { attentionRows } from "./tui/foryou.ts";
-import { cleanLine, whoOf } from "./tui/render.ts";
-import { jump } from "./tui/tui.ts";
+import type { DaemonClient } from "./client.ts";
+import { type CliEnv, parseArgs } from "./cli-env.ts";
+import { attachCommand } from "../claude/background.ts";
+import { jump } from "./jump-pane.ts";
+import { cleanLine, whoOf } from "./tui/text.ts";
 
 export const JUMP_USAGE = "usage: mesh jump <session> | mesh jump --next [--from PANE] [--client NAME]";
 
@@ -73,13 +74,14 @@ export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNex
     return tmuxClient ? 0 : ok ? 0 : 1;
   };
   let sessions: readonly Session[];
-  let daemon: DaemonClient | undefined;
-  const client = () => (daemon ??= new DaemonClient(loadConfig(c.paths)));
+  let daemon: Promise<DaemonClient> | undefined;
+  const client = () =>
+    (daemon ??= Promise.all([import("./client.ts"), import("./context.ts")]).then(([{ DaemonClient }, { loadConfig }]) => new DaemonClient(loadConfig(c.paths))));
   // RL-59 T3: the FOR YOU tier from the attention list, read beside the sessions (at most ATTENTION_WAIT_MS).
   // With injected sessions and no attention (tests), no daemon is asked.
-  const attentionP = quickAttention(deps.attention ?? (deps.sessions ? async () => null : async () => client().attention()));
+  const attentionP = quickAttention(deps.attention ?? (deps.sessions ? async () => null : async () => (await client()).attention()));
   try {
-    sessions = deps.sessions ? await deps.sessions() : (await client().sessions()).sessions;
+    sessions = deps.sessions ? await deps.sessions() : (await (await client()).sessions()).sessions;
   } catch (e) {
     return say(false, `could not read the sessions: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -90,7 +92,9 @@ export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNex
   const stateDir = deps.stateDir ?? (c.paths as { stateDir?: string } | undefined)?.stateDir;
   const file = stateDir ? readSeenFile(stateDir) : undefined;
   const seen = file?.based ? file.map : undefined;
-  const forYou = attentionRows(await attentionP);
+  // RL-61: the FOR YOU code (and the TUI it lives with) is loaded only when the list has items.
+  const attention = await attentionP;
+  const forYou = attention && attention.length > 0 ? (await import("./tui/foryou.ts")).attentionRows(attention) : [];
   const list = waitingOrder({ sessions: reachable, seen, forYou });
   const here = from ? reachable.find((s) => s.pane === from)?.sid : undefined;
   const target = nextWaiting(list, here);

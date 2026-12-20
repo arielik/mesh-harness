@@ -4,53 +4,17 @@
 // `--columns`, go through the full schema (SessionsResponse), as before. test/startup-wp2.test.ts and
 // scripts/startup-smoke.mjs hold the line.
 
-import { readFileSync } from "node:fs";
 import { age } from "../core/fleet.ts";
 import { needsLabel, sessionLabel } from "../core/session-state.ts";
-import type { MeshPaths } from "../protocol/paths.ts";
 import type { Session, SessionsResponse } from "../protocol/index.ts";
 import { parseArgs, type CliEnv } from "./cli-env.ts";
 import type { Command } from "./commands.ts";
-import { daemonCall, type DaemonAddress } from "./daemon-call.ts";
+import { daemonCall } from "./daemon-call.ts";
+import { isBoolean, isNumber, isRepo, isString, leanDaemonAddress, leanSessionList, LEAN_ENUMS, oneOf, type Check } from "./lean-checks.ts";
 import { COLUMN_KEYS, parseColumns, type ColumnKey } from "./tui/columns.ts";
 import { groupOf, ordered, since } from "./tui/order.ts";
 
-/**
- * The port and key of daemon.json when they are what DaemonConfig accepts for them (the only fields
- * `mesh ls` uses); undefined for a missing, unreadable or odd file, which then goes through
- * `loadConfig` and fails (or not) exactly as before.
- */
-export function leanDaemonAddress(p: Pick<MeshPaths, "daemonConfig">): DaemonAddress | undefined {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(readFileSync(p.daemonConfig, "utf8"));
-  } catch {
-    return undefined;
-  }
-  if (typeof raw !== "object" || raw === null) return undefined;
-  const { port, key } = raw as { port?: unknown; key?: unknown };
-  if (typeof port !== "number" || !Number.isSafeInteger(port) || port < 1024 || port > 65535) return undefined;
-  if (typeof key !== "string" || key.length < 16) return undefined;
-  return { port, key };
-}
-
-/** The values of the enums of Session that the list reads (test_RL60_ls_* checks them against the schema). */
-export const LEAN_ENUMS = {
-  state: ["working", "needs_you", "idle", "stalled", "ended"],
-  needs: ["permission", "question", "dialog", "input"],
-  agent: ["claude", "opencode"],
-  role: ["aide"],
-} as const;
-
-type Check = (v: unknown) => boolean;
-const isString: Check = (v) => typeof v === "string";
-const isNumber: Check = (v) => typeof v === "number" && Number.isFinite(v);
-const isBoolean: Check = (v) => typeof v === "boolean";
-const oneOf =
-  (values: readonly string[]): Check =>
-  (v) =>
-    typeof v === "string" && values.includes(v);
-const isRepo: Check = (v) => typeof v === "object" && v !== null && isString((v as { id?: unknown }).id) && isString((v as { name?: unknown }).name);
+export { LEAN_ENUMS, leanDaemonAddress } from "./lean-checks.ts";
 
 /** Every Session field the list reads, whether the schema requires it, and its check (as the schema's). */
 export const LEAN_FIELDS: Readonly<Record<string, readonly [required: boolean, check: Check]>> = {
@@ -80,18 +44,7 @@ export const LEAN_FIELDS: Readonly<Record<string, readonly [required: boolean, c
  * read are not checked. Pure.
  */
 export function leanSessions(raw: unknown): Pick<SessionsResponse, "sessions" | "aide"> | undefined {
-  if (typeof raw !== "object" || raw === null) return undefined;
-  const { sessions, messages, aide } = raw as { sessions?: unknown; messages?: unknown; aide?: unknown };
-  if (!Array.isArray(sessions) || !Array.isArray(messages)) return undefined;
-  if (aide !== undefined && !(Array.isArray(aide) && aide.every(isString))) return undefined;
-  for (const s of sessions as unknown[]) {
-    if (typeof s !== "object" || s === null) return undefined;
-    for (const [field, [required, check]] of Object.entries(LEAN_FIELDS)) {
-      const v = (s as Record<string, unknown>)[field];
-      if (v === undefined ? required : !check(v)) return undefined;
-    }
-  }
-  return { sessions: sessions as Session[], ...(aide !== undefined ? { aide: aide as string[] } : {}) };
+  return leanSessionList(raw, LEAN_FIELDS);
 }
 
 /** One row of the plain list. */

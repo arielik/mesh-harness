@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { stripUnsafe } from "./unsafe-text.ts";
 
 // RL-44 REQ-PK-2, REQ-PK-3, REQ-PK-6 (docs/specs/RL-44.md): the pack format, its rules, its hash,
 // and the quoting of a pack result. Pure: the caller reads the folder and the files. Imports only
@@ -257,21 +258,7 @@ export function packHash(manifestText: string, aideText: string, tools: readonly
 
 // ---------- REQ-PK-6 quoting a pack result ----------
 
-/* eslint-disable no-control-regex -- these patterns match terminal controls on purpose */
-const CSI = /\x1b\[[0-?]*[ -/]*[@-~]/g;
-const OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
-const SPACE = /\r\n|[\t\n\r\u2028\u2029]/g;
-const DROP = /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
-/* eslint-enable no-control-regex */
-
-/**
- * The removal steps of RL-43 `clean`, in its order, with no cut: ANSI escape sequences, then a tab,
- * a line break, U+2028 and U+2029 become a space, then the other control characters and the hide
- * set go. `src/protocol` imports nothing of `src/core`, so this is its own copy.
- */
-export function stripUnsafe(s: string): string {
-  return s.replace(OSC, "").replace(CSI, "").replace(SPACE, " ").replace(DROP, "");
-}
+export { stripUnsafe } from "./unsafe-text.ts";
 
 const CUT_LINE = "> ... (cut)";
 

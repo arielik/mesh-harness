@@ -396,3 +396,95 @@ about 10 ms; the old one was 4.5 times `--version`. `test/startup-wp2.test.ts`
 **Left.** Every other CLI command still loads the CLI chunk and zod, as `mesh ls` did before. The next step,
 if wanted: the same lean entry for other commands that make one local daemon call (`mesh say`, `mesh
 next`), or schemas built on first use across `protocol/` (a larger change).
+
+## 11. Update 2026-12-20: the frequent one-call commands made lean (RL-61, 0.1.82)
+
+**Method.** As in section 10: built package (`dist/main.mjs`), Node 24.22.2, Linux, a fake daemon (a child
+process on 127.0.0.1 with 12 sessions, a status, `/local/say` and the read views; own temp config, state,
+cache and `TMUX_TMPDIR` folders; never the user's daemon). For the `jump` rows a private tmux server
+(`tmux -S <temp socket>`, its `TMUX` set) stands in for the user's. Median of 10 runs after one warm-up,
+before = the RL-60 build (0abe780, 0.1.81), after = feat/rl61-lean, the two builds in turns in the same
+minute. Snapshot rows: `mesh snapshot build` first and `MESH_TUI_SNAPSHOT=on` (the default on a user's
+machine); other rows `MESH_TUI_SNAPSHOT=off`.
+
+| Command | Before (median) | After (median) |
+|---|---|---|
+| `mesh --version` | 36 ms | 36 ms |
+| `mesh ls` | 44 ms | 47 ms |
+| `mesh say <session> <text>` | 163 ms | 48 ms |
+| `mesh status` | 157 ms | 46 ms |
+| `mesh attention` | 159 ms | 46 ms |
+| `mesh questions` | 157 ms | 50 ms |
+| `mesh jump <session>` (in tmux) | 168 ms | 56 ms |
+| `mesh jump <session>` (snapshot ready) | 155 ms | 54 ms |
+| `mesh jump --next` (in tmux) | 210 ms | 55 ms |
+| `mesh jump --next --from P --client C` (the prefix + J key) | 214 ms | 60 ms |
+| the same, snapshot ready | 208 ms | 60 ms |
+| `mesh next` (hub; not made lean) | 134 ms | 137 ms |
+
+A second run later, with the machine busy (`--version` at 52 ms): before 227-309 ms, after 65-84 ms for the
+same rows (`jump --next` key 309 ms (272-337) against 84 ms (79-92)); the ratio holds.
+
+**Why `mesh jump --next` was the slowest.** On top of the CLI chunk and zod (about 110 ms, see section 10)
+it loaded the TUI (`tui/tui.ts` for `jump`, `tui/foryou.ts` for the FOR YOU tier, `tui/render.ts` for two
+text helpers) and made its two daemon calls (sessions, attention list) through `fetch`. The startup
+snapshot (RL-59 WP2) saves little for it: about 140 ms from the snapshot against 165 ms without, since
+deserialising a 13 MB heap costs about what loading the chunk does.
+
+**What changed.**
+
+- `src/cli/lean-commands.ts`: lean paths for `mesh say <session> <text>`, `mesh status`, `mesh jump
+  <session>`, `mesh jump --next [--from P] [--client C]` and the plain form (no argument) of the eight
+  status reads (`attention`, `questions`, `stuck`, `runs`, `health`, `debriefs`, `changes`, `audit`).
+  `src/main.ts` loads that file alone for these names (`LEAN_COMMANDS`, kept equal to the file's list by a
+  test); `runLean` gives the exit code, or `undefined` and the full command runs as before: `--help`/`-h`,
+  a missing or odd daemon.json (no valid port and key), `mesh say` with a usage error or to
+  `<machine>/<session>` (the hub), `mesh status` with a setting it prints that is not a boolean, `mesh jump`
+  with no session, and every read with a flag, `--json` or a pulse. Nothing is sent before it hands back.
+- `mesh jump` tries the lean path before the startup snapshot; only when it hands back does the snapshot
+  start (or its background build), as before. So `mesh jump` no longer starts a snapshot build on a machine
+  without one; the TUI, `mesh setup` and `mesh upgrade` still do.
+- The calls go through `daemonCall` (node:net, section 10) with DaemonClient's waits (the reads and the
+  attention list 30 s, others 5 s) and error classes, so the error texts are the same. DaemonClient is
+  unchanged (its `attention()` uses the shared `attentionOf`; `READ_TIMEOUT_MS` moved to
+  `cli/daemon-read.ts` and is re-exported).
+- Checks without zod, on what is read (`cli/lean-checks.ts`, shared with `mesh ls`): `mesh jump` checks the
+  20 Session fields that `findSession`, `jump`, the waiting order and the texts read (`JUMP_FIELDS`);
+  `mesh say` checks the whole `SayResponse` (it is small: every Message field and `sid`), so it fails
+  exactly when the schema does; `mesh status` and the reads do not check the reply, as the full commands do
+  not either, and print it with the same code. A reply the check refuses goes through the schema
+  (`SessionsResponse`, `SayResponse`, loaded from `protocol/session.ts` then) without a second call, so the
+  error is the schema's. `mesh status` reads the five settings it prints from daemon.json with
+  DaemonConfig's defaults (tested against the schema).
+- Shared, not copied: the full commands now use the same `sayText`, `printStatus`, `jumpTo` and
+  `printRead`/`readFailure` as the lean ones. `jumpNext` (`cli/jump-next.ts`) is itself lean now: it
+  takes the lean `sessions`/`attention` readers, loads DaemonClient only for its defaults, and loads
+  `tui/foryou.ts` only when the attention list has items.
+- Pure code moved out of heavy files (the old files re-export it): `jump`, `jumpFailText`,
+  `attachResult`, `suspendedText` to `cli/jump-pane.ts` (from `tui/tui.ts`); `whoOf`, `cleanLine`,
+  `cleanLines` to `cli/tui/text.ts` (from `tui/render.ts`); `stripUnsafe` to `protocol/unsafe-text.ts`
+  (from `aide-pack.ts`); `compareSemver` and `parseSemver` to `protocol/semver.ts` (from `update.ts`);
+  the read specs, `NOT_RUNNING` and `readFailure` to `cli/daemon-read.ts` (from `status-commands.ts`).
+
+**Differences on purpose.** As for `mesh ls`: a daemon.json field these commands do not read but
+`DaemonConfig` refuses no longer makes them fail; a reply field `mesh jump` does not read with the wrong
+type no longer makes it fail. Compared side by side against the old build (82 cases, plus 6 for the FOR
+YOU tier, a background session and `--client`): normal, queued, no such session, a 500, a body that is not
+JSON, a reply the schema refuses, no daemon, not set up, daemon.json not JSON, `--help` and `-h`, usage
+errors, `<machine>/<session>`, settings off, `MESH_TMUX=off`/`MESH_REMOTE_CONTROL=off`, every read plain
+and offline, the read flags, `jump` in and out of tmux: output and exit code identical in all.
+
+**Not made lean.** `mesh next` (and the other hub commands: `show`, `take`, …): they call the hub over
+HTTPS with the login of credentials.json, so they need TLS, the system CA merge and the hub client; the
+round trip to the hub, not the load, is most of their time, and a lean path would mean a second hub client.
+`mesh label`, `mesh kill`, `mesh watch` and the aide commands: rarer, and each has more than one call or
+a long-running part. `mesh ls --json`/`--columns` and the reads' `--json` still load the schema or the
+renderer (they print what it gives).
+
+**Kept by.** `scripts/startup-smoke.mjs` step 5: `mesh say`, `mesh status`, `mesh attention`, `mesh jump
+<session>` and `mesh jump --next` against the fake daemon print what they should, load no zod, protocol
+schema, fetch client or CLI chunk, and each median of 10 is under 80 ms or twice the `--version` median,
+whichever is larger (MESH_SMOKE_LEAN_MS overrides). `test/startup-wp2.test.ts`
+(`test_RL61_lean_commands_load_no_zod_schemas_fetch_client_renderer_or_cli_chunk`) checks the loads from
+source, and `test/rl61-lean.test.ts` (`test_RL61_lean_*`) runs each lean path and the full command side by
+side in one process against one fake daemon, and checks the lean field checks against the schemas.
