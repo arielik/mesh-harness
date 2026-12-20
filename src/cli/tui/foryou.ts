@@ -14,7 +14,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { age, messageStage, proposalMarks, proposalVerb } from "../../core/index.ts";
-import { attentionAct, attentionKey, gateRejectCommand, type Attention, type AttentionAct, type DebriefSummary, type Message, type OfferView, type Session } from "../../protocol/index.ts";
+import { attentionAct, attentionKey, canCloseStep, closeStepCommand, gateRejectCommand, type Attention, type AttentionAct, type DebriefSummary, type Message, type OfferView, type Session } from "../../protocol/index.ts";
 import type { ActResult, AideInstruction, AideNotes, AideProposal } from "../client.ts";
 import { cell, textWidth } from "./columns.ts";
 import { cleanLine, cleanLines, themeOf, whoOf, wrapText, type ForYouRow } from "./render.ts";
@@ -98,7 +98,7 @@ export function instructionRow(e: AideInstruction, notes: AideNotes | undefined)
 export function debriefRow(d: DebriefSummary): ForYouItem {
   const name = d.step;
   const text = `debrief: ${cleanLine(d.title)}`;
-  return { key: `debrief:${d.step}`, kind: "debrief", label: `${name}: ${text}`, name, text, title: `${name} · debrief`, body: [d.title, `goal ${d.goal} · repo ${d.repo} · ${d.state}`, `start it with: mesh debrief ${d.step}`], src: { type: "debrief", debrief: d } };
+  return { key: `debrief:${d.step}`, kind: "debrief", ...(d.at !== undefined ? { at: d.at } : {}), label: `${name}: ${text}`, name, text, title: `${name} · debrief`, body: [d.title, `goal ${d.goal} · repo ${d.repo} · ${d.state}`, `start it with: mesh debrief ${d.step}`], src: { type: "debrief", debrief: d } };
 }
 
 export function messageRow(m: Message, who: string): ForYouItem {
@@ -129,6 +129,10 @@ export interface ForYouSources {
   /** key -> snoozed until (ms). */
   snoozed?: Readonly<Record<string, number>> | undefined;
   now: number;
+  /** RL-60: rows older than this (by `at`) are left out and counted in `older`; undefined: none (setting `all`). */
+  maxAgeMs?: number | undefined;
+  /** RL-60: keep the older rows (marked `old`) instead (⏎ on the fold row, for this run). */
+  showOlder?: boolean | undefined;
 }
 
 /** The FOR YOU rows of the personal attention list only (`mesh jump --next` uses this). */
@@ -140,8 +144,12 @@ function sortRows(rows: ForYouItem[]): ForYouItem[] {
   return rows.sort((a, b) => (RANK[a.kind ?? ""] ?? 9) - (RANK[b.kind ?? ""] ?? 9) || (a.at ?? 0) - (b.at ?? 0) || a.key.localeCompare(b.key));
 }
 
-/** RL-59 T3: every FOR YOU row, one per key, in order; snoozed rows left out (counted). Pure. */
-export function buildForYou(s: ForYouSources): { rows: ForYouItem[]; snoozed: number } {
+/**
+ * RL-59 T3: every FOR YOU row, one per key, in order; snoozed rows left out (counted). Pure.
+ * RL-60: rows older than `maxAgeMs` are left out too and counted in `older` (with `showOlder`: kept, marked `old`);
+ * a row with no time (a debrief from an older hub) never folds.
+ */
+export function buildForYou(s: ForYouSources): { rows: ForYouItem[]; snoozed: number; older: number } {
   const rows: ForYouItem[] = [];
   const debriefSteps = new Set((s.debriefs ?? []).map((d) => d.step));
   for (const a of s.attention ?? []) if (FOR_YOU_KINDS.includes(a.kind) && !(a.kind === "debrief_overdue" && a.step && debriefSteps.has(a.step))) rows.push(attentionRow(a));
@@ -167,7 +175,26 @@ export function buildForYou(s: ForYouSources): { rows: ForYouItem[]; snoozed: nu
     }
     out.push(r);
   }
-  return { rows: sortRows(out), snoozed };
+  const rows2 = sortRows(out);
+  if (s.maxAgeMs === undefined) return { rows: rows2, snoozed, older: 0 };
+  const cut = s.now - s.maxAgeMs;
+  const isOld = (r: ForYouItem) => r.at !== undefined && r.at < cut;
+  const older = rows2.filter(isOld).length;
+  if (s.showOlder) return { rows: rows2.map((r) => (isOld(r) ? { ...r, old: true } : r)), snoozed, older };
+  return { rows: rows2.filter((r) => !isOld(r)), snoozed, older };
+}
+
+/** RL-60: the key of the fold row (the last FOR YOU row when items are older than the `forYouAge` setting). */
+export const OLDER_KEY = "older:fold";
+
+/** RL-60: the fold row: `… N older · ⏎ shows them`. */
+export function olderRow(n: number): ForYouRow {
+  return { key: OLDER_KEY, kind: "older", icon: "idle", name: "…", text: `${n} older · ⏎ shows them`, label: `${n} older`, older: n };
+}
+
+/** RL-60: the rows the bell and `i` follow: not the fold row, not an older row shown by it. */
+export function freshRows<T extends ForYouRow>(rows: readonly T[]): T[] {
+  return rows.filter((r) => r.older === undefined && !r.old);
 }
 
 // ---------- the opened item ----------
@@ -177,6 +204,8 @@ export interface ItemKeys {
   y?: string | undefined;
   d?: string | undefined;
   s?: string | undefined;
+  /** RL-60: `x` closes a failed, parked or paused step as overridden (asks a reason). */
+  x?: string | undefined;
   /** The act `y` (or `s`) sends for an attention item. */
   act?: AttentionAct | undefined;
   /** A line to copy for what the TUI does not do (gate reject, plan revise, …). */
@@ -199,9 +228,12 @@ export function itemKeys(item: ForYouItem): ItemKeys {
   if (src.type === "attention") {
     const a = src.item;
     const act = itemAct(a);
+    // RL-60: a failed, parked or paused step also closes (x), whatever y does.
+    const x = canCloseStep(a) ? "x close" : undefined;
+    if (act === "resume-step") return { act, y: `y resume ${a.step ?? ""}`.trimEnd(), x };
+    if (x) return { x, ...(a.goal ? { command: `mesh show ${a.goal}` } : {}) };
     if (act === "approve-plan") return { act, y: a.planVersion !== undefined ? `y approve v${a.planVersion}` : "y approve", command: `mesh goal revise ${a.goal ?? ""} "…"` };
     if (act === "pass-gate") return { act, y: "y pass", d: "d reject: shows the command", command: gateReject(a) };
-    if (act === "resume-step") return { act, y: `y resume ${a.step ?? ""}`.trimEnd() };
     if (act === "answer-question") return { act, s: "s answer" };
     if (a.kind === "debrief_overdue" && a.step) return { command: `mesh debrief ${a.step}` };
     if (a.goal) return { command: `mesh show ${a.goal}` };
@@ -234,7 +266,7 @@ export const OPEN_INDENT = "      ";
 export function openHints(item: ForYouItem, page: number, pages: number): string {
   const k = itemKeys(item);
   const more = page < pages - 1 ? [`⏎ more (page ${page + 1} of ${pages})`] : [];
-  return [...more, k.y, k.d, k.s, "v full text", "Esc close"].filter(Boolean).join(" · ");
+  return [...more, k.y, k.d, k.s, k.x, "v full text", "Esc close"].filter(Boolean).join(" · ");
 }
 
 /**
@@ -262,8 +294,9 @@ export function openLines(item: ForYouItem, width: number, page = 0, now = 0): s
       out.push(...wrap(`y approves v${a.planVersion ?? "?"} (refused if a newer version came meanwhile) · v full plan`));
       out.push(...wrap(`to ask for changes instead: ${k.command ?? ""}`));
     } else if (act === "pass-gate") out.push(...wrap(`y passes the gate · to reject it, run: ${k.command ?? ""}`));
-    else if (act === "resume-step") out.push(...wrap(`y resumes ${a.step ?? "the step"}`));
+    else if (act === "resume-step") out.push(...wrap(`y resumes ${a.step ?? "the step"} · x closes it as overridden (asks a reason; mesh step resume undoes it)`));
     else if (act === "answer-question") out.push(...wrap("s answers (sent to the hub as you)"));
+    else if (k.x) out.push(...wrap(`x closes ${a.step ?? "the step"} as overridden (asks a reason; mesh step resume undoes it)${k.command ? ` · see: ${k.command}` : ""}`));
     else if (k.command) out.push(...wrap(`nothing to decide here; see: ${k.command}`));
   } else if (src.type === "offer") out.push(...wrap("y accepts (a session here takes the step) · d declines"));
   else if (src.type === "instruction") out.push(...wrap("y keeps · d rejects"));
@@ -272,8 +305,8 @@ export function openLines(item: ForYouItem, width: number, page = 0, now = 0): s
   return out;
 }
 
-/** RL-59 T3: the status line after an act (pure, so each refusal is testable). `fresh`: the item to show instead. */
-export function actOutcome(r: ActResult, item: ForYouItem): { status: string; drop: boolean; fresh?: Attention | undefined } {
+/** RL-59 T3: the status line after an act (pure, so each refusal is testable). `fresh`: the item to show instead. `action`: the act sent (RL-60). */
+export function actOutcome(r: ActResult, item: ForYouItem, action?: AttentionAct): { status: string; drop: boolean; fresh?: Attention | undefined } {
   const a = item.src.type === "attention" ? item.src.item : undefined;
   const name = item.name ?? item.key;
   if (r.ok) {
@@ -282,6 +315,7 @@ export function actOutcome(r: ActResult, item: ForYouItem): { status: string; dr
       "pass-gate": `passed ${name}`,
       "resume-step": `resumed ${name}`,
       "answer-question": `answered ${name}`,
+      "close-step": `closed ${a?.step ?? name} as overridden; mesh step resume ${a?.step ?? name} undoes it`,
     };
     return { status: done[r.action] ?? `done: ${name}`, drop: r.item === null, fresh: r.item ?? undefined };
   }
@@ -291,6 +325,7 @@ export function actOutcome(r: ActResult, item: ForYouItem): { status: string; dr
     return { status: `${name} changed while you read it${v}; nothing was done · read it again, then y`, drop: false, fresh };
   }
   if (r.code === "act-gone") return { status: `${name} is gone (decided elsewhere?); nothing was done`, drop: true };
+  if (r.code === "act-hub-old" && action === "close-step") return { status: `the hub is too old to close a step from here; run: ${r.command ?? closeStepCommand(a?.step ?? name)}`, drop: false };
   if (r.code === "act-hub-old") return { status: `the hub is too old to approve a plan from here; run: ${r.command ?? `mesh goal approve ${a?.goal ?? ""}`}`, drop: false };
   if (r.code === "act-cli-only") return { status: r.command ? `not from the TUI; run: ${r.command}` : r.error, drop: false };
   return { status: r.error, drop: false };

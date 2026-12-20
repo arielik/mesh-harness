@@ -2409,6 +2409,8 @@ export class HubService {
           state: s.state,
           items: d.items.length,
           read: s.read?.round === (s.rounds?.length ?? 0) + 1,
+          // RL-60: when its round began (else its last change), so the TUI can fold old debriefs.
+          at: s.roundStartedAt ?? s.updatedAt,
           ...(s.residual ? { residualOf: s.residual.of } : {}),
         });
       }

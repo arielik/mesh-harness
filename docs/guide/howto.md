@@ -102,8 +102,19 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
     a hub older than 0.1.80 cannot say the plan version, so the status line says to run
     `mesh goal approve <G>`. A debrief, a paused step or an undelivered message has nothing to
     decide here: it shows the command or the session to go to.
+  - **x** (0.1.81 and later) on an opened failed, parked or paused step closes it as overridden, as
+    `mesh step close <step> --reason "…"` does: the status line asks for the reason (⏎ sends it, Esc
+    cancels, an empty reason sends nothing), and the step becomes skipped; `mesh step resume <step>`
+    undoes it. It goes through `/local/act` like the other decisions. A hub without `step-close`
+    (older than 0.1.79) is refused and the status line shows the `mesh step close` line to run. The
+    hint line shows `x close` only on the items it applies to.
   - **z** on a closed FOR YOU row snoozes it for an hour, in this TUI only (`tui-snooze.json` next to
     the seen file); the head counts them (`FOR YOU (5) · 1 snoozed`).
+  - **Older items** (0.1.81 and later): items older than the `For you` setting (7 days by default)
+    fold into one last row of the group, `… 12 older · ⏎ shows them`; ⏎ on it shows them for this
+    run. They still count: `18 for you (12 older)` in the header, `FOR YOU (18, 12 older)` on the
+    head. The bell and `i` skip them. Only the age counts (a debrief's age is from when its round
+    began; a debrief from a hub older than 0.1.81 has no time and never folds).
   - **o** moves the cursor to the first offer. **O** opens the offers and debriefs panel of earlier
     releases (accept, decline, `u` reverts a debrief decision).
 - **✓ unread** (0.1.80 and later): an idle session whose turn ended after you last looked at it shows
@@ -179,6 +190,8 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
   - **Bell**: `off` (default), `needs-you` or `for-you`. With `needs-you` the list rings the
     terminal bell once when a session starts to need you (tmux then flags the window); `for-you`
     also rings for a new FOR YOU item. What already waits when the list starts does not ring.
+  - **For you** (0.1.81 and later, `"forYouAge"` in the file): `1d`, `3d`, `7d` (default), `30d`
+    or `all`. FOR YOU items older than this fold into one row (above); `all` folds nothing.
 
   Two keys are in the file only: `"mouse": "on"` (off by default; with it a click selects a row, a
   click on the selected row jumps, the wheel moves, and a plain drag no longer selects text) and

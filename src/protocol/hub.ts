@@ -723,6 +723,8 @@ export interface DebriefSummary {
   read: boolean;
   /** RL-51: a residual debrief: the full id of the split debrief. */
   residualOf?: string;
+  /** RL-60: when its current round began, else its last change (ms); absent from a hub older than 0.1.81. */
+  at?: number;
 }
 
 /** RL-4: reply of `GET /v1/debriefs`. */
@@ -1059,9 +1061,22 @@ export interface Attention {
   rejectCommand?: string | undefined;
 }
 
-/** RL-59 WP4: the decisions `POST /local/act` takes (an allowlist). */
-export const ATTENTION_ACTS = ["approve-plan", "pass-gate", "resume-step", "answer-question"] as const;
+/**
+ * RL-59 WP4: the decisions `POST /local/act` takes (an allowlist). RL-60: `close-step` closes a failed, parked
+ * or paused step as overridden (`mesh step close`); it is never an item's `act` (that stays the one `y` takes).
+ */
+export const ATTENTION_ACTS = ["approve-plan", "pass-gate", "resume-step", "answer-question", "close-step"] as const;
 export type AttentionAct = (typeof ATTENTION_ACTS)[number];
+
+/** RL-60: an attention item whose step a person may close from a local surface (failed, parked or paused). */
+export function canCloseStep(a: Pick<Attention, "kind" | "step">): boolean {
+  return (a.kind === "failed" || a.kind === "parked" || a.kind === "paused") && a.step !== undefined;
+}
+
+/** RL-60: the CLI line that closes `step` as overridden. */
+export function closeStepCommand(step: string): string {
+  return `mesh step close ${step} --reason "…"`;
+}
 
 /** RL-59 WP4: the stable key of a personal attention item (the same rule as the team form's `key`). */
 export function attentionKey(a: Pick<Attention, "kind" | "goal" | "step" | "sid" | "question">): string {
@@ -1098,7 +1113,7 @@ export interface ActRequest {
   key: string;
   /** approve-plan: the plan version the caller showed (required). */
   planVersion?: number | undefined;
-  /** answer-question: the answer (required); else an optional comment. */
+  /** answer-question: the answer (required); close-step: the reason (required); else an optional comment. */
   text?: string | undefined;
   surface: ActSurface;
   /**
@@ -1125,7 +1140,7 @@ export interface ActReply {
   attention: Attention[] | null;
 }
 
-/** 4xx: refused. `item` on `act-stale` (the fresh item) and `act-gone` (null); `command` on `act-cli-only`. */
+/** 4xx: refused. `item` on `act-stale` (the fresh item) and `act-gone` (null); `command` on `act-cli-only` and (RL-60) `act-hub-old` of a close. */
 export interface ActRefusal {
   error: string;
   code: "act-args" | "act-unknown" | "act-cli-only" | "act-mismatch" | "act-gone" | "act-stale" | "act-hub-old";

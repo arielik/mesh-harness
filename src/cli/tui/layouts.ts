@@ -15,7 +15,7 @@ import type { ActivityFeedView, ActivityItem, PreviewView } from "../../protocol
 import { messageStage } from "../../core/index.ts";
 import type { Message, Session } from "../../protocol/index.ts";
 import { cell, claudeCell, ctxPercent, ctxWindowOf, textWidth, tokens } from "./columns.ts";
-import { age, cleanLine, detail, forYouLine, forYouView, groupOf, listChrome, listHeadLine, renderList, since, themeOf, tildePath, wrapText, type ForYouRow, type ListFrame, type View } from "./render.ts";
+import { age, cleanLine, detail, forYouCount, forYouLine, forYouView, groupOf, listChrome, listHeadLine, renderList, since, themeOf, tildePath, wrapText, type ForYouRow, type ListFrame, type View } from "./render.ts";
 
 export { forYouLine, forYouView, type ForYouRow };
 import type { Region } from "./screen.ts";
@@ -108,7 +108,8 @@ export function bandLines(v: View, rows: readonly ForYouRow[], sessions: number,
   const out: string[] = [];
   if (rows.length === 0) out.push(ruleLine("FOR YOU · nothing waits on you", "", v.width, th));
   else {
-    out.push(ruleLine(`FOR YOU ${rows.length} · pinned`, "⏎ opens · decide inside", v.width, th));
+    const c = forYouCount(rows);
+    out.push(ruleLine(`FOR YOU ${c.n}${c.older ? ` (${c.older} older)` : ""} · pinned`, "⏎ opens · decide inside", v.width, th));
     const room = cap - 1 - open.length;
     const shown = rows.length > room ? Math.max(0, room - 1) : rows.length;
     // The selected row stays in the band when the band is cut.

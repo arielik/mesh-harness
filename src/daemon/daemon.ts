@@ -1939,6 +1939,11 @@ export class Daemon {
         return b.attention as Attention[];
       },
       post: (path, body, key) => link.rpc("POST", path, body, key),
+      // RL-60: the hub's features, so a close on an older hub is refused before anything is sent.
+      features: async () => {
+        const b = await this.withReadDeadline(link.rpc<{ features?: unknown }>("GET", "/healthz"));
+        return Array.isArray(b.features) ? b.features.filter((f): f is string => typeof f === "string") : undefined;
+      },
       log: (line) => this.deps.log(line),
       replies: this.actReplies,
       now: () => this.deps.now(),

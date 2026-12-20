@@ -387,7 +387,7 @@ describe("AC-07 list", () => {
     const { G, D } = await fixture({ audit: false });
     expect(await mine(D)).toBeUndefined();
     await k.auditDone({ G, AU: `${G}.audit`, D, F: `${G}.file` });
-    expect(await mine(D)).toStrictEqual({ step: D, goal: G, title: (await k.step(D)).title, repo: REPO, state: "ready", items: 3, read: false });
+    expect(await mine(D)).toStrictEqual({ step: D, goal: G, title: (await k.step(D)).title, repo: REPO, state: "ready", items: 3, read: false, at: expect.any(Number) });
     // bob is not the assignee: his list is empty while alice's is not.
     expect((await k.list(k.c.bob)).debriefs).toStrictEqual([]);
     expect((await k.route(k.c.alice, D, "read", {})).status).toBe(200);

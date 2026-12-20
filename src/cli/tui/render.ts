@@ -185,6 +185,22 @@ export interface ForYouRow extends ForYouInput {
   title?: string | undefined;
   /** The detail panel's text, one entry per paragraph (default: `text`); wrapped by the panel. */
   body?: readonly string[] | undefined;
+  /** RL-60: the fold row: how many items older than the `forYouAge` setting it stands for. */
+  older?: number | undefined;
+  /** RL-60: older than the `forYouAge` setting (shown after ⏎ on the fold row): no bell, no `i`. */
+  old?: boolean | undefined;
+}
+
+/** RL-60: the FOR YOU count (a fold row counts its items) and how many of them are older than the setting. */
+export function forYouCount(rows: readonly ForYouRow[]): { n: number; older: number } {
+  let n = 0;
+  let older = 0;
+  for (const r of rows) {
+    n += r.older ?? 1;
+    if (r.older !== undefined) older += r.older;
+    else if (r.old) older++;
+  }
+  return { n, older };
 }
 
 const KIND_ICON: Record<string, IconName> = { debrief: "question", debrief_overdue: "question", plan: "decision", gate: "decision", attention: "decision", approval: "decision", question: "question", offer: "offer", proposal: "aide", instruction: "aide", aide: "aide", failed: "failed", parked: "failed", paused: "failed", step: "failed", message: "failed" };
@@ -238,8 +254,8 @@ export function findForYou(rows: readonly ForYouRow[], query: string | undefined
 }
 
 /** RL-59 T3: the FOR YOU group's head: `FOR YOU (6)` and, at the right, how to act on a row. */
-export function forYouHead(n: number, snoozed: number, width: number, th: Theme): string {
-  const left = `FOR YOU (${n})${snoozed ? ` · ${snoozed} snoozed` : ""}`;
+export function forYouHead(n: number, snoozed: number, width: number, th: Theme, older = 0): string {
+  const left = `FOR YOU (${n}${older ? `, ${older} older` : ""})${snoozed ? ` · ${snoozed} snoozed` : ""}`;
   const right = "⏎ opens · decide inside";
   const room = width - textWidth(left) - textWidth(right) - 2;
   return room >= 0 ? `${th.bold(left)}${" ".repeat(room + 2)}${th.dim(right)}` : th.bold(cell(left, width).trimEnd());
@@ -436,7 +452,7 @@ export interface ListFrame {
   order: Session[];
 }
 
-type Item = { k: "gap" } | { k: "head"; g: Group; n: number } | { k: "row"; s: Session; g: Group } | { k: "fyhead"; n: number } | { k: "fy"; r: ForYouRow } | { k: "open"; line: string };
+type Item = { k: "gap" } | { k: "head"; g: Group; n: number } | { k: "row"; s: Session; g: Group } | { k: "fyhead"; n: number; older: number } | { k: "fy"; r: ForYouRow } | { k: "open"; line: string };
 
 export function render(v: View): string[] {
   return renderList(v).lines;
@@ -474,7 +490,7 @@ export function renderList(v: View): ListFrame {
   let cursor = 0;
   let lead = 0;
   if (fy.length) {
-    items.push({ k: "fyhead", n: fy.length });
+    items.push({ k: "fyhead", ...forYouCount(fy) });
     for (const r of fy) {
       if (r.key === v.selected) cursor = items.length;
       items.push({ k: "fy", r });
@@ -514,7 +530,7 @@ export function renderList(v: View): ListFrame {
   for (let i = vp.top; i < vp.top + vp.shown; i++) {
     const it = items[i] as Item;
     if (it.k === "gap") lines.push("");
-    else if (it.k === "fyhead") lines.push(forYouHead(it.n, v.snoozed ?? 0, v.width, th));
+    else if (it.k === "fyhead") lines.push(forYouHead(it.n, v.snoozed ?? 0, v.width, th, it.older));
     else if (it.k === "fy") lines.push(forYouLine(it.r, it.r.key === v.selected, v, th));
     else if (it.k === "open") lines.push(fit(it.line, v.width).trimEnd());
     else if (it.k === "head") {
@@ -538,7 +554,8 @@ export function renderList(v: View): ListFrame {
 export function listHeadLine(v: View): string {
   const needs = v.sessions.filter((s) => s.state === "needs_you").length;
   // RL-59 T3 (v2 M6): with FOR YOU, offers are FOR YOU rows: `3 need you · 6 for you`, each counted once.
-  const second = v.forYou !== undefined ? (v.forYou.length ? `  ·  ${v.forYou.length} for you` : "") : v.offers ? `  ·  ${v.offers} offered to you` : "";
+  const fy = v.forYou !== undefined ? forYouCount(v.forYou) : undefined;
+  const second = fy !== undefined ? (fy.n ? `  ·  ${fy.n} for you${fy.older ? ` (${fy.older} older)` : ""}` : "") : v.offers ? `  ·  ${v.offers} offered to you` : "";
   return headLine(`${v.header}${needs ? `  ·  ${needs} need you` : ""}${second}`, v.aide, v.width, v.color);
 }
 
