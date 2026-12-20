@@ -78,3 +78,9 @@ release/0.1.79 (merge it before the version commit). The RL-58 names in tests, c
 - Daemons: ghost2 and OS user ghost upgraded 0.1.78 -> 0.1.80 with mesh upgrade.
 - Live check: TUI on the 0.1.80 daemon shows a live pane preview; FOR YOU 10 (was 18 before the hub dropped done goals).
 - DEPLOY-285 (mesh-ai gateway, other session) is still unpushed on vpc-infra-deploy branch deploy/needs-you-triage.
+
+## RL-60 follow-ups (0.1.81), started 2026-12-20 00:22, unattended
+- feat/rl60-tui (agent a6d2389f5bbf77262): claude attach exit code, S4 test, FOR YOU age fold + forYouAge setting, x closes a step (act close-step).
+- feat/rl60-ls (agent aaac231772f0e4527): faster mesh ls (node:http client, lazy schemas), smoke budget.
+- feat/rl60-snap (agent ab3e87410d358a92d): setup and upgrade build the startup snapshot, old blobs removed.
+- Then: merge, review, full check, v0.1.81, push main + tag, hub deploy (close-step is daemon-side, but the hub moves so the update gate offers 0.1.81), upgrade both daemons.
