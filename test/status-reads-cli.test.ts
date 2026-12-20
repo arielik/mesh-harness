@@ -166,12 +166,12 @@ describe("RL-43 AC-5 mesh commands when something is down", { timeout: 120_000 }
     expect(r.err).toContain("the hub did not answer this read within 1 s");
   }, 40_000);
 
-  it("RL-43 AC-5 a daemon that does not answer: did not answer within 1 s", async () => {
+  it("RL-43 AC-5 a daemon that does not answer: did not answer within its wait (RL-60 fix 8: 200 ms)", async () => {
     const stub = await stubDaemon("silent");
     stops.push(() => stub.close());
     const r = await cli(stub.dir, ["attention"], { daemonReadTimeoutMs: 200 });
     expect(r.code).toBe(1);
-    expect(r.err).toContain("the mesh daemon did not answer within 1 s");
+    expect(r.err).toContain("the mesh daemon did not answer within 200 ms");
     expect(r.err).not.toContain(NOT_RUNNING);
   }, 20_000);
 });

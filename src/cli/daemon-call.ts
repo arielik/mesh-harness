@@ -5,7 +5,6 @@
 // stays on fetch and shares the error classes, so both give the same texts. Nothing here runs at load.
 
 import { connect } from "node:net";
-import { secondsText } from "../core/seconds.ts";
 import { KEY_HEADER } from "../protocol/paths.ts";
 
 export class DaemonUnreachable extends Error {
@@ -14,10 +13,16 @@ export class DaemonUnreachable extends Error {
   }
 }
 
+/** RL-60 fix 8: the real wait: "300 ms" under a second, else seconds ("5 s", "1.5 s"). */
+export function waitText(ms: number): string {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))} ms`;
+  return `${Math.round(ms / 100) / 10} s`;
+}
+
 /** RL-43: the daemon took the connection but did not answer in time (it is running; it is not "not running"). */
 export class DaemonTimeout extends Error {
   constructor(ms: number) {
-    super(`the mesh daemon did not answer within ${secondsText(ms)} s`);
+    super(`the mesh daemon did not answer within ${waitText(ms)}`);
   }
 }
 
@@ -92,7 +97,11 @@ export function localRequest(port: number, method: string, path: string, headers
     let status: number | undefined;
     let length: number | undefined;
     let chunked = false;
-    let rest: Buffer = Buffer.alloc(0);
+    /** The body's chunks after the head (joined once, when the answer is read; RL-60 fix 8). */
+    const chunks: Buffer[] = [];
+    let got = 0;
+    /** Before the head: what arrived so far (small; joined as it comes). */
+    let headBuf: Buffer = Buffer.alloc(0);
     const socket = connect({ port, host: "127.0.0.1" });
     const timer = setTimeout(() => finish(() => reject(new RequestTimeout(`no answer within ${timeoutMs} ms`))), timeoutMs);
     function finish(fn: () => void): void {
@@ -102,27 +111,44 @@ export function localRequest(port: number, method: string, path: string, headers
       socket.destroy();
       fn();
     }
-    /** The whole body, or undefined while more is to come (or, at the end, when it was cut short). */
-    const complete = (): Buffer | undefined => {
-      if (chunked) return dechunk(rest);
-      if (length !== undefined) return rest.length >= length ? rest.subarray(0, length) : undefined;
-      return undefined;
+    const all = (): Buffer => (chunks.length === 1 ? (chunks[0] as Buffer) : Buffer.concat(chunks, got));
+    /** The whole body, or undefined while more is to come (or, at the end, when it was cut short). `end`: the connection closed. */
+    const complete = (atEnd: boolean): Buffer | undefined => {
+      if (chunked) {
+        // Join and decode only when the last chunk can have arrived (a body ends with "0\r\n\r\n"), or at the end.
+        if (!atEnd && !tailEndsChunked()) return undefined;
+        return dechunk(all());
+      }
+      if (length !== undefined) return got >= length ? all().subarray(0, length) : undefined;
+      return atEnd ? all() : undefined;
+    };
+    /** The last bytes received end a chunked body (no trailers): "\r\n0\r\n\r\n" or, for an empty body, "0\r\n\r\n". */
+    const tailEndsChunked = (): boolean => {
+      const tail: Buffer[] = [];
+      let n = 0;
+      for (let i = chunks.length - 1; i >= 0 && n < 7; i--) {
+        const c = chunks[i] as Buffer;
+        tail.unshift(c);
+        n += c.length;
+      }
+      const t = Buffer.concat(tail).toString("latin1");
+      return t.endsWith("\r\n0\r\n\r\n") || (got === 5 && t === "0\r\n\r\n");
     };
     const ended = () => {
       if (status === undefined) return finish(() => reject(new Error("the connection closed before an answer")));
       // With neither a length nor chunks, the body is everything before the close.
-      const whole = chunked || length !== undefined ? complete() : rest;
+      const whole = complete(true);
       finish(() => resolve({ status: status as number, body: whole }));
     };
     socket.on("connect", () => {
       socket.write(body === undefined ? head : Buffer.concat([head, body]));
     });
     socket.on("data", (d: Buffer) => {
-      rest = rest.length === 0 ? d : Buffer.concat([rest, d]);
       if (status === undefined) {
-        const end = rest.indexOf(HEAD_END);
+        headBuf = headBuf.length === 0 ? d : Buffer.concat([headBuf, d]);
+        const end = headBuf.indexOf(HEAD_END);
         if (end < 0) return;
-        const [first = "", ...fields] = rest.subarray(0, end).toString("latin1").split("\r\n");
+        const [first = "", ...fields] = headBuf.subarray(0, end).toString("latin1").split("\r\n");
         const m = /^HTTP\/1\.[01] (\d{3})/.exec(first);
         if (!m) return finish(() => reject(new Error(`not an HTTP answer: ${first.slice(0, 40)}`)));
         const code = Number(m[1]);
@@ -136,10 +162,15 @@ export function localRequest(port: number, method: string, path: string, headers
         }
         if (chunked) length = undefined;
         if (code === 204 || code === 304 || method === "HEAD") length = 0;
-        rest = rest.subarray(end + HEAD_END.length);
+        d = headBuf.subarray(end + HEAD_END.length);
+        headBuf = Buffer.alloc(0);
         status = code;
       }
-      const whole = complete();
+      if (d.length > 0) {
+        chunks.push(d);
+        got += d.length;
+      }
+      const whole = complete(false);
       if (whole !== undefined) finish(() => resolve({ status: status as number, body: whole }));
     });
     socket.on("end", ended);

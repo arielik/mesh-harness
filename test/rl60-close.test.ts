@@ -104,13 +104,14 @@ describe("RL-60 act() close-step on a fake hub", () => {
     expect(posts).toHaveLength(1);
   });
 
-  it("test_RL60_close_step_unknown_is_not_hub_old: the hub's own 404 (step-unknown) passes through", async () => {
+  it("test_RL60_close_step_unknown_is_not_hub_old: the hub's own 404 (step-unknown) is act-gone with its text (RL-60 fix 5)", async () => {
     const { d } = deps({
       post: () => {
         throw new HubRpcError(404, "no step G2.fail", undefined, "step-unknown");
       },
     });
-    await expect(act({ action: "close-step", key: FAILED.key, text: "dup", surface: "tui" }, d)).rejects.toMatchObject({ status: 404 });
+    const r = await act({ action: "close-step", key: FAILED.key, text: "dup", surface: "tui" }, d);
+    expect(r).toMatchObject({ status: 409, body: { code: "act-gone", error: "no step G2.fail; nothing was done" } });
   });
 
   it("test_RL60_close_hub_refusal_passes_through: a claimed step (409 step-held) is the hub's error", async () => {

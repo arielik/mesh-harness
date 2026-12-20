@@ -148,9 +148,10 @@ async function decide(req: ActRequest, deps: ActDeps): Promise<ActOutcome> {
   if (!item) return refuse(409, { error: `the item ${req.key} is gone (decided, or no longer yours); nothing was done`, code: "act-gone", item: null });
   // RL-60: a close applies to any failed, parked or paused step, beside the item's own act.
   const tooOld = (command: string) => refuse(409, { error: `the hub is too old to close a step from here (it has no step-close); nothing was done. Upgrade the hub, or run: ${command}`, code: "act-hub-old", item, command });
+  let features: readonly string[] | undefined;
   if (req.action === "close-step") {
     if (!canCloseStep(item)) return refuse(400, { error: `close-step does not apply to ${req.key} (only a failed, parked or paused step closes)`, code: "act-mismatch", item });
-    const features = deps.features ? await deps.features().catch(() => undefined) : undefined;
+    features = deps.features ? await deps.features().catch(() => undefined) : undefined;
     if (features && !features.includes("step-close")) return tooOld(closeStepCommand(item.step ?? ""));
   } else {
     const allowed = item.act ?? attentionAct(item);
@@ -168,8 +169,13 @@ async function decide(req: ActRequest, deps: ActDeps): Promise<ActOutcome> {
     // RL-59 F1 N7: the caller's key, so the hub answers a repeat with the first answer.
     result = await deps.post(call.path, call.body, req.idemKey ? `act:${req.action}:${req.idemKey}` : randomUUID());
   } catch (e) {
-    // RL-60: a hub without the close route answers 404 with no code (an unknown step says step-unknown).
-    if (req.action === "close-step" && e instanceof HubRpcError && e.status === 404 && e.code !== "step-unknown") return tooOld(closeStepCommand(item.step ?? ""));
+    // RL-60 fix 5: a hub without the close route answers 404 with no code; only that, from a hub not known to
+    // have step-close, is "too old". Any other 404 (a code such as step-unknown, the goal's "no goal …") is gone.
+    if (req.action === "close-step" && e instanceof HubRpcError && e.status === 404) {
+      const routeMissing = e.code === undefined && !features?.includes("step-close") && !/^no goal /.test(e.message);
+      if (routeMissing) return tooOld(closeStepCommand(item.step ?? ""));
+      return refuse(409, { error: `${e.message}; nothing was done`, code: "act-gone", item: null });
+    }
     throw readError(e);
   }
   deps.log?.(`act: ${req.action} ${req.key}${req.planVersion !== undefined ? ` v${req.planVersion}` : ""} (${req.surface})`);

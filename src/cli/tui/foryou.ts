@@ -133,6 +133,8 @@ export interface ForYouSources {
   maxAgeMs?: number | undefined;
   /** RL-60: keep the older rows (marked `old`) instead (⏎ on the fold row, for this run). */
   showOlder?: boolean | undefined;
+  /** RL-60 fix 7: the key of the open item: when it only aged past `maxAgeMs`, it stays (marked `old`, not counted in `older`). */
+  keep?: string | undefined;
 }
 
 /** The FOR YOU rows of the personal attention list only (`mesh jump --next` uses this). */
@@ -179,9 +181,10 @@ export function buildForYou(s: ForYouSources): { rows: ForYouItem[]; snoozed: nu
   if (s.maxAgeMs === undefined) return { rows: rows2, snoozed, older: 0 };
   const cut = s.now - s.maxAgeMs;
   const isOld = (r: ForYouItem) => r.at !== undefined && r.at < cut;
-  const older = rows2.filter(isOld).length;
-  if (s.showOlder) return { rows: rows2.map((r) => (isOld(r) ? { ...r, old: true } : r)), snoozed, older };
-  return { rows: rows2.filter((r) => !isOld(r)), snoozed, older };
+  if (s.showOlder) return { rows: rows2.map((r) => (isOld(r) ? { ...r, old: true } : r)), snoozed, older: rows2.filter(isOld).length };
+  const kept = (r: ForYouItem) => s.keep !== undefined && r.key === s.keep;
+  const older = rows2.filter((r) => isOld(r) && !kept(r)).length;
+  return { rows: rows2.flatMap((r) => (!isOld(r) ? [r] : kept(r) ? [{ ...r, old: true }] : [])), snoozed, older };
 }
 
 /** RL-60: the key of the fold row (the last FOR YOU row when items are older than the `forYouAge` setting). */
@@ -327,6 +330,8 @@ export function actOutcome(r: ActResult, item: ForYouItem, action?: AttentionAct
   if (r.code === "act-gone") return { status: `${name} is gone (decided elsewhere?); nothing was done`, drop: true };
   if (r.code === "act-hub-old" && action === "close-step") return { status: `the hub is too old to close a step from here; run: ${r.command ?? closeStepCommand(a?.step ?? name)}`, drop: false };
   if (r.code === "act-hub-old") return { status: `the hub is too old to approve a plan from here; run: ${r.command ?? `mesh goal approve ${a?.goal ?? ""}`}`, drop: false };
+  // RL-60 fix 1: a daemon older than this TUI does not know close-step yet.
+  if (r.code === "act-unknown" && action === "close-step") return { status: `the daemon is older than this TUI; restart it (mesh upgrade --restart), or run: ${closeStepCommand(a?.step ?? name)}`, drop: false };
   if (r.code === "act-cli-only") return { status: r.command ? `not from the TUI; run: ${r.command}` : r.error, drop: false };
   return { status: r.error, drop: false };
 }

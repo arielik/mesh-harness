@@ -212,7 +212,7 @@ describe("RL-60 daemonCall (node:net) gives what DaemonClient gave", () => {
     const late = await daemonCall({ port, key: KEY }, "GET", "/local/sessions", undefined, 150).catch((e: unknown) => e);
     expect(late).toBeInstanceOf(DaemonTimeout);
     expect(late).toBeInstanceOf(ClientTimeout);
-    expect((late as Error).message).toBe("the mesh daemon did not answer within 1 s");
+    expect((late as Error).message).toBe("the mesh daemon did not answer within 150 ms");
     await close?.();
     close = undefined;
     const gone = await daemonCall({ port, key: KEY }, "GET", "/local/sessions").catch((e: unknown) => e);
