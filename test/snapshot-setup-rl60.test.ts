@@ -63,6 +63,9 @@ function oldFiles(w: SnapshotWhere): string {
   const dir = snapshotFiles(w).dir;
   mkdirSync(dir, { recursive: true });
   for (const ext of ["blob", "json", "lock", "4242.tmp"]) writeFileSync(join(dir, `${OLD}.${ext}`), "old");
+  // RL-61: a .lock or .tmp younger than 10 minutes is a build in progress and stays; these are an hour old.
+  const hourAgo = (Date.now() - 3_600_000) / 1000;
+  for (const ext of ["lock", "4242.tmp"]) utimesSync(join(dir, `${OLD}.${ext}`), hourAgo, hourAgo);
   writeFileSync(join(dir, "README"), "not ours");
   return dir;
 }
@@ -222,14 +225,16 @@ describe("RL-60 mesh setup's snapshot step", () => {
     const t = setupCli();
     const dir = join(t.root, "cache", "snapshot");
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "tui-0.0.1-node20.0.0-linux-x64.blob"), "old");
+    // RL-61: an older mesh for this same Node goes (another Node's files stay; test_RL61_prune_*).
+    const oldBlob = `tui-0.0.1-node${process.version.replace(/^v/, "")}-${process.platform}-${process.arch}.blob`;
+    writeFileSync(join(dir, oldBlob), "old");
     expect(await t.setup()).toBe(0);
     expect(t.f.starts).toHaveLength(1);
     expect(t.f.starts[0]?.args).toEqual([t.script, "snapshot", "build", "--quiet"]);
     const text = t.out.join("\n");
     expect(text).toContain("Building the TUI startup snapshot in the background");
     expect(text).toContain("Removed 1 file(s) of other versions.");
-    expect(existsSync(join(dir, "tui-0.0.1-node20.0.0-linux-x64.blob"))).toBe(false);
+    expect(existsSync(join(dir, oldBlob))).toBe(false);
     // A second setup while the build runs starts no second one.
     expect(await t.setup()).toBe(0);
     expect(t.f.starts).toHaveLength(1);

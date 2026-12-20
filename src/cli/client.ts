@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { CALL_TIMEOUT_MS, DaemonHttpError, DaemonTimeout, DaemonUnreachable } from "./daemon-call.ts";
+import { CALL_TIMEOUT_MS, DaemonConnectionLost, DaemonHttpError, DaemonTimeout, DaemonUnreachable } from "./daemon-call.ts";
 import { HelloEvent, LOCAL_EVENT_TYPES, type LocalEvent } from "../protocol/local-events.ts";
 import type { ActivityFeedView, PreviewView } from "../protocol/views.ts";
 import type { ActRefusal, ActReply, Attention, AttentionAct } from "../protocol/index.ts";
 import { KEY_HEADER, Proposal, SayResponse, type RunActivityView, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult, type TurnOrigin, type RestartCode } from "../protocol/index.ts";
 
 // RL-60: the error classes live with the request code (daemon-call.ts, no zod); every caller keeps importing them from here.
-export { DaemonHttpError, DaemonTimeout, DaemonUnreachable } from "./daemon-call.ts";
+export { DaemonConnectionLost, DaemonHttpError, DaemonTimeout, DaemonUnreachable } from "./daemon-call.ts";
 
 /** RL-43: the reply of `GET /local/read/:view` (REQ-SR-2). */
 export interface ReadReply {
@@ -63,11 +63,16 @@ export class DaemonClient {
       });
       json = (await res.json().catch((e: unknown) => {
         if (isTimeout(e)) throw e;
-        return {};
+        // A body that is not JSON (or none: a 204, an empty success) reads as {}.
+        if (e instanceof SyntaxError) return {};
+        // RL-61: the body stream failed (undici "terminated": the connection closed before the
+        // content-length or the last chunk), so the reply was cut off, not empty.
+        throw new DaemonConnectionLost(this.port);
       })) as { error?: string };
     } catch (e) {
       // RL-43: a timeout is a daemon that runs and does not answer; anything else is no daemon.
       if (isTimeout(e)) throw new DaemonTimeout(timeoutMs);
+      if (e instanceof DaemonConnectionLost) throw e;
       throw new DaemonUnreachable(this.port);
     }
     if (!res.ok) throw new DaemonHttpError(res.status, typeof json.error === "string" ? json.error : `daemon returned ${res.status}`, json);

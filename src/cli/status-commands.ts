@@ -2,7 +2,7 @@
 // daemon and prints its text, or with --json its json.
 
 import { jsonSafe, parseSince, type View } from "../core/aide-views.ts";
-import { DaemonClient, DaemonHttpError, DaemonTimeout, DaemonUnreachable, type ReadReply } from "./client.ts";
+import { DaemonClient, DaemonConnectionLost, DaemonHttpError, DaemonTimeout, DaemonUnreachable, type ReadReply } from "./client.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, NotSetUp, parseArgs, type CliEnv } from "./context.ts";
 
@@ -97,6 +97,7 @@ function statusCommand(c: CliEnv, s: StatusSpec): Command {
 
 /** REQ-SR-7: what a failed read prints. */
 function readFailure(e: unknown): string {
+  if (e instanceof DaemonConnectionLost) return e.message;
   if (e instanceof DaemonUnreachable) return NOT_RUNNING;
   if (e instanceof DaemonTimeout) return e.message;
   if (e instanceof DaemonHttpError) {

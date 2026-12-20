@@ -232,7 +232,7 @@ export type BuildResult = { ok: true; blob: string; ms: number; bytes: number } 
  * Build the snapshot for this mesh and Node: `node --build-snapshot snapshot.cjs` into a temporary
  * file, then start it once with SNAPSHOT_CHECK (which also spawns a child process, as the TUI does
  * with tmux); only a blob that passes replaces the old one. Writes the meta file either way, and
- * removes snapshots of other versions. Takes one to a few seconds.
+ * removes snapshots of other mesh versions (pruneOthers). Takes one to a few seconds.
  */
 export function buildSnapshot(w: SnapshotWhere, env: Record<string, string | undefined>, script: string, spawnSync?: SpawnSync): BuildResult {
   const run = spawnSync ?? (process.getBuiltinModule("node:child_process").spawnSync as unknown as SpawnSync);
@@ -272,21 +272,57 @@ export function buildSnapshot(w: SnapshotWhere, env: Record<string, string | und
   const bytes = statSync(f.blob).size;
   const ms = Date.now() - started;
   meta({ ok: true, ms, bytes });
-  pruneOthers(f);
+  pruneOthers(f, Date.now());
   return { ok: true, blob: f.blob, ms, bytes };
 }
 
-/** Remove snapshots (and leftovers) of other mesh or Node versions; returns how many files. */
-function pruneOthers(f: SnapshotFiles): number {
+/** RL-61: a .tmp or .lock file younger than this belongs to a build that may still run: never removed. */
+export const SNAPSHOT_BUSY_MS = 10 * 60_000;
+/** RL-61: files of another Node version, platform or CPU are removed only once unused this long. */
+export const SNAPSHOT_OTHER_NODE_MS = 30 * 24 * 60 * 60_000;
+
+/** The part of a snapshot key after mesh's version: "-node<ver>-<platform>-<arch>". */
+function runtimeSuffix(key: string): string {
+  const i = key.indexOf("-node");
+  return i < 0 ? key : key.slice(i);
+}
+
+/** A build in progress or its lock: "<key>.<pid>.tmp", "<key>.lock", "<key>.lock.stale.<pid>.<x>". */
+function isBuildFile(name: string): boolean {
+  return name.endsWith(".tmp") || name.endsWith(".lock") || name.includes(".lock.");
+}
+
+/**
+ * RL-61: remove the snapshot files of other MESH versions built for this same Node version, platform and
+ * CPU (the cache folder can be shared by several Node versions: each keeps its own). Never removes the
+ * files of this key, nor a .tmp or .lock younger than SNAPSHOT_BUSY_MS (a build in progress). Files of
+ * another Node version, platform or CPU go only when unused for SNAPSHOT_OTHER_NODE_MS (last read or
+ * written: the later of atime and mtime). Returns how many files were removed. Best effort.
+ */
+export function pruneOthers(f: SnapshotFiles, now: number): number {
+  const mine = `${runtimeSuffix(f.key)}.`;
   let n = 0;
+  let names: string[];
   try {
-    for (const name of readdirSync(f.dir)) {
-      if (!name.startsWith("tui-") || name.startsWith(`${f.key}.`)) continue;
-      rmSync(join(f.dir, name), { force: true });
-      n++;
-    }
+    names = readdirSync(f.dir);
   } catch {
-    // Best effort (no folder yet: nothing to remove).
+    return 0; // No folder yet: nothing to remove.
+  }
+  for (const name of names) {
+    if (!name.startsWith("tui-") || name.startsWith(`${f.key}.`)) continue;
+    const path = join(f.dir, name);
+    try {
+      const st = statSync(path);
+      const age = now - Math.max(st.mtimeMs, st.atimeMs);
+      if (isBuildFile(name) && now - st.mtimeMs < SNAPSHOT_BUSY_MS) continue;
+      const at = name.indexOf(mine);
+      const sameRuntime = at > "tui-".length;
+      if (!sameRuntime && age < SNAPSHOT_OTHER_NODE_MS) continue;
+      rmSync(path, { force: true });
+      n++;
+    } catch {
+      // Gone meanwhile, or not ours to remove: leave it.
+    }
   }
   return n;
 }
@@ -408,7 +444,8 @@ export type SetupSnapshot =
 
 /**
  * RL-60: `mesh setup` (and so `mesh upgrade`, whose last step runs the new mesh's setup) prepares the
- * TUI startup snapshot: it removes the snapshots of other mesh (and Node) versions from the cache folder
+ * TUI startup snapshot: it removes the snapshots of other mesh versions for this Node from the cache
+ * folder (RL-61: other Node versions' only when unused for 30 days; see pruneOthers)
  * and, when the one for this mesh and Node is missing, stale or failed, starts its build in the
  * background (detached; the same build and lock as a first TUI start). Never throws.
  */
@@ -416,7 +453,7 @@ export function snapshotAtSetup(w: SnapshotWhere, env: Record<string, string | u
   try {
     const st = snapshotState(w, env, hasExecve, deps.now());
     if (st.kind === "off" || st.kind === "unavailable") return st;
-    const pruned = pruneOthers(snapshotFiles(w));
+    const pruned = pruneOthers(snapshotFiles(w), deps.now());
     if (st.kind === "ready") return { kind: "ready", pruned };
     const r = buildSnapshotInBackground(w, env, script, deps);
     if (r === "error") return { kind: "error", pruned, error: "could not start the build" };

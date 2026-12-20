@@ -11,7 +11,7 @@ import { AIDE_ENV_UNSET, AIDE_STARTING_PREFIX, claudeVersion, compareVersions, M
 import { age, ASK_LIMITS, confirmLine, jsonSafe, proposalMarks } from "../core/index.ts";
 import { jumpToPane, serverFromEnv } from "../mux/index.ts";
 import { stripUnsafe, type Session } from "../protocol/index.ts";
-import { AIDE_STATE_TIMEOUT_MS, DaemonClient, DaemonHttpError, DaemonTimeout, DaemonUnreachable, type AideProposal, type AideTurn } from "./client.ts";
+import { AIDE_STATE_TIMEOUT_MS, DaemonClient, DaemonConnectionLost, DaemonHttpError, DaemonTimeout, DaemonUnreachable, type AideProposal, type AideTurn } from "./client.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, NotSetUp, type CliEnv } from "./context.ts";
 import { NOT_RUNNING } from "./status-commands.ts";
@@ -50,6 +50,7 @@ const defaultSpawn: NonNullable<AideDeps["spawnClaude"]> = (bin, argv, o) =>
 
 /** The text of a failed daemon call. */
 function failure(e: unknown): string {
+  if (e instanceof DaemonConnectionLost) return e.message;
   if (e instanceof DaemonUnreachable || e instanceof NotSetUp) return NOT_RUNNING;
   return e instanceof Error ? e.message : String(e);
 }
