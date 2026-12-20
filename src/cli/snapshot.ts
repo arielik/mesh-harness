@@ -12,7 +12,7 @@
 //
 // Imported by src/main.ts before any command: node: built-ins only.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /** The argument the snapshot entry answers with SNAPSHOT_OK instead of running a command (the build's check). */
@@ -339,7 +339,7 @@ const realBackground = (): BackgroundDeps => ({
  * TUI starts) at the same moment only one gets it; a lock older than SNAPSHOT_LOCK_STALE_MS is taken over.
  * Returns the lock's path, or undefined when another build holds it.
  */
-export function takeSnapshotLock(f: SnapshotFiles, now: number, pid: number): string | undefined {
+export function takeSnapshotLock(f: SnapshotFiles, now: number, pid: number, hooks: { beforeTakeover?: () => void } = {}): string | undefined {
   mkdirSync(f.dir, { recursive: true });
   const lock = join(f.dir, `${f.key}.lock`);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -349,11 +349,29 @@ export function takeSnapshotLock(f: SnapshotFiles, now: number, pid: number): st
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
     }
+    // RL-60 fix 3: take a stale lock over by renaming it aside (one rename of a file wins), then retry the
+    // exclusive create. A taker that renamed a lock another one had just made (not the stale file it saw:
+    // another inode, or a fresh one, as an inode number can be reused) puts it back and gives way.
+    let aside: string | undefined;
     try {
-      if (now - statSync(lock).mtimeMs < SNAPSHOT_LOCK_STALE_MS) return undefined;
-      rmSync(lock, { force: true });
+      const st = statSync(lock);
+      if (now - st.mtimeMs < SNAPSHOT_LOCK_STALE_MS) return undefined;
+      hooks.beforeTakeover?.();
+      aside = `${lock}.stale.${pid}.${Math.random().toString(36).slice(2, 10)}`;
+      renameSync(lock, aside);
+      const moved = statSync(aside);
+      if (moved.ino !== st.ino || now - moved.mtimeMs < SNAPSHOT_LOCK_STALE_MS) {
+        try {
+          linkSync(aside, lock);
+        } catch {
+          // A third taker made a lock meanwhile: it holds it.
+        }
+        return undefined;
+      }
     } catch {
-      // Gone meanwhile: try again.
+      // Gone meanwhile (another taker renamed it): try again.
+    } finally {
+      if (aside !== undefined) rmSync(aside, { force: true });
     }
   }
   return undefined;

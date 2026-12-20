@@ -89,6 +89,8 @@ const ALT_OFF = `${PASTE_OFF}\x1b[?25h\x1b[?1049l`;
 export interface JumpResult {
   ok: boolean;
   message: string;
+  /** RL-60 fix 2: false when the jump returned but the session is not to be marked seen (an attach that exited with an error). */
+  seen?: boolean;
 }
 
 /** RL-39: the confirm line of `x` and the question of `mesh kill`. */
@@ -119,10 +121,13 @@ export type AttachEnd = { error: string } | { code: number | null; signal: NodeJ
 /** RL-60: what a jump to a background session reports, from how its attach ended. */
 export function attachResult(bgId: string, cmdline: string, end: AttachEnd): JumpResult {
   if ("error" in end) return { ok: false, message: `${cmdline} failed (${end.error})` };
-  // A signal, Ctrl+C (130), exit 0, or any exit after the first seconds: back from the session.
-  const failed = end.signal === null && end.code !== null && end.code !== 0 && end.code !== 130 && end.ms < ATTACH_FAIL_MS;
-  if (failed) return { ok: false, message: `${cmdline} failed (exit ${end.code})` };
-  return { ok: true, message: `back from ${bgId}` };
+  // A signal, Ctrl+C (130) or exit 0: back from the session.
+  const errorCode = end.signal === null && end.code !== null && end.code !== 0 && end.code !== 130;
+  if (!errorCode) return { ok: true, message: `back from ${bgId}` };
+  // Within the first seconds: it could not connect.
+  if (end.ms < ATTACH_FAIL_MS) return { ok: false, message: `${cmdline} failed (exit ${end.code})` };
+  // RL-60 fix 2: later, an error code is a return too, but not proof the person saw the session.
+  return { ok: true, seen: false, message: `${cmdline} exited ${end.code}` };
 }
 
 /** RL-60: what a jump needs of the attach child. */
@@ -791,7 +796,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     if (forYouExternal) return;
     // The aide's proposals and instructions only while the aide is on (RL-45: no aide, no aide items).
     const aideOn = aide?.enabled !== false;
-    const b = buildForYou({ attention, offers, debriefs, proposals: aideOn ? fyProposals : [], notes: aideOn ? fyNotes : undefined, messages: data.messages, sessions: data.sessions, snoozed: snoozeStore.map, now: Date.now(), maxAgeMs: forYouAgeMs(settings.forYouAge), showOlder: fyShowOlder });
+    const b = buildForYou({ attention, offers, debriefs, proposals: aideOn ? fyProposals : [], notes: aideOn ? fyNotes : undefined, messages: data.messages, sessions: data.sessions, snoozed: snoozeStore.map, now: Date.now(), maxAgeMs: forYouAgeMs(settings.forYouAge), showOlder: fyShowOlder, keep: opened?.key });
     // RL-60: the items older than the setting fold into one last row.
     const rows: ForYouRow[] = b.older && !fyShowOlder ? [...b.rows, olderRow(b.older)] : b.rows;
     const was = forYou;
@@ -1566,7 +1571,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           else {
             const r = await (opts.jump ?? jump)(s, opts.env, leave, enter);
             status = r.message || undefined;
-            if (r.ok) markSeen([s.sid]);
+            if (r.ok && r.seen !== false) markSeen([s.sid]);
           }
         } else {
           const pending = pendingInstructions(aideNotes);
@@ -2582,7 +2587,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           // RL-59 T1: tmux switched panes; repaint all of it when this pane shows again.
           if (r.ok) screen.invalidate();
           // RL-59 T2: a session you jumped to is seen.
-          if (r.ok) markSeen([target.sid]);
+          if (r.ok && r.seen !== false) markSeen([target.sid]);
         }
         draw();
       } else if (key === "a") {

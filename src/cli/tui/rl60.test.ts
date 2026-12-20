@@ -269,10 +269,9 @@ describe("RL-60 claude attach exit code", () => {
     expect(order).toEqual(["leave", "enter"]);
   });
 
-  it("test_RL60_attach_later_exit_is_a_return: any code after 2 s, exit 0, 130 and a signal are a normal return", async () => {
+  it("test_RL60_attach_later_exit_is_a_return: exit 0, 130 and a signal are a normal return", async () => {
     for (const [ms, end] of [
-      [ATTACH_FAIL_MS + 1_000, { code: 1 }],
-      [60_000, { code: 2 }],
+      [60_000, { code: 0 }],
       [100, { code: 0 }],
       [100, { code: 130 }],
       [100, { signal: "SIGHUP" as NodeJS.Signals }],
@@ -553,5 +552,63 @@ describe("RL-60 close a step from FOR YOU", () => {
     const item = buildForYou({ attention: [PAUSED], now: NOW }).rows[0] as ForYouItem;
     expect(actOutcome({ ok: true, action: "close-step", key: item.key, result: {}, item: null, attention: [] }, item, "close-step").status).toBe("closed G12.docs as overridden; mesh step resume G12.docs undoes it");
     expect(actOutcome({ ok: false, status: 409, code: "act-hub-old", error: "x" }, item, "close-step").status).toBe('the hub is too old to close a step from here; run: mesh step close G12.docs --reason "…"');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// RL-60 review fixes (1, 2, 7).
+
+describe("RL-60 review fixes in the TUI", () => {
+  it("test_RL60_fix_1: a daemon that does not know close-step (act-unknown) says it is older and gives the CLI line", () => {
+    const item = buildForYou({ attention: [FAILED], now: NOW }).rows[0] as ForYouItem;
+    const r = { ok: false, code: "act-unknown", error: "unknown action close-step; one of approve-plan, pass-gate" } as unknown as Parameters<typeof actOutcome>[0];
+    const o = actOutcome(r, item, "close-step");
+    expect(o).toEqual({ status: 'the daemon is older than this TUI; restart it (mesh upgrade --restart), or run: mesh step close G12.tests --reason "…"', drop: false });
+    // Another act-unknown keeps the daemon's text.
+    expect(actOutcome(r, item, "resume-step").status).toBe("unknown action close-step; one of approve-plan, pass-gate");
+  });
+
+  it("test_RL60_fix_2: an error exit after 2 s is a return that is not marked seen and says the exit code", async () => {
+    for (const [ms, code] of [
+      [ATTACH_FAIL_MS + 1_000, 1],
+      [60_000, 2],
+    ] as const) {
+      const f = fakeSpawn(ms, { code });
+      expect(await jump(BG, {}, undefined, undefined, undefined, f.deps)).toEqual({ ok: true, seen: false, message: `claude attach bg-1 exited ${code}` });
+    }
+    expect(attachResult("b", "claude attach b", { code: 3, signal: null, ms: ATTACH_FAIL_MS })).toEqual({ ok: true, seen: false, message: "claude attach b exited 3" });
+    expect(attachResult("b", "claude attach b", { code: 3, signal: null, ms: ATTACH_FAIL_MS - 1 })).toEqual({ ok: false, message: "claude attach b failed (exit 3)" });
+    for (const end of [{ code: 0, signal: null }, { code: 130, signal: null }, { code: null, signal: "SIGHUP" as NodeJS.Signals }]) {
+      expect(attachResult("b", "claude attach b", { ...end, ms: 60_000 })).toEqual({ ok: true, message: "back from b" });
+    }
+  });
+
+  it("test_RL60_fix_7: buildForYou keeps the open item when it only aged past the cut (marked old, not counted)", () => {
+    const src = { attention: [PLAN, OLD_FAILED, OLD_OVERDUE], now: NOW, maxAgeMs: forYouAgeMs("7d") };
+    const kept = buildForYou({ ...src, keep: keyOf(OLD_FAILED) });
+    expect(kept.rows.map((r) => r.key)).toEqual([keyOf(PLAN), keyOf(OLD_FAILED)].sort((a, b) => kept.rows.findIndex((r) => r.key === a) - kept.rows.findIndex((r) => r.key === b)));
+    expect(kept.rows.find((r) => r.key === keyOf(OLD_FAILED))?.old).toBe(true);
+    expect(kept.older).toBe(1);
+    expect(buildForYou(src).older).toBe(2);
+    // A keep of a key that is not there changes nothing.
+    expect(buildForYou({ ...src, keep: "nope" })).toEqual(buildForYou(src));
+  });
+
+  it("test_RL60_fix_7: an open item that ages past forYouAge stays open (no 'no longer waiting on you')", async () => {
+    const aging: Attention = { kind: "failed", text: "failed: aging suite", goal: "G30", step: "G30.t", at: Date.now() - DAY + 1_000 };
+    const f = fakeClient({ stream: true, attention: [PLAN, aging], offers: [] });
+    const s = await start(f, { events: undefined, settings: { forYouAge: "1d" } });
+    await cursorTo(s, "aging suite");
+    await s.t.press(ENTER);
+    const opened = s.t.screen();
+    await sleep(1_200);
+    f.emit({ type: "invalidate", rev: 5, what: ["attention"] } as LocalEvent);
+    await sleep(150);
+    const after = s.t.screen();
+    await s.stop();
+    expect(opened).toContain("x close");
+    expect(after).not.toContain("no longer waiting on you");
+    expect(after).toContain("aging suite");
+    expect(after).toContain("x close");
   });
 });
