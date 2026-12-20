@@ -237,6 +237,37 @@ describe("RL-59 F1 review fixes (jump --next)", () => {
     }
   });
 
+  it("test_RL61_late_attach_failure_is_not_seen: claude attach exits 1 after 3 s, the session stays unread; exit 0 marks it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mesh-jn-late-"));
+    try {
+      writeFileSync(join(dir, "tui-seen.json"), JSON.stringify({}));
+      const bg = s("bg", { kind: "background", bgId: "bg-42", state: "needs_you", needs: "permission", stateSince: 1 });
+      const attachEnding = (code: number) => {
+        let clock = 1_000;
+        return {
+          now: () => clock,
+          spawn: () => ({
+            on(ev: string, f: (...a: never[]) => void) {
+              if (ev === "close") setTimeout(() => {
+                clock += 3_000;
+                (f as (c: number | null, sig: null) => void)(code, null);
+              }, 0);
+              return this;
+            },
+          }),
+        };
+      };
+      const w = cli(fakeTmux());
+      await jumpNext(w.c, ["--next"], { ...deps([bg]), stateDir: dir, isTTY: true, attach: attachEnding(1) });
+      expect(JSON.parse(readFileSync(join(dir, "tui-seen.json"), "utf8"))).toEqual({});
+      const w2 = cli(fakeTmux());
+      await jumpNext(w2.c, ["--next"], { ...deps([bg]), stateDir: dir, isTTY: true, attach: attachEnding(0) });
+      expect(Object.keys(JSON.parse(readFileSync(join(dir, "tui-seen.json"), "utf8")) as object)).toContain("bg");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("test_RL59_F1_N6_jump_next_skips_unread_before_the_tui_baseline: a file only mesh jump wrote", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mesh-jn-n6-"));
     try {

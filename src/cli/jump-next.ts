@@ -12,7 +12,7 @@ import type { Attention, Session } from "../protocol/index.ts";
 import type { DaemonClient } from "./client.ts";
 import { type CliEnv, parseArgs } from "./cli-env.ts";
 import { attachCommand } from "../claude/background.ts";
-import { jump } from "./jump-pane.ts";
+import { jump, type AttachDeps } from "./jump-pane.ts";
 import { cleanLine, whoOf } from "./tui/text.ts";
 
 export const JUMP_USAGE = "usage: mesh jump <session> | mesh jump --next [--from PANE] [--client NAME]";
@@ -37,6 +37,8 @@ export interface JumpNextDeps {
   attention?: () => Promise<readonly Attention[] | null>;
   /** RL-59 F1 S3: whether stdin is a terminal (default process.stdin.isTTY); `claude attach` needs one. */
   isTTY?: boolean;
+  /** RL-61: the spawn and clock of `claude attach` (tests). */
+  attach?: AttachDeps;
 }
 
 /** RL-59 T3: how long `mesh jump --next` waits for the attention list; slower, and the FOR YOU tier is left out. */
@@ -112,10 +114,11 @@ export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNex
   const r =
     tmuxClient && s.pane && s.kind !== "background"
       ? await jumpToPane(s.pane, t, tmuxClient).then((x) => (x.ok ? { ok: true, message: "" } : { ok: false, message: `could not switch to ${s.pane} (tmux: ${x.error})` }))
-      : await jump(s, c.env, undefined, undefined, c.runner);
+      : await jump(s, c.env, undefined, undefined, c.runner, deps.attach);
   if (!r.ok) return say(false, r.message || `could not jump to ${whoOf(s)}`);
-  // RL-59 T2: you have seen the session you landed on.
-  if (stateDir) {
+  // RL-59 T2: you have seen the session you landed on (RL-61: not when `claude attach` exited with an
+  // error after its first 2 s, which `jump` reports as ok with seen: false).
+  if (stateDir && !("seen" in r && r.seen === false)) {
     try {
       markSeenFile(stateDir, [s.sid], (deps.now ?? Date.now)(), process.pid);
     } catch {

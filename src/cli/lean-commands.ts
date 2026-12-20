@@ -7,7 +7,9 @@
 // or odd daemon.json, flags and forms other than the plain one. A reply that fails the lean check after
 // the call goes through the full schema instead (the call is not made again). Output, exit codes and
 // error texts are the full commands'; the shared parts (`sayText`, `printStatus`, `jumpTo`, `printRead`)
-// are used by both. test/rl61-lean.test.ts, test/startup-wp2.test.ts and scripts/startup-smoke.mjs hold the line.
+// are used by both. One known difference, as for `mesh ls`: the lean path reads only the daemon.json
+// fields it needs (port, key, the status settings), so a hand-edited daemon.json with another field the
+// schema rejects does not stop it, while the full command exits with the schema error. test/rl61-lean.test.ts, test/startup-wp2.test.ts and scripts/startup-smoke.mjs hold the line.
 
 import { findSession } from "../core/session-state.ts";
 import { markSeenFile } from "../core/seen.ts";
@@ -18,7 +20,7 @@ import type { CliEnv } from "./cli-env.ts";
 import type { DaemonStatus } from "./client.ts";
 import { daemonCall, type DaemonAddress } from "./daemon-call.ts";
 import { attentionOf, printRead, READ_TIMEOUT_MS, readFailure, SPECS } from "./daemon-read.ts";
-import { jump } from "./jump-pane.ts";
+import { jump, type AttachDeps } from "./jump-pane.ts";
 import { jumpNext } from "./jump-next.ts";
 import { addressOf, fieldsPass, isBoolean, isInt, isNumber, isRepo, isString, isStringArray, LEAN_ENUMS, leanSessionList, oneOf, rawDaemonConfig, type FieldChecks } from "./lean-checks.ts";
 
@@ -163,16 +165,16 @@ export async function jumpSessions(raw: unknown): Promise<Session[]> {
 }
 
 /** `mesh jump <target>` once the sessions are read. */
-export async function jumpTo(c: CliEnv, sessions: Session[], target: string): Promise<number> {
+export async function jumpTo(c: CliEnv, sessions: Session[], target: string, attach?: AttachDeps): Promise<number> {
   const s = findSession(sessions, target);
   if (!s) {
     c.io.err(`no live session matches "${target}"`);
     return 1;
   }
-  const r = await jump(s, c.env);
+  const r = await jump(s, c.env, undefined, undefined, undefined, attach);
   if (r.message) (r.ok ? c.io.out : c.io.err)(r.message);
   // RL-59 T2: a session you jumped to is seen (its ✓ in the TUI goes).
-  if (r.ok && c.paths.stateDir) {
+  if (r.ok && r.seen !== false && c.paths.stateDir) {
     try {
       markSeenFile(c.paths.stateDir, [s.sid], Date.now(), process.pid);
     } catch {
