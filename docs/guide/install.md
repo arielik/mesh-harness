@@ -23,7 +23,7 @@ The installer puts the package under `~/.local` with npm (the command is `~/.loc
 
     ▲ mesh 0.1.52 is available (this is 0.1.51) · Ctrl+R upgrades and restarts mesh
 
-Press **Ctrl+R**, then Enter on the confirm line (Esc or any other key cancels). mesh downloads the release package, checks its SHA-256 against the release's manifest (`mesh-harness.json`), installs it with npm (`--ignore-scripts`) into the prefix the running mesh came from, restarts the daemon in place, refreshes the hooks, the MCP server and the skills for the agents you set up, and reopens the terminal UI on the new version. If the install or the check of the new package fails, the previous version is installed again and the daemon is not touched. From a shell, **`mesh upgrade`** does the same with no prompt (typing it is the consent): `mesh upgrade --check` only looks (`--json` for scripts), `mesh upgrade --restart` restarts the daemon on what is installed and refreshes the setup, `--package FILE` installs a local package. Exit codes: 0 upgraded or already current, 1 failed, 2 usage or a refused downgrade, 3 this install does not upgrade itself. `mesh status` and `mesh doctor` also report a known update.
+Press **Ctrl+R**, then Enter on the confirm line (Esc or any other key cancels). mesh downloads the release package, checks its SHA-256 against the release's manifest (`mesh-harness.json`), installs it with npm (`--ignore-scripts`) into the prefix the running mesh came from, restarts the daemon in place, refreshes the hooks, the MCP server and the skills for the agents you set up (and starts the build of the [TUI startup snapshot](#startup-speed-the-cache-folder-and-the-tui-snapshot) in the background), and reopens the terminal UI on the new version. If the install or the check of the new package fails, the previous version is installed again and the daemon is not touched. From a shell, **`mesh upgrade`** does the same with no prompt (typing it is the consent): `mesh upgrade --check` only looks (`--json` for scripts), `mesh upgrade --restart` restarts the daemon on what is installed and refreshes the setup, `--package FILE` installs a local package. Exit codes: 0 upgraded or already current, 1 failed, 2 usage or a refused downgrade, 3 this install does not upgrade itself. `mesh status` and `mesh doctor` also report a known update.
 
 The other notices: `this window runs 0.1.51, mesh is 0.1.52 · Ctrl+R reloads it` (a window left open while mesh was upgraded elsewhere; Ctrl+R reloads it at once), `the daemon runs 0.1.51, this mesh is 0.1.52 · Ctrl+R restarts it` (a daemon never restarted after an update), and, dim, `mesh 0.1.53 is available · it waits for your hub (0.1.52) to be upgraded` (the hub-first rule below). A terminal under 70 columns gets a short form. Colour is off when `NO_COLOR` is set or `TERM` is `dumb`.
 
@@ -299,10 +299,17 @@ its cache folder, `MESH_CACHE_DIR`, else `$XDG_CACHE_HOME/mesh`, else `~/.cache/
   turns it off.
 - `snapshot/`: a V8 startup snapshot of the CLI (about 12 MB), from which the list (plain `mesh`, `mesh tui`)
   and `mesh jump` start with everything already loaded: the list's first frame comes in about 100 ms instead
-  of about 140 ms (0.1.78: about 340 ms). It is built on this machine for this mesh and this Node, in the
-  background on the first start of the list (or with `mesh snapshot build`), checked once before it is used,
-  and rebuilt in the background after an upgrade of mesh or Node. Until it is there, or if it does not match
-  or its build failed, the list starts as before. `mesh snapshot` says where it stands, `mesh snapshot clear`
-  removes it, and `MESH_TUI_SNAPSHOT=off` never uses it. It needs `process.execve` (Node 22.15+ or 23.11+).
+  of about 140 ms (0.1.78: about 340 ms). It is built on this machine for this mesh and this Node, checked
+  once before it is used. From 0.1.81, `mesh setup` starts its build in the background (detached: setup does
+  not wait for it, and prints one line saying so), and so does `mesh upgrade` (and Ctrl+R and the installer),
+  whose last step runs the new mesh's `mesh setup`; the first start of the list after an install or an
+  upgrade is then already fast. The same step removes the snapshots of other mesh (and Node) versions from
+  the folder. Otherwise it is built in the background on the first start of the list that finds it missing
+  or out of date (an upgrade of Node), or with `mesh snapshot build`. One lock file per version keeps a
+  setup and a start of the list from building it at the same time. A build that fails never fails setup or
+  an upgrade: the list starts as before until it is there, and a failed build is tried again a day later
+  or at the next `mesh setup`. `mesh snapshot` says where it stands, `mesh snapshot clear` removes it,
+  and `MESH_TUI_SNAPSHOT=off` never uses or builds it (setup leaves the folder alone). It needs
+  `process.execve` (Node 22.15+ or 23.11+); elsewhere setup skips it without a word.
 
 Removing the cache folder is always safe.

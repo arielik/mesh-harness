@@ -1,6 +1,7 @@
 // The M1 commands: setup, doctor, ls, say, jump, run, tui (plan §6.2, §7, §9).
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
   claudeMdInstalled,
@@ -65,6 +66,8 @@ import { newCommand } from "./new-session.ts";
 import { restartCommand } from "./restart.ts";
 import { bindNextKey, bootstrapTmux, tmuxStartDecision, tuiArgsForTmux } from "./tui-tmux.ts";
 import { watchCommand } from "./watch-command.ts";
+import { setupSnapshotLine, snapshotAtSetup, snapshotWhere } from "./snapshot.ts";
+import { meshCacheDir } from "./startup.ts";
 
 
 function client(c: CliEnv): DaemonClient {
@@ -183,6 +186,30 @@ async function aideLines(e: AideEdit, c: CliEnv, runner: NonNullable<CliEnv["run
   ];
   if ((await runner("tmux", ["-V"], { timeoutMs: 5_000 })).code !== 0) lines.push("! tmux not found; the supervised aide needs it (mesh aide in a terminal does not).");
   return lines;
+}
+
+/**
+ * RL-60: the TUI startup snapshot step of `mesh setup`, which `mesh upgrade` runs as its last step on the
+ * new mesh: old versions' snapshots removed, this version's built in the background (see snapshotAtSetup).
+ * Quiet where there is no snapshot (MESH_TUI_SNAPSHOT=off, run from source, no process.execve); a
+ * failure is a warning line, never a failed setup.
+ */
+function setupSnapshot(c: CliEnv): string {
+  try {
+    const raw = c.self[1];
+    if (raw === undefined) return "";
+    let script = raw;
+    try {
+      script = realpathSync(raw);
+    } catch {
+      // As given.
+    }
+    const w = snapshotWhere(c.version, script, meshCacheDir(c.env, c.env.HOME || homedir()));
+    const hasExecve = c.snapshot?.hasExecve ?? typeof (process as { execve?: unknown }).execve === "function";
+    return setupSnapshotLine(snapshotAtSetup(w, c.env, script, hasExecve, c.snapshot?.deps));
+  } catch (e) {
+    return `warning: the TUI startup snapshot was not built (${(e as Error).message}); the TUI builds it on its first start.`;
+  }
 }
 
 export function setupCommand(c: CliEnv): Command {
@@ -330,6 +357,7 @@ export function setupCommand(c: CliEnv): Command {
         if (reason !== undefined) c.io.err(`! aide: ${aideKeyText(reason)}`);
       }
       saveConfig(c.paths, config);
+      const snapLine = setupSnapshot(c);
       if (aideEdit) for (const l of [...(await aideLines(aideEdit, c, runner)), ...digestLines(aideEdit), ...scopeLines(aideEdit)]) c.io.out(l);
       const shareLine = shareArg !== undefined || fresh ? SHARE_LINES[config.shareSessions] : "";
       const acceptLine = !acceptArg
@@ -386,6 +414,7 @@ export function setupCommand(c: CliEnv): Command {
             ...(maxLine ? [maxLine] : []),
             ...consentLines,
             ...ocLines,
+            ...(snapLine ? [snapLine] : []),
             "OpenCode sessions started from now on report to mesh. Next:",
             "  mesh up             # run the daemon here, or",
             "  mesh up --install   # run it as a user service",
@@ -425,6 +454,7 @@ export function setupCommand(c: CliEnv): Command {
           legacy.changed ? `Removed the old mesh block from ${c.paths.claudeMd} (the skill replaces it).` : "",
           r.changed ? "Sessions that are already open keep their old hooks until you restart them." : "",
           ...ocLines,
+          snapLine,
           `${opencode ? "Claude and OpenCode" : "Claude"} sessions started from now on report to mesh. Next:`,
           "  mesh up             # run the daemon here, or",
           "  mesh up --install   # run it as a user service",
