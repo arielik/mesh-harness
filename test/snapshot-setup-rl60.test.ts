@@ -1,7 +1,7 @@
 // RL-60: mesh setup (and mesh upgrade, whose last step runs the new mesh's setup) builds the TUI startup
 // snapshot in the background and removes the snapshots of older versions. The build is started through a
 // fake spawn and the cache is a temporary folder: no node process is started, no real cache is touched.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -27,7 +27,8 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 const tmp = () => {
-  const d = mkdtempSync(join(tmpdir(), "mesh-rl60-snap-"));
+  // realpath: macOS reports its temp folder through /private/var (a symlink), as setup does (RL-61 CI fix).
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "mesh-rl60-snap-")));
   dirs.push(d);
   return d;
 };
