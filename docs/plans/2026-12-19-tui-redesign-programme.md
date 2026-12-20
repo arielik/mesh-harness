@@ -86,3 +86,9 @@ release/0.1.79 (merge it before the version commit). The RL-58 names in tests, c
 - Then: merge, review, full check, v0.1.81, push main + tag, hub deploy (close-step is daemon-side, but the hub moves so the update gate offers 0.1.81), upgrade both daemons.
 - 2026-12-20 01:03: all RL-60 branches merged plus review fixes (feat/rl60-fix); v0.1.81 committed and tagged locally; full check green (5080 tests, smoke 8/8). Next: push main + v0.1.81, hub deploy, daemon upgrades.
 - 2026-12-20 02:29: shipped. main 07a7a51 + tag v0.1.81 (release ok), hub DEPLOY-287 (vpc-infra-deploy edf07e58) /healthz 0.1.81, ghost2 and ghost daemons on 0.1.81. Live: mesh ls 40-50 ms, snapshot built by upgrade, FOR YOU "10 for you (1 older)".
+
+## RL-61 housekeeping and leftovers (0.1.82), started 2026-12-20 15:34, unattended
+- Done: removed the 17 merged agent worktrees of RL-59/RL-60 and their branches, plus feat/rc-column and release/0.1.80 (git branch -d; all merged). Left alone: rlwatch, wf_* worktrees, other sessions' branches.
+- feat/rl61-snap-http: snapshot cleanup keeps other Node versions' blobs; a cut-off daemon reply gives a connection error, not a schema error.
+- feat/rl61-lean: the lean path for other one-call commands (say, next, and others that make one daemon call).
+- Then: merge into feat/rl61, review, full check, v0.1.82, push main + tag, hub deploy, upgrade both daemons.
