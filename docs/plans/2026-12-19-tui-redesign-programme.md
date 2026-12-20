@@ -93,3 +93,4 @@ release/0.1.79 (merge it before the version commit). The RL-58 names in tests, c
 - feat/rl61-lean: the lean path for other one-call commands (say, next, and others that make one daemon call).
 - Then: merge into feat/rl61, review, full check, v0.1.82, push main + tag, hub deploy, upgrade both daemons.
 - 2026-12-20 16:08: RL-61 merged (snap-http, lean) + review fix (late attach failure stays unread in CLI jumps); v0.1.82 committed and tagged; full check green except the known load-flaky m3-flow and opencode tests (11/11 alone), smoke 23/23.
+- 2026-12-20 17:20: main bc7f3f7 + tag v0.1.82 pushed, release ok. CI on main had failed since 0.1.81 on macOS only (RL-60 snapshot setup test compared a /var temp path with /private/var); fixed with realpath, and pnpm/action-setup v4 -> v6 (Node 24). CI f17a5c5 green on all 5 jobs, no warnings. Hub deploy of 0.1.82 not done (not asked; CLI only, daemons need it to be offered 0.1.82 or mesh upgrade --force).
