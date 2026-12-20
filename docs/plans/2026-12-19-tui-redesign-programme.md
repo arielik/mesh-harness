@@ -92,3 +92,4 @@ release/0.1.79 (merge it before the version commit). The RL-58 names in tests, c
 - feat/rl61-snap-http: snapshot cleanup keeps other Node versions' blobs; a cut-off daemon reply gives a connection error, not a schema error.
 - feat/rl61-lean: the lean path for other one-call commands (say, next, and others that make one daemon call).
 - Then: merge into feat/rl61, review, full check, v0.1.82, push main + tag, hub deploy, upgrade both daemons.
+- 2026-12-20 16:08: RL-61 merged (snap-http, lean) + review fix (late attach failure stays unread in CLI jumps); v0.1.82 committed and tagged; full check green except the known load-flaky m3-flow and opencode tests (11/11 alone), smoke 23/23.
