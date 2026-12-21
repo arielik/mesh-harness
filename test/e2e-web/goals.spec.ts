@@ -29,7 +29,7 @@ async function signIn(page: Page) {
   await page.goto("/");
   await page.getByLabel("Token token").fill("alice-e2e-token");
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByText(/Needs attention/)).toBeVisible();
+  await expect(page.getByText(/Needs you \(/)).toBeVisible();
 }
 
 test("approve a plan from the Goal page and inspect the DAG", async ({ page, request }) => {

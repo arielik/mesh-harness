@@ -2,6 +2,7 @@ import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Attention, LiveView, ProviderInfo } from "../../src/protocol/hub.ts";
 import { api, ApiError } from "./api.ts";
+import { dashboardNav, dashboardView } from "./dashboard.ts";
 import { GoalPage, GoalsBoard, TopicChips } from "./goals.tsx";
 import { MinePage } from "./mine.tsx";
 import { RosterPage } from "./roster.tsx";
@@ -108,20 +109,22 @@ function Header({ data, route, onLogout }: { data: LiveView; route: string; onLo
     return acc;
   }, {});
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  // RL-64 REQ-NYV-17: with a dashboard URL, the nav entries link to the dashboard.
+  const [live, goals, mine, roster] = data.dashboardUrl !== undefined ? dashboardNav(data.dashboardUrl) : ["#/", "#/goals", "#/mine", "#/roster"];
   return (
     <header className="top">
       <strong>mesh</strong>
       <nav className="nav">
-        <a href="#/" className={route === "#/" ? "active" : ""}>
+        <a href={live} className={route === "#/" ? "active" : ""}>
           Live{data.attention.length ? ` (${data.attention.length})` : ""}
         </a>
-        <a href="#/goals" className={route.startsWith("#/goal") ? "active" : ""}>
+        <a href={goals} className={route.startsWith("#/goal") ? "active" : ""}>
           Goals
         </a>
-        <a href="#/mine" className={route === "#/mine" ? "active" : ""}>
+        <a href={mine} className={route === "#/mine" ? "active" : ""}>
           Mine
         </a>
-        <a href="#/roster" className={route === "#/roster" ? "active" : ""}>
+        <a href={roster} className={route === "#/roster" ? "active" : ""}>
           Roster
         </a>
       </nav>
@@ -145,7 +148,7 @@ function Live({ data, onApprove }: { data: LiveView; onApprove: (goal: string) =
   return (
     <>
       <section>
-        <h2>Needs attention ({data.attention.length})</h2>
+        <h2>Needs you ({data.attention.length})</h2>
         <AttentionList items={data.attention} now={data.now} onApprove={onApprove} />
       </section>
 
@@ -265,12 +268,27 @@ function App() {
   if (!data) return <main className="muted">{error ?? "Loading…"}</main>;
   const goalMatch = /^#\/goal\/([^/]+)$/.exec(route);
   const progress = Object.fromEntries(data.goals.map((g) => [g.id, { done: g.done, total: g.total, holders: g.holders }]));
+  // RL-64 REQ-NYV-17: with a dashboard URL, a view other than the goal page is one link to the dashboard.
+  const dash = dashboardView(route, data.dashboardUrl);
   return (
     <main>
       <Header data={data} route={route} onLogout={() => void api.logout().finally(() => setNeedLogin(true))} />
       {error && <p className="error">{error}</p>}
-      {goalMatch ? (
-        <GoalPage key={goalMatch[1]} id={decodeURIComponent(goalMatch[1] as string)} />
+      {dash?.kind === "link" ? (
+        <section>
+          <p>
+            {dash.text} is in the mesh dashboard: <a href={dash.href}>{dash.href}</a>
+          </p>
+        </section>
+      ) : goalMatch ? (
+        <>
+          {dash?.kind === "goal" && (
+            <p>
+              Also in the mesh dashboard: <a href={dash.href}>{dash.href}</a>
+            </p>
+          )}
+          <GoalPage key={goalMatch[1]} id={decodeURIComponent(goalMatch[1] as string)} />
+        </>
       ) : route === "#/mine" ? (
         <MinePage hint={hint} />
       ) : route === "#/roster" ? (

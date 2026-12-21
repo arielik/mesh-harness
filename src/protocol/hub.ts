@@ -1262,7 +1262,8 @@ export interface LiveView {
   attention: Attention[];
   /** RL-64: with `snoozed=exclude` (the default), the snoozed items left out of `attention`. */
   snoozed?: number | undefined;
-  activity: { seq: number; at: number; type: string; user?: string | undefined; goal?: string | undefined; step?: string | undefined; text: string }[];
+  activity: { seq: number; at: number; type: string; user?: string | undefined; goal?: string | undefined; step?: string | undefined; text: string }[];  /** RL-64: the hub's dashboard URL (config `dashboard_url`); absent when unset. */
+  dashboardUrl?: string | undefined;
 }
 
 /** A session in `GET /v1/fleet` (MM-1). */

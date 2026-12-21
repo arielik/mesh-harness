@@ -22,7 +22,7 @@ test("sign in, see the Live page, approve a pending plan", async ({ page, reques
   await page.getByLabel("Token token").fill("alice-e2e-token");
   await page.getByRole("button", { name: "Sign in" }).click();
 
-  await expect(page.getByText(/Needs attention/)).toBeVisible();
+  await expect(page.getByText(/Needs you \(/)).toBeVisible();
   await expect(page.getByText(`Plan v1 for ${goal.id} "IPv6 underlay" awaits approval`)).toBeVisible();
   await expect(page.locator(".goals")).toContainText("IPv6 underlay");
   await expect(page.locator(".people")).toContainText("bob");
@@ -40,7 +40,7 @@ test("a cross-origin write with the session cookie is refused", async ({ page, r
   await page.goto("/");
   await page.getByLabel("Token token").fill("alice-e2e-token");
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByText(/Needs attention/)).toBeVisible();
+  await expect(page.getByText(/Needs you \(/)).toBeVisible();
   const cookies = await page.context().cookies();
   const session = cookies.find((c) => c.name === "mesh_session");
   expect(session?.httpOnly).toBe(true);

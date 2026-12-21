@@ -3,6 +3,7 @@
 //   MESH_HUB_LISTEN  listen:  host:port
 //   MESH_HUB_URL     url:     the public address
 //   MESH_HUB_DB      db:      a SQLite file, or a postgres:// URL for several replicas
+//   MESH_HUB_DASHBOARD_URL  dashboard_url:  the mesh-ai dashboard the web UI links to (RL-64)
 //   (an OIDC provider's client secret comes from the variable its client_secret_env names)
 
 import { existsSync, readFileSync } from "node:fs";
@@ -62,6 +63,8 @@ export type ProviderConfig = z.infer<typeof ProviderConfig>;
 export const HubConfigFile = z.object({
   listen: z.string().default("127.0.0.1:7700"),
   url: z.string().optional(),
+  /** RL-64: the base URL of the mesh-ai dashboard (http or https); the web UI then links its views there. */
+  dashboard_url: z.string().optional(),
   /** A SQLite file (relative to this file), or a postgres:// URL for several hub replicas on one database. */
   db: z.string().default("mesh-hub.db"),
   /** Hub events older than this are deleted (the durable summaries are in git). 0 keeps them forever. */
@@ -152,6 +155,21 @@ export interface HubConfig {
   spotChecks?: { rate: number; minPerWeek: number } | undefined;
   /** RL-31: the overrule-share rule that suspends a deciding agent hash; absent = off. */
   deciderSuspend?: { share: number; windowMs: number; minDecisions: number } | undefined;
+  /** RL-64: the mesh-ai dashboard's base URL, no trailing `/`; absent = the web UI shows its own views. */
+  dashboardUrl?: string | undefined;
+}
+
+/** RL-64: `dashboard_url` (or MESH_HUB_DASHBOARD_URL) without its trailing `/`; another value than an http(s) URL throws. */
+function dashboardUrlOf(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  let u: URL | undefined;
+  try {
+    u = new URL(raw);
+  } catch {
+    u = undefined;
+  }
+  if (!u || (u.protocol !== "http:" && u.protocol !== "https:")) throw new Error(`dashboard_url (or MESH_HUB_DASHBOARD_URL) must be an http or https URL (got "${raw}")`);
+  return raw.replace(/\/+$/, "");
 }
 
 export function isLoopback(host: string): boolean {
@@ -202,6 +220,7 @@ export function buildHubConfig(raw: unknown, opts: { baseDir: string; env: Recor
     service: DEFAULT_POLICIES.service,
   };
   const db = opts.env.MESH_HUB_DB ?? file.db;
+  const dashboardUrl = dashboardUrlOf(opts.env.MESH_HUB_DASHBOARD_URL ?? file.dashboard_url);
   return {
     host,
     port,
@@ -224,6 +243,7 @@ export function buildHubConfig(raw: unknown, opts: { baseDir: string; env: Recor
     calibration: { threshold: file.calibration.threshold },
     ...(file.spot_checks ? { spotChecks: { rate: file.spot_checks.rate, minPerWeek: file.spot_checks.min_per_week } } : {}),
     ...(file.decider_suspend === false ? {} : { deciderSuspend: deciderSuspendOf(file.decider_suspend ?? undefined) }),
+    ...(dashboardUrl !== undefined ? { dashboardUrl } : {}),
   };
 }
 

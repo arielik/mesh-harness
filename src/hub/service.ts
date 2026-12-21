@@ -5136,7 +5136,8 @@ export class HubService {
         .reverse()
         .map((e) => ({ seq: e.seq, at: e.at, type: e.type, user: e.user, goal: e.goal, step: e.step, text: describeEvent(e.type, e.step ?? e.goal, e.payload, hostnames) }));
       const { items: attention, snoozed } = await this.withSnoozes(await this.attentionFor(viewer), mode, now);
-      return { now, me: this.userView(await this.store.getUser(viewer.userId) as UserRow), people, goals, attention, ...(snoozed !== undefined ? { snoozed } : {}), activity };
+      const dashboardUrl = this.config.dashboardUrl;
+      return { now, me: this.userView(await this.store.getUser(viewer.userId) as UserRow), people, goals, attention, ...(snoozed !== undefined ? { snoozed } : {}), activity, ...(dashboardUrl !== undefined ? { dashboardUrl } : {}) };
     });
   }
 
