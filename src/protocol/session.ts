@@ -21,6 +21,39 @@ export function agentOf(s: { agent?: AgentKind | undefined }): AgentKind {
 
 export const Repo = z.object({ id: z.string(), name: z.string() });
 
+/**
+ * RL-62: how the daemon linked a session to its parent session. `ppid`: the parent's pid is in the
+ * child's process ancestry; `environ`: the child's environment names the parent
+ * (`CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID`); `transcript`: the child's transcript head has a
+ * `derived-from` record (`via: subprocess`). The `-unverified` forms: an environ or transcript link that
+ * the ppid chain did not confirm while the child ran (the parent may not have started it).
+ */
+export const ParentVia = z.enum(["ppid", "environ", "transcript", "environ-unverified", "transcript-unverified"]);
+export type ParentVia = z.infer<typeof ParentVia>;
+
+/**
+ * RL-62: the raw lineage signals the daemon read on a session's first hook (`/proc/<pid>/environ` and
+ * the ppid chain), kept so a parent recorded later still links. Local to the daemon.
+ */
+export const LineageHints = z.object({
+  /** `CLAUDE_CODE_SESSION_ID` the process was started with (the parent's Claude session id). */
+  claudeSessionId: z.string().optional(),
+  /** `CLAUDE_PID` the process was started with (the parent's pid). */
+  claudePid: z.number().int().optional(),
+  /** The ppid chain, nearest first, at most 10 pids. */
+  ancestors: z.array(z.number().int()).max(10),
+});
+export type LineageHints = z.infer<typeof LineageHints>;
+
+/** RL-62: the Task (Agent tool) subagents a session runs now; they are not sessions of their own. */
+export const SessionSubagents = z.object({
+  /** Runs with this sid, started, not finished, started within 6 h; the session not ended. */
+  running: z.number().int().min(0),
+  /** The `agent_type` of each running run that names one (`Explore`, `general-purpose`, …); repeats kept. */
+  types: z.array(z.string()),
+});
+export type SessionSubagents = z.infer<typeof SessionSubagents>;
+
 /** RL-14: one UTC day of a session's time on one step, per state (milliseconds). */
 export const DAY_MS = 86_400_000;
 export const StateDay = z
@@ -174,6 +207,22 @@ export const Session = z.object({
    * never synced to the hub.
    */
   remoteControl: z.boolean().optional(),
+  /**
+   * RL-62: the sid of the session that started this one (a `claude -p` child, say); absent when none
+   * is known. Once set it stays, even after the parent ends. Local to the daemon: never synced to the hub.
+   */
+  parent: z.string().optional(),
+  /** RL-62: how `parent` was found; set with it. Local to the daemon. */
+  parentVia: ParentVia.optional(),
+  /** RL-62: Task subagents running now; absent when unknown or none. Local to the daemon. */
+  subagents: SessionSubagents.optional(),
+  /** RL-62: the raw signals read on the first hook to find `parent`. Local to the daemon. */
+  lineageHints: LineageHints.optional(),
+  /**
+   * RL-62: the transcript path `ctxTokens` was read from; `ctxTokens` is kept only while
+   * `transcriptPath` equals it. Local to the daemon.
+   */
+  ctxPath: z.string().optional(),
 });
 export type Session = z.infer<typeof Session>;
 

@@ -1084,6 +1084,67 @@
                           "enum": [
                             "aide"
                           ]
+                        },
+                        "parent": {
+                          "type": "string"
+                        },
+                        "parentVia": {
+                          "type": "string",
+                          "enum": [
+                            "ppid",
+                            "environ",
+                            "transcript",
+                            "environ-unverified",
+                            "transcript-unverified"
+                          ]
+                        },
+                        "subagents": {
+                          "type": "object",
+                          "properties": {
+                            "running": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "types": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "required": [
+                            "running",
+                            "types"
+                          ]
+                        },
+                        "lineageHints": {
+                          "type": "object",
+                          "properties": {
+                            "claudeSessionId": {
+                              "type": "string"
+                            },
+                            "claudePid": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "ancestors": {
+                              "maxItems": 10,
+                              "type": "array",
+                              "items": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              }
+                            }
+                          },
+                          "required": [
+                            "ancestors"
+                          ]
+                        },
+                        "ctxPath": {
+                          "type": "string"
                         }
                       },
                       "required": [
