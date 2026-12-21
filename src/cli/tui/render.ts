@@ -2,9 +2,10 @@
 
 import { basename, dirname } from "node:path";
 import { activityLine, age, confirmLine, messageStage, needsLabel, offerLine, renderFleet, sessionLabel, sessionStage } from "../../core/index.ts";
-import { cell, columnWidths, COLUMNS, cpWidth, ctxPercent, DEFAULT_COLUMNS, fitColumns, headerCells, longestName, PICKER_FOOTER, textWidth, type ColumnKey, type ColumnWidths, type Picker } from "./columns.ts";
+import { cell, columnWidths, COLUMNS, cpWidth, ctxPercent, DEFAULT_COLUMNS, fitColumns, headerCells, longestName, PICKER_FOOTER, shownColumns, textWidth, type ColumnKey, type ColumnWidths, type Picker } from "./columns.ts";
 import { createTheme, type IconName, type Theme } from "./theme.ts";
 import { groupOf, GROUP_ORDER, isAide, ordered, since, type Group, type RoleSession } from "./order.ts";
+import { subCounts } from "./tree.ts";
 import type { AideInstruction, AideNotes, AideProposal, AideTurn, AideView } from "../client.ts";
 import type { FolderEntry } from "../new-session.ts";
 import type { ForYouInput } from "../../core/waiting.ts";
@@ -182,7 +183,7 @@ export function forYouView(r: ForYouRow): { icon: IconName; name: string; text: 
  * same NAME width, so their columns line up with the sessions'.
  */
 export function listColumns(v: Pick<View, "columns" | "width" | "sessions">): { keys: ColumnKey[]; widths: Record<ColumnKey, number> } {
-  const keys = fitColumns(v.columns ?? DEFAULT_COLUMNS, v.width, INDENT);
+  const keys = fitColumns(shownColumns(v.columns ?? DEFAULT_COLUMNS, v.sessions), v.width, INDENT);
   return { keys, widths: columnWidths(keys, v.width, INDENT, longestName(v.sessions, keys.includes("repo"))) };
 }
 
@@ -232,7 +233,7 @@ export function rowCells(
   s: Session,
   keys: readonly ColumnKey[],
   statusW: number,
-  o: { now: number; pending: number; home?: string | undefined; ctx?: "percent" | "tokens" | undefined; ctxWindow?: Readonly<Record<string, number>> | undefined; widths?: ColumnWidths | undefined },
+  o: { now: number; pending: number; home?: string | undefined; ctx?: "percent" | "tokens" | undefined; ctxWindow?: Readonly<Record<string, number>> | undefined; widths?: ColumnWidths | undefined; sub?: number | undefined },
 ): string[] {
   // What a hidden column would show goes at the start of STATUS, so nothing is lost.
   const marks = [
@@ -241,7 +242,7 @@ export function rowCells(
     !keys.includes("kind") && s.bgId ? "bg" : "",
     !keys.includes("labels") && s.labels?.length ? `[${s.labels.join(", ")}]` : "",
   ].filter(Boolean);
-  const input = { now: o.now, pending: o.pending, detail: [...marks, detail(s, o.now)].join(" "), home: o.home, repoShown: keys.includes("repo"), ctx: o.ctx, ctxWindow: o.ctxWindow };
+  const input = { now: o.now, pending: o.pending, detail: [...marks, detail(s, o.now)].join(" "), home: o.home, repoShown: keys.includes("repo"), ctx: o.ctx, ctxWindow: o.ctxWindow, sub: o.sub };
   return keys.map((k) => {
     const col = COLUMNS[k];
     if (k === "status") return statusW === Infinity ? col.cell(s, input) : cell(col.cell(s, input), statusW);
@@ -258,7 +259,8 @@ export const TABLE_STATUS_MAX = 60;
 export function table(sessions: readonly Session[], messages: readonly Message[], keys: readonly ColumnKey[], o: { now: number; home?: string | undefined }): string[] {
   const pending = new Map<string, number>();
   for (const m of messages) if (messageStage(m) === "waiting") pending.set(m.sid, (pending.get(m.sid) ?? 0) + 1);
-  const rows = ordered(sessions).map((s) => rowCells(s, keys, Infinity, { now: o.now, pending: pending.get(s.sid) ?? 0, home: o.home }));
+  const subs = subCounts(sessions);
+  const rows = ordered(sessions).map((s) => rowCells(s, keys, Infinity, { now: o.now, pending: pending.get(s.sid) ?? 0, home: o.home, sub: subs.get(s.sid) }));
   const si = keys.indexOf("status");
   // STATUS is cut at TABLE_STATUS_MAX when other columns follow it, so they stay in line.
   const statusW = Math.min(TABLE_STATUS_MAX, Math.max(COLUMNS.status.header.length, ...rows.map((r) => [...(r[si] ?? "")].length)));
@@ -493,6 +495,7 @@ export function renderList(v: View): ListFrame {
     sidAt.push(undefined);
   }
   const rowOpts = { now: v.now, home: v.home, ctx: v.ctx ?? "percent", ctxWindow: v.ctxWindow, widths };
+  const subs = keys.includes("sub") ? subCounts(v.sessions) : undefined;
   for (let i = vp.top; i < vp.top + vp.shown; i++) {
     const it = items[i] as Item;
     if (it.k === "gap") lines.push("");
@@ -503,7 +506,7 @@ export function renderList(v: View): ListFrame {
       const unreadN = it.g === "IDLE" && v.unread?.size ? list.filter((s) => v.unread?.has(s.sid) && groupOf(s) === "IDLE").length : 0;
       const label = `${it.g} (${it.n})${unreadN ? ` · ${unreadN} unread` : ""}`;
       lines.push(it.g === "AIDE" ? th.bold(label) : it.g === "NEEDS YOU" ? th.fg("warn", label) : it.g === "STALLED / QUIET" ? th.fg("bad", label) : th.dim(label));
-    } else lines.push(sessionRow(it.s, it.g, it.s.sid === v.selected, keys, statusW, { ...rowOpts, pending: pendingBySid.get(it.s.sid) ?? 0, unread: it.g === "IDLE" && v.unread?.has(it.s.sid) === true }, v.width, th));
+    } else lines.push(sessionRow(it.s, it.g, it.s.sid === v.selected, keys, statusW, { ...rowOpts, pending: pendingBySid.get(it.s.sid) ?? 0, sub: subs?.get(it.s.sid), unread: it.g === "IDLE" && v.unread?.has(it.s.sid) === true }, v.width, th));
     sidAt.push(it.k === "row" ? it.s.sid : it.k === "fy" ? it.r.key : undefined);
   }
   if (vp.below > 0) {
@@ -550,7 +553,7 @@ function sessionRow(
   selected: boolean,
   keys: readonly ColumnKey[],
   statusW: number,
-  o: { now: number; pending: number; home?: string | undefined; ctx: "percent" | "tokens"; ctxWindow?: Readonly<Record<string, number>> | undefined; unread?: boolean; widths?: ColumnWidths | undefined },
+  o: { now: number; pending: number; home?: string | undefined; ctx: "percent" | "tokens"; ctxWindow?: Readonly<Record<string, number>> | undefined; unread?: boolean; widths?: ColumnWidths | undefined; sub?: number | undefined },
   width: number,
   th: Theme,
 ): string {

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Session } from "../../protocol/index.ts";
-import { cell, COLUMN_KEYS, COLUMNS, rcCell, textWidth, DEFAULT_COLUMNS, fitColumns, loadColumns, openPicker, parseColumns, pickerColumns, pickerKey, saveColumns, tokens, tuiConfigPath } from "./columns.ts";
+import { cell, COLUMN_KEYS, COLUMNS, rcCell, textWidth, DEFAULT_COLUMNS, DEFAULT_COLUMNS_0182, fitColumns, HIDE_EMPTY_MS, loadColumns, openPicker, parseColumns, pickerColumns, pickerKey, saveColumns, shownColumns, tokens, tuiConfigPath, type ColumnKey, type EmptyMemo } from "./columns.ts";
 import { render, table } from "./render.ts";
 
 const NOW = 10_000_000;
@@ -31,8 +31,8 @@ afterEach(() => {
 });
 
 describe("columns", () => {
-  it("defaults to name, repo, status, ctx, claude, age", () => {
-    expect(DEFAULT_COLUMNS).toStrictEqual(["name", "repo", "status", "ctx", "claude", "age"]);
+  it("defaults to name, repo, status, ctx, claude, sub, age", () => {
+    expect(DEFAULT_COLUMNS).toStrictEqual(["name", "repo", "status", "ctx", "claude", "sub", "age"]);
   });
 
   it("shows Remote Control as on, off or unknown", () => {
@@ -130,5 +130,69 @@ describe("columns", () => {
     expect(pickerColumns(p)).toStrictEqual([...DEFAULT_COLUMNS]);
     expect(pickerKey(p, "\r")).toBe("save");
     expect(pickerKey(p, "\x1b")).toBe("cancel");
+  });
+});
+
+describe("RL-62 SUB column (REQ-62-27)", () => {
+  const parent = s({ sid: "p1", name: "orch", state: "working" });
+  const kid = (sid: string, over: Partial<Session> = {}) => s({ sid, name: sid, parent: "p1", parentVia: "ppid", state: "working", ...over });
+
+  it("test_RL62_sub_column_counts_running_direct_children_blank_when_0", () => {
+    expect(COLUMNS.sub).toMatchObject({ header: "SUB", width: 3, right: true, hideEmpty: true });
+    expect(COLUMNS.sub.cell(parent, { now: NOW, pending: 0, detail: "", sub: 2 })).toBe("2");
+    expect(COLUMNS.sub.cell(parent, { now: NOW, pending: 0, detail: "", sub: 0 })).toBe("");
+    expect(COLUMNS.sub.cell(parent, { now: NOW, pending: 0, detail: "" })).toBe("");
+    expect(DEFAULT_COLUMNS.indexOf("sub")).toBe(DEFAULT_COLUMNS.indexOf("age") - 1);
+    const out = table([parent, kid("k1"), kid("k2"), kid("k3", { state: "ended", endedAt: NOW - 1000 })], [], ["name", "sub", "status"], { now: NOW });
+    expect(out[0]).toBe("NAME        SUB  STATUS");
+    expect(out.find((l) => l.startsWith("orch"))).toMatch(/^orch\s+2 {2}/);
+    expect(out.find((l) => l.startsWith("k1"))).toBe(`${cell("k1", 10)}  ${cell("", 3)}  working · turn 3 · 1m`);
+  });
+
+  it("test_RL62_sub_column_hides_when_no_row_has_a_value_with_hysteresis", () => {
+    const keys: ColumnKey[] = ["name", "status", "sub", "age"];
+    expect(shownColumns(keys, [parent])).toStrictEqual(["name", "status", "age"]);
+    expect(shownColumns(keys, [parent, kid("k1")])).toStrictEqual(keys);
+    // A list with no hideEmpty column is unchanged.
+    expect(shownColumns(["name", "status"], [parent])).toStrictEqual(["name", "status"]);
+    const memo: EmptyMemo = { now: NOW, seen: new Map() };
+    expect(shownColumns(keys, [parent], memo)).not.toContain("sub");
+    expect(shownColumns(keys, [parent, kid("k1")], memo)).toContain("sub");
+    memo.now = NOW + HIDE_EMPTY_MS - 1;
+    expect(shownColumns(keys, [parent, kid("k1", { state: "ended", endedAt: NOW })], memo)).toContain("sub");
+    memo.now = NOW + HIDE_EMPTY_MS;
+    expect(shownColumns(keys, [parent], memo)).not.toContain("sub");
+    // A new value shows it again and restarts the 10 minutes.
+    memo.now = NOW + 2 * HIDE_EMPTY_MS;
+    expect(shownColumns(keys, [parent, kid("k1")], memo)).toContain("sub");
+    memo.now = NOW + 2 * HIDE_EMPTY_MS + 60_000;
+    expect(shownColumns(keys, [parent], memo)).toContain("sub");
+  });
+
+  it("test_RL62_sub_column_in_the_list_only_when_a_row_has_a_value", () => {
+    const head = (sessions: Session[]) => render({ sessions, messages: [], now: NOW, width: 120, height: 12, header: "H", color: false }).find((l) => l.includes("NAME")) ?? "";
+    expect(head([parent])).not.toContain("SUB");
+    expect(head([parent, kid("k1")])).toMatch(/CLAUDE\s+SUB\s+AGE/);
+  });
+
+  it("test_RL62_columns_migration_0182_default_becomes_the_new_default", () => {
+    const d = mkdtempSync(join(tmpdir(), "mesh-cols-"));
+    dirs.push(d);
+    writeFileSync(tuiConfigPath(d), JSON.stringify({ columns: [...DEFAULT_COLUMNS_0182], other: 1 }));
+    expect(loadColumns(d)).toStrictEqual([...DEFAULT_COLUMNS]);
+    // Any other saved list stays as it is.
+    writeFileSync(tuiConfigPath(d), JSON.stringify({ columns: ["name", "repo", "status", "ctx", "age"] }));
+    expect(loadColumns(d)).toStrictEqual(["name", "repo", "status", "ctx", "age"]);
+    writeFileSync(tuiConfigPath(d), JSON.stringify({ columns: ["name", "repo", "status", "ctx", "claude", "age", "rc"] }));
+    expect(loadColumns(d)).toStrictEqual(["name", "repo", "status", "ctx", "claude", "age", "rc"]);
+  });
+
+  it("test_RL62_columns_load_drops_unknown_keys_not_the_whole_list", () => {
+    const d = mkdtempSync(join(tmpdir(), "mesh-cols-"));
+    dirs.push(d);
+    writeFileSync(tuiConfigPath(d), JSON.stringify({ columns: ["name", "future", "sub", "status", "age"] }));
+    expect(loadColumns(d)).toStrictEqual(["name", "sub", "status", "age"]);
+    writeFileSync(tuiConfigPath(d), JSON.stringify({ columns: ["future"] }));
+    expect(loadColumns(d)).toBeUndefined();
   });
 });

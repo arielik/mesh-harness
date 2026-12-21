@@ -374,7 +374,7 @@ describe("RL-59 T1 settings", () => {
     const p = { cursor: 0 };
     const lines = renderSettings(p, DEFAULT_SETTINGS, { width: 100, height: 20, header: "mesh", color: false, layoutNote: "note" });
     expect(lines).toHaveLength(20);
-    expect(lines.join("\n")).toContain("› Columns  name,repo,status,ctx,claude,age");
+    expect(lines.join("\n")).toContain("› Columns  name,repo,status,ctx,claude,sub…");
     expect(settingsKey(p, DEFAULT_SETTINGS, ENTER)).toEqual({ kind: "columns" });
     expect(settingsKey(p, DEFAULT_SETTINGS, "j")).toEqual({ kind: "none" });
     expect(p.cursor).toBe(1);

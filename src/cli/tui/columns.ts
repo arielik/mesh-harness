@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { age } from "../../core/fleet.ts";
 import { sessionLabel } from "../../core/session-state.ts";
 import type { Session } from "../../protocol/index.ts";
+import { subCounts } from "./tree.ts";
 
 export const COLUMN_KEYS = [
   "name",
@@ -26,6 +27,7 @@ export const COLUMN_KEYS = [
   "auto",
   "msg",
   "shells",
+  "sub",
   "kind",
   "agent",
   "claude",
@@ -35,8 +37,11 @@ export const COLUMN_KEYS = [
 ] as const;
 export type ColumnKey = (typeof COLUMN_KEYS)[number];
 
-/** The columns of a plain `mesh`. */
-export const DEFAULT_COLUMNS: readonly ColumnKey[] = ["name", "repo", "status", "ctx", "claude", "age"];
+/** The columns of a plain `mesh` (RL-62: SUB before AGE; it hides itself while no row has a value). */
+export const DEFAULT_COLUMNS: readonly ColumnKey[] = ["name", "repo", "status", "ctx", "claude", "sub", "age"];
+
+/** RL-62 REQ-62-27: the 0.1.82 default; a saved list equal to it is upgraded to DEFAULT_COLUMNS. */
+export const DEFAULT_COLUMNS_0182: readonly ColumnKey[] = ["name", "repo", "status", "ctx", "claude", "age"];
 
 /** Columns that stay when the terminal is too narrow for all of them. */
 const KEEP: ReadonlySet<ColumnKey> = new Set(["name", "status", "age"]);
@@ -59,6 +64,8 @@ export interface CellInput {
   ctx?: "percent" | "tokens" | undefined;
   /** RL-59 T1: the `ctxWindow` setting: the window per model. */
   ctxWindow?: Readonly<Record<string, number>> | undefined;
+  /** RL-62 REQ-62-27: the SUB value of this row (running direct child sessions, `subCounts`). */
+  sub?: number | undefined;
 }
 
 export interface Column {
@@ -69,6 +76,8 @@ export interface Column {
   right?: boolean;
   /** What the column is, for the picker and `--columns help`. */
   about: string;
+  /** RL-62: hidden while no row of the view has a value (`shownColumns`, with hysteresis). */
+  hideEmpty?: boolean;
   cell(s: Session, c: CellInput): string;
 }
 
@@ -127,6 +136,8 @@ export const COLUMNS: Readonly<Record<ColumnKey, Column>> = {
   auto: { key: "auto", header: "AUTO", width: 5, about: "the autopilot level", cell: (s) => s.autopilot ?? "nudge" },
   msg: { key: "msg", header: "MSG", width: 3, right: true, about: "messages that wait for delivery", cell: (_s, c) => (c.pending ? `✉${c.pending}` : "") },
   shells: { key: "shells", header: "SH", width: 2, right: true, about: "Bash commands that run now", cell: (s) => (s.shells ? String(s.shells) : "") },
+  // RL-62 REQ-62-27: running child sessions (a `claude -p` it started), direct children only; Task subagents are not counted.
+  sub: { key: "sub", header: "SUB", width: 3, right: true, hideEmpty: true, about: "running child sessions it started (claude -p), direct children only", cell: (_s, c) => (c.sub ? String(c.sub) : "") },
   kind: { key: "kind", header: "KIND", width: 11, about: "interactive, background, print", cell: (s) => (s.bgId ? `bg ${s.bgId}` : s.kind) },
   agent: { key: "agent", header: "AGENT", width: 8, about: "claude or opencode", cell: (s) => s.agent ?? "claude" },
   // RL-57 REQ-V-6: the Claude Code build the session runs; `↑` when a newer one is installed.
@@ -237,6 +248,31 @@ export function parseColumns(spec: string): ColumnKey[] {
   return out;
 }
 
+/** RL-62: a `hideEmpty` column shows for 10 min after the last row value it had, so the columns do not jump. */
+export const HIDE_EMPTY_MS = 10 * 60_000;
+
+/** RL-62: when each `hideEmpty` column last had a value (one per TUI run; `shownColumns` updates it). */
+export type EmptyMemo = { now: number; seen: Map<ColumnKey, number> };
+
+/**
+ * RL-62 REQ-62-27: `keys` without the `hideEmpty` columns no row of `sessions` has a value in. With `memo`
+ * (hysteresis), a column that had a value stays until HIDE_EMPTY_MS after the last one; without it, the
+ * choice is made from `sessions` alone.
+ */
+export function shownColumns(keys: readonly ColumnKey[], sessions: readonly Session[], memo?: EmptyMemo): ColumnKey[] {
+  if (!keys.some((k) => COLUMNS[k].hideEmpty)) return [...keys];
+  const hasValue = (k: ColumnKey) => (k === "sub" ? subCounts(sessions).size > 0 : true);
+  return keys.filter((k) => {
+    if (!COLUMNS[k].hideEmpty) return true;
+    if (hasValue(k)) {
+      memo?.seen.set(k, memo.now);
+      return true;
+    }
+    const at = memo?.seen.get(k);
+    return at !== undefined && memo !== undefined && memo.now - at < HIDE_EMPTY_MS;
+  });
+}
+
 /** The columns that fit `width` (row indent included): drop from the right, keeping NAME, STATUS and AGE. */
 export function fitColumns(keys: readonly ColumnKey[], width: number, indent: number): ColumnKey[] {
   const cols = [...keys];
@@ -315,7 +351,12 @@ export function loadColumns(configDir: string): ColumnKey[] | undefined {
   try {
     const j = JSON.parse(readFileSync(p, "utf8")) as { columns?: unknown };
     if (!Array.isArray(j.columns) || !j.columns.every((x) => typeof x === "string")) return undefined;
-    return parseColumns(j.columns.join(","));
+    // RL-62: a key this version does not know is dropped, not the whole list (a newer version may add columns).
+    const known = j.columns.filter((x: string) => (COLUMN_KEYS as readonly string[]).includes(x.trim().toLowerCase()));
+    if (known.length === 0) return undefined;
+    const keys = parseColumns(known.join(","));
+    // RL-62 REQ-62-27: the 0.1.82 default, saved as is, becomes today's default.
+    return keys.join(",") === DEFAULT_COLUMNS_0182.join(",") ? [...DEFAULT_COLUMNS] : keys;
   } catch {
     return undefined;
   }
