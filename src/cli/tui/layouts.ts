@@ -12,11 +12,13 @@
  * Pure, except the two pollers at the end (preview, activity), which call the functions they are given.
  */
 import type { ActivityFeedView, ActivityItem, PreviewView } from "../../protocol/views.ts";
-import { messageStage } from "../../core/index.ts";
+import { messageStage, sessionLabel } from "../../core/index.ts";
 import type { Message, Session } from "../../protocol/index.ts";
 import { cell, claudeCell, ctxPercent, ctxWindowOf, tokens } from "./columns.ts";
-import { age, cleanLine, detail, forYouCount, forYouLine, forYouNameWidth, forYouView, groupOf, listChrome, listHeadLine, renderList, resumeLine, ruleLine, since, themeOf, tildePath, wrapText, type ForYouRow, type HintContext, type ListFrame, type View } from "./render.ts";
+import { age, cleanLine, detail, forYouCount, MORE_KEY, tasksNote, forYouLine, forYouNameWidth, forYouView, groupOf, listChrome, listHeadLine, renderList, resumeLine, ruleLine, since, themeOf, tildePath, wrapText, type ForYouRow, type HintContext, type ListFrame, type View } from "./render.ts";
+import { whoOf } from "./text.ts";
 import { debriefFacts, paneCap, PANE_FULL_MIN, type DebriefItem } from "./debriefs.ts";
+import { parentsOf } from "./tree.ts";
 
 export { forYouLine, forYouView, ruleLine, type ForYouRow };
 import type { Region } from "./screen.ts";
@@ -208,12 +210,62 @@ export interface DetailContext {
   installed?: string | undefined;
   home?: string | undefined;
   ctxWindow?: Readonly<Record<string, number>> | undefined;
+  /** RL-62 REQ-62-28: every session (the PARENT and SUB-AGENTS facts look up the parent and the children). */
+  sessions?: readonly Session[] | undefined;
+}
+
+/** RL-62 REQ-62-28: how the daemon linked a child to its parent, as the PARENT fact says it. */
+const VIA_TEXT: Record<NonNullable<Session["parentVia"]>, string> = {
+  ppid: "linked by the process tree",
+  environ: "linked by its environment",
+  transcript: "linked by its transcript",
+  "environ-unverified": "linked by its environment, unverified (the process tree does not confirm it)",
+  "transcript-unverified": "linked by its transcript, unverified (the process tree does not confirm it)",
+};
+
+/** The start of the local day of `now`. */
+function dayStart(now: number): number {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+/**
+ * RL-62 REQ-62-28 (§3.7, M4): the tree facts of a session. A child: PARENT, its parent's name, `(ended)` when it
+ * ended, and the signal that linked it (`unverified` when so). A parent: SUB-AGENTS, its running child sessions by
+ * name (`(claude -p)` when all are print runs), its running Task subagents, and the child sessions it started
+ * today. No PANE fact: a child keeps the pane it records (owner decision 2026-12-21, O9 withdrawn).
+ */
+export function treeFacts(s: Session, sessions: readonly Session[], now: number): [string, string][] {
+  const out: [string, string][] = [];
+  const parents = parentsOf(sessions);
+  const p = parents.get(s.sid);
+  if (s.parent !== undefined && s.parent !== s.sid) {
+    const name = p ? sessionLabel(p) : `${s.parent.slice(0, 8)} (not listed)`;
+    out.push(["PARENT", [`${name}${p?.state === "ended" ? " (ended)" : ""}`, s.parentVia ? VIA_TEXT[s.parentVia] : ""].filter(Boolean).join(" · ")]);
+  }
+  const kids = sessions.filter((c) => parents.get(c.sid)?.sid === s.sid);
+  const running = kids.filter((c) => c.state !== "ended");
+  const tasks = tasksNote(s).replace(/^ · /, "");
+  if (kids.length === 0 && !tasks) return out;
+  const parts: string[] = [];
+  if (kids.length) {
+    const names = running.map((c) => whoOf(c)).join(", ");
+    const print = running.length > 0 && running.every((c) => c.kind === "print") ? " (claude -p)" : "";
+    parts.push(running.length ? `${running.length} running: ${names}${print}` : "none running");
+  }
+  if (tasks) parts.push(tasks);
+  if (kids.length) parts.push(`today: ${kids.filter((c) => c.startedAt >= dayStart(now)).length}`);
+  out.push(["SUB-AGENTS", parts.join(" · ")]);
+  return out;
 }
 
 /** The labelled facts of a session (label, text): what it waits for, its last message, step, goal, messages, context, run, Claude. */
 export function sessionFacts(s: Session, c: DetailContext, short = false): [string, string][] {
   const g = groupOf(s);
   const out: [string, string][] = [[`${g === "STALLED / QUIET" ? "QUIET" : g} ${age(since(s, c.now))}`, detail(s, c.now)]];
+  // RL-62 REQ-62-28: PARENT (a child) or SUB-AGENTS (a parent), right under the state.
+  if (c.sessions) out.push(...treeFacts(s, c.sessions, c.now));
   if (s.lastMessage) out.push(["LAST", `"${cleanLine(s.lastMessage)}"`]);
   if (s.step) {
     out.push(["STEP", `${s.step}${s.asked ? " · asked a question (mesh_ask)" : ""}${s.escalated ? " · escalated to you" : ""}`]);
@@ -280,6 +332,11 @@ export function detailBody(v: View, item: ForYouRow | undefined, s: Session | un
     const lines = paras.flatMap((p) => wrapText(cleanLine(p), Math.max(8, width - 4)).map((l) => `  ${l}`));
     if (item.at !== undefined) lines.push(th.dim(`  waiting ${age(Math.max(0, c.now - item.at))} · ⏎ opens it`));
     return lines;
+  }
+  // RL-62 REQ-62-25: the `… k more` row of a parent's children.
+  if (!s && v.selected?.startsWith(MORE_KEY)) {
+    const p = v.sessions.find((x) => x.sid === v.selected?.slice(MORE_KEY.length));
+    return [th.dim(cell(`  more sub-sessions of ${p ? sessionLabel(p) : "its parent"} · → shows them all · ← folds them`, width).trimEnd())];
   }
   if (!s) return [th.dim(v.sessions.length ? "  no row selected" : "  no session yet")];
   const out: string[] = [];
@@ -370,7 +427,7 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
   // Detail: the row under the cursor in full (RL-62: a FOR YOU item, a debrief of the pane, or a session).
   const item = inp.forYou.find((r) => r.key === v.selected) ?? v.debriefRows?.find((r) => r.key === v.selected);
   const s = item ? undefined : v.sessions.find((x) => x.sid === v.selected);
-  const c: DetailContext = { now: v.now, messages: v.messages, installed: inp.installed, home: v.home, ctxWindow: v.ctxWindow };
+  const c: DetailContext = { now: v.now, messages: v.messages, installed: inp.installed, home: v.home, ctxWindow: v.ctxWindow, sessions: v.sessions };
   const title = item
     ? { left: item.title ?? `${forYouView(item).name} · ${cleanLine(forYouView(item).text)}`, right: isDebriefItem(item) ? `${cleanLine(item.src.debrief.repo)} · ${item.src.debrief.step}${v.openKey === item.key ? " · open" : ""}` : v.openKey === item.key ? "open" : "" }
     : s

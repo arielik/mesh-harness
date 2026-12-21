@@ -48,7 +48,6 @@ import {
   MACHINES_FOOTER,
   newPanelRows,
   noticeCase,
-  ordered,
   orderedProposals,
   outdatedCount,
   pendingInstructions,
@@ -58,7 +57,6 @@ import {
   proposalPages,
   proposedNotice,
   READ_TO_THE_END,
-  findFilter,
   findForYou,
   renderGoals,
   renderLoading,
@@ -74,6 +72,9 @@ import {
   useColor,
   watchRoom,
   whoOf,
+  listTree,
+  MORE_KEY,
+  treeKey,
   type GoalRow,
   type HintContext,
   type LoginCase,
@@ -83,6 +84,7 @@ import {
   type NoticeInput,
   type WatchState,
 } from "./render.ts";
+import { treeRows, type SessionRow, type TreeRow } from "./tree.ts";
 import { jump } from "../jump-pane.ts";
 
 export { ATTACH_FAIL_MS, attachResult, jump, jumpFailText, suspendedText, type AttachChild, type AttachDeps, type AttachEnd, type JumpResult } from "../jump-pane.ts";
@@ -398,6 +400,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   let find: string | undefined;
   /** RL-59 T1: the list viewport's first item and the session on each screen line (mouse). */
   let listTop = 0;
+  /** RL-62 REQ-62-25: the fold state of this run, per parent sid (true: folded), and the parents whose `… k more` was opened. */
+  const fold = new Map<string, boolean>();
+  const expanded = new Set<string>();
   let sidAt: (string | undefined)[] = [];
   /**
    * RL-59 T4: the aide line's turns and draft, and the Detail layout's pollers. The band and the detail panel draw
@@ -447,8 +452,12 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
    */
   const hintRowOf = (onItem: boolean, s: Session | undefined): HintContext | undefined => {
     if (onItem) return visibleDebriefs().some((r) => r.key === selected) ? "debrief" : "item";
+    if (selected?.startsWith(MORE_KEY)) return "more";
     if (!s) return undefined;
     if (s.state === "ended") return "ended";
+    // RL-62 REQ-62-25: a top-level row with children under it: `←` folds, `→` unfolds.
+    const tr = treeRowOf(s.sid);
+    if (tr?.k === "session" && tr.depth === 0 && tr.children > 0) return tr.folded ? "parent-folded" : "parent-open";
     const parent = settings.subSessions !== "flat" && s.parent !== undefined ? data.sessions.find((p) => p.sid === s.parent) : undefined;
     if (parent) {
       const loose = parent.state === "ended" || s.parentVia === "environ-unverified" || s.parentVia === "transcript-unverified";
@@ -540,9 +549,14 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const dbRows = visibleDebriefs();
     const onItem = selected !== undefined && (fyRows.some((r) => r.key === selected) || dbRows.some((r) => r.key === selected));
     // RL-59 T1: a find that shows nothing keeps the cursor for when it is cleared.
-    if (!onItem && list.length > 0 && !list.some((s) => s.sid === selected)) {
-      selected = list[0]?.sid;
-      onAide = list[0] !== undefined && groupOf(list[0]) === "AIDE";
+    // RL-62 REQ-62-25: the cursor may be on a `… k more` row.
+    const onMore = selected?.startsWith(MORE_KEY) === true && treeRowOf(selected) !== undefined;
+    if (!onItem && !onMore && list.length > 0 && !list.some((s) => s.sid === selected)) {
+      // RL-62: a child that was folded away (or left the tree), or a `… k more` row that went: its parent, when drawn.
+      const parentSid = selected?.startsWith(MORE_KEY) ? selected.slice(MORE_KEY.length) : data.sessions.find((s) => s.sid === selected)?.parent;
+      const to = list.find((s) => s.sid === parentSid) ?? list[0];
+      selected = to?.sid;
+      onAide = to !== undefined && groupOf(to) === "AIDE";
     }
     if (opened && opened.key !== selected) closeOpened();
     const openItemNow = opened ? itemOf(opened.key) : undefined;
@@ -596,6 +610,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       hints: inLine ? AIDE_TYPING_HINTS : openItemNow && opened && !prompt ? `${openHints(openItemNow, opened.page, openPages)} · ? keys` : undefined,
       forYou: fyRows,
       debriefRows: dbRows,
+      subSessions: settings.subSessions,
+      fold,
+      expanded,
       openKey: openItemNow ? opened?.key : undefined,
       openLines: openItemNow && opened ? openLines(openItemNow, openW, opened.page, now) : undefined,
       snoozed: fySnoozed,
@@ -626,8 +643,12 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     screen.paint({ regions });
   };
 
-  /** RL-59 T1: the sessions the cursor moves through: display order, after the find. */
-  const visibleOrder = (): Session[] => findFilter(ordered(data.sessions), find);
+  /** RL-62 REQ-62-25: the drawn tree (after the find), with this run's fold state and opened `… k more` rows. */
+  const visibleTree = () => listTree({ sessions: data.sessions, find, now: Date.now(), subSessions: settings.subSessions, fold, expanded });
+  /** RL-59 T1: the sessions the cursor moves through: display order, after the find; RL-62: tree order, folded children left out. */
+  const visibleOrder = (): Session[] => treeRows(visibleTree()).flatMap((r) => (r.k === "session" ? [r.s] : []));
+  /** RL-62 REQ-62-25: the drawn tree row of a key (a session, or a `… k more` row). */
+  const treeRowOf = (key: string | undefined): TreeRow | undefined => (key === undefined ? undefined : treeRows(visibleTree()).find((r) => treeKey(r) === key));
 
   /** RL-59 T1: paint a frame through the screen layer; with MESH_TUI_STATS=1, the stats corner on line 2. */
   let buildMs = 0;
@@ -715,7 +736,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   const itemOf = (key: string | undefined): ForYouItem | undefined =>
     key === undefined ? undefined : ((forYou.find((r) => r.key === key && "src" in r) as ForYouItem | undefined) ?? debriefRows.find((r) => r.key === key));
   /** One cursor over FOR YOU, then the sessions, then the debriefs (v2 M1; RL-62 REQ-62-17). */
-  const cursorKeys = (): string[] => [...visibleForYou().map((r) => r.key), ...visibleOrder().map((s) => s.sid), ...visibleDebriefs().map((r) => r.key)];
+  const cursorKeys = (): string[] => [...visibleForYou().map((r) => r.key), ...treeRows(visibleTree()).map(treeKey), ...visibleDebriefs().map((r) => r.key)];
   /** The width of an open item's lines: the panel's in Detail, else the screen's. */
   const openWidth = (): number => {
     const width = out.columns ?? 100;
@@ -2572,6 +2593,52 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           selected = next;
           status = `snoozed ${row.name ?? row.key} for 1 h (this TUI only)`;
           rebuildForYou();
+          return draw();
+        }
+        return;
+      }
+      // RL-62 REQ-62-25: `←` folds the parent under the cursor (or the parent of the child under it, and the cursor
+      // goes there), `→` unfolds; on a `… k more` row, `→` or `⏎` shows every child. The state lasts for the run.
+      const left = key === "\x1b[D" || key === "\x1bOD";
+      const right = key === "\x1b[C" || key === "\x1bOC";
+      const tr = treeRowOf(selected);
+      if (tr?.k === "more") {
+        if (right || key === "\r" || key === " ") {
+          const shown = new Set(treeRows(visibleTree()).map(treeKey));
+          expanded.add(tr.parent.sid);
+          const rows = treeRows(visibleTree());
+          const at = rows.findIndex((r) => r.k === "session" && r.s.sid === tr.parent.sid);
+          const next = rows.slice(at + 1).find((r): r is SessionRow => r.k === "session" && r.depth === 1 && !shown.has(r.s.sid));
+          selected = next?.s.sid ?? tr.parent.sid;
+          status = `showing every sub-session of ${whoOf(tr.parent)} (this run; ← folds them)`;
+          return draw();
+        }
+        if (left) {
+          fold.set(tr.parent.sid, true);
+          selected = tr.parent.sid;
+          return draw();
+        }
+        if ("sazxUnL".includes(key) && key.length === 1) {
+          status = `${tr.n} more sub-sessions of ${whoOf(tr.parent)}: → shows them`;
+          return draw();
+        }
+        return;
+      }
+      if ((left || right) && tr?.k === "session") {
+        if (tr.depth === 0 && tr.children > 0) {
+          if (tr.folded !== left) fold.set(tr.s.sid, left);
+          return draw();
+        }
+        if (tr.depth === 1 && left) {
+          // The child's root: the last top-level row above it.
+          const rows = treeRows(visibleTree());
+          const i = rows.findIndex((r) => r.k === "session" && r.s.sid === tr.s.sid);
+          const root = rows.slice(0, i).reverse().find((r): r is SessionRow => r.k === "session" && r.depth === 0);
+          if (root) {
+            fold.set(root.s.sid, true);
+            selected = root.s.sid;
+            onAide = groupOf(root.s) === "AIDE";
+          }
           return draw();
         }
         return;

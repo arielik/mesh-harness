@@ -6,7 +6,7 @@ import { cell, columnWidths, COLUMNS, cpWidth, ctxPercent, DEFAULT_COLUMNS, fitC
 import { createTheme, type IconName, type Theme } from "./theme.ts";
 import { paneCap, paneLines, PANE_FULL_MIN, type DebriefItem } from "./debriefs.ts";
 import { groupOf, GROUP_ORDER, isAide, ordered, since, type Group, type RoleSession } from "./order.ts";
-import { subCounts } from "./tree.ts";
+import { buildTree, foldsAway, groupCount, moreText, parentsOf, subCounts, treeMark, treePrefix, treeRows, type SessionRow, type SubSessionsMode, type TreeGroup, type TreeRow } from "./tree.ts";
 import type { AideInstruction, AideNotes, AideProposal, AideTurn, AideView } from "../client.ts";
 import type { FolderEntry } from "../new-session.ts";
 import type { ForYouInput } from "../../core/waiting.ts";
@@ -41,7 +41,7 @@ export function detail(s: Session, now: number): string {
       if (s.launching) return "starting Claude…";
       // No hook yet: the session started before `mesh setup`, so mesh only sees what Claude reports.
       if (s.hooksVersion === undefined && s.turns === 0) return "working · started before mesh setup (restart it to count turns)";
-      return `working · turn ${s.turns} · ${age(now - (s.lastTurnStartAt ?? s.lastEventAt))}${shellsNote(s)}`;
+      return `working · turn ${s.turns} · ${age(now - (s.lastTurnStartAt ?? s.lastEventAt))}${shellsNote(s)}${tasksNote(s)}`;
     case "STALLED / QUIET":
       return s.state === "stalled"
         ? "stopped with its step open"
@@ -49,8 +49,21 @@ export function detail(s: Session, now: number): string {
     case "ENDED":
       return `ended (${s.endedReason ?? "?"})`;
     default:
-      return s.lastMessage ? `done: ${s.lastMessage}` : "idle";
+      return `${s.lastMessage ? `done: ${s.lastMessage}` : "idle"}${tasksNote(s)}`;
   }
+}
+
+/**
+ * RL-62 REQ-62-28 (C-6): ` · 1 Task (Explore)`, ` · 3 Task (2 Explore, 1 general-purpose)` when the session runs Task
+ * subagents now (`subagents`, from the daemon), else "". Child sessions are not named here: SUB counts them.
+ */
+export function tasksNote(s: Pick<Session, "subagents" | "state">): string {
+  const n = s.subagents?.running ?? 0;
+  if (n <= 0 || s.state === "ended") return "";
+  const counts = new Map<string, number>();
+  for (const t of s.subagents?.types ?? []) counts.set(t, (counts.get(t) ?? 0) + 1);
+  const types = [...counts].map(([t, k]) => (counts.size === 1 && k === n ? t : `${k} ${t}`)).join(", ");
+  return ` · ${n} Task${types ? ` (${types})` : ""}`;
 }
 
 /** ` · 2 shells running` when the session's Claude runs Bash tool commands, else "". */
@@ -187,6 +200,12 @@ export interface View {
   paneCap?: number | undefined;
   /** RL-62 REQ-62-13: the pane is one line until the cursor enters it (default: under 30 rows). */
   paneShort?: boolean | undefined;
+  /** RL-62 REQ-62-25: the `subSessions` setting (default `open`; `flat`: no tree, as in 0.1.82). */
+  subSessions?: SubSessionsMode | undefined;
+  /** RL-62 REQ-62-25: the fold state of this run, per parent sid (true: folded). */
+  fold?: ReadonlyMap<string, boolean> | undefined;
+  /** RL-62 REQ-62-25: parents whose `… k more` row was opened: every child shows. */
+  expanded?: ReadonlySet<string> | undefined;
 }
 
 /**
@@ -233,9 +252,46 @@ export function forYouView(r: ForYouRow): { icon: IconName; name: string; text: 
  * The columns of the list at the view's width and the width of each (RL-59: NAME grows to the longest name of
  * the sessions, all of them so a find does not move the columns; STATUS gets the rest).
  */
-export function listColumns(v: Pick<View, "columns" | "width" | "sessions">): { keys: ColumnKey[]; widths: Record<ColumnKey, number> } {
+export function listColumns(v: Pick<View, "columns" | "width" | "sessions" | "subSessions">): { keys: ColumnKey[]; widths: Record<ColumnKey, number> } {
   const keys = fitColumns(shownColumns(v.columns ?? DEFAULT_COLUMNS, v.sessions), v.width, INDENT);
-  return { keys, widths: columnWidths(keys, v.width, INDENT, longestName(v.sessions, keys.includes("repo"))) };
+  return { keys, widths: columnWidths(keys, v.width, INDENT, Math.max(longestName(v.sessions, keys.includes("repo")), treeNameWidth(v.sessions, keys.includes("repo"), v.subSessions))) };
+}
+
+/**
+ * RL-62 REQ-62-25: the widest NAME cell with its tree prefix (`▾ ` on a parent, `  ├ ` on a child), over every
+ * session whatever is folded, so a fold or a find does not move the columns. 0 with `flat` or no link.
+ */
+export function treeNameWidth(sessions: readonly Session[], repoShown: boolean, mode?: SubSessionsMode): number {
+  if (mode === "flat") return 0;
+  const parents = parentsOf(sessions);
+  if (parents.size === 0) return 0;
+  const isParent = new Set([...parents.values()].map((p) => p.sid));
+  let w = 0;
+  for (const s of sessions) {
+    const extra = parents.has(s.sid) ? 4 : isParent.has(s.sid) ? 2 : 0;
+    if (extra) w = Math.max(w, extra + textWidth(COLUMNS.name.cell(s, { now: 0, pending: 0, detail: "", repoShown })));
+  }
+  return w;
+}
+
+/** RL-62 REQ-62-25: the cursor key of a `… k more` row (the cursor stops on it; `→` or `⏎` shows every child). */
+export const MORE_KEY = "more:";
+export function moreKey(parentSid: string): string {
+  return `${MORE_KEY}${parentSid}`;
+}
+
+/**
+ * RL-62 REQ-62-25, 26: the session tree the list draws: the sessions the find leaves, as tree groups (tree.ts) with
+ * the view's `subSessions` mode, fold state and opened `… k more` rows.
+ */
+export function listTree(v: Pick<View, "sessions" | "find" | "now" | "subSessions" | "fold" | "expanded">): TreeGroup[] {
+  const list = v.find !== undefined ? v.sessions.filter((s) => findMatch(s, v.find ?? "")) : v.sessions;
+  return buildTree(list, { now: v.now, mode: v.subSessions, fold: v.fold, expanded: v.expanded });
+}
+
+/** RL-62 REQ-62-25: the cursor key of a tree row: a session's sid, or the `… k more` row's key. */
+export function treeKey(r: TreeRow): string {
+  return r.k === "session" ? r.s.sid : moreKey(r.parent.sid);
 }
 
 /** RL-62 REQ-62-2: the NAME width of the FOR YOU rows: the longest FOR YOU name, clamped 8-16. */
@@ -290,7 +346,7 @@ export function rowCells(
   s: Session,
   keys: readonly ColumnKey[],
   statusW: number,
-  o: { now: number; pending: number; home?: string | undefined; ctx?: "percent" | "tokens" | undefined; ctxWindow?: Readonly<Record<string, number>> | undefined; widths?: ColumnWidths | undefined; sub?: number | undefined },
+  o: { now: number; pending: number; home?: string | undefined; ctx?: "percent" | "tokens" | undefined; ctxWindow?: Readonly<Record<string, number>> | undefined; widths?: ColumnWidths | undefined; sub?: number | undefined; tree?: RowTree | undefined },
 ): string[] {
   // What a hidden column would show goes at the start of STATUS, so nothing is lost.
   const marks = [
@@ -299,14 +355,31 @@ export function rowCells(
     !keys.includes("kind") && s.bgId ? "bg" : "",
     !keys.includes("labels") && s.labels?.length ? `[${s.labels.join(", ")}]` : "",
   ].filter(Boolean);
-  const input = { now: o.now, pending: o.pending, detail: [...marks, detail(s, o.now)].join(" "), home: o.home, repoShown: keys.includes("repo"), ctx: o.ctx, ctxWindow: o.ctxWindow, sub: o.sub };
+  // RL-62 REQ-62-25, 26: `↳ of <parent>` first, `folds away in 9m` last.
+  const status = [...marks, detail(s, o.now)].join(" ");
+  const text = [o.tree?.mark, status, o.tree?.away].filter(Boolean).join(" · ");
+  const input = { now: o.now, pending: o.pending, detail: text, home: o.home, repoShown: keys.includes("repo"), ctx: o.ctx, ctxWindow: o.ctxWindow, sub: o.sub };
   return keys.map((k) => {
     const col = COLUMNS[k];
     if (k === "status") return statusW === Infinity ? col.cell(s, input) : cell(col.cell(s, input), statusW);
     const w = o.widths?.[k] ?? col.width;
     if (k === "age") return cell(age(since(s, o.now)), w, true);
+    // RL-62 REQ-62-25 (C-13): the tree is inside the NAME cell; the cursor and icon columns do not move.
+    if (k === "name" && o.tree?.prefix) return cell(o.tree.prefix + col.cell(s, input), w);
     return cell(col.cell(s, input), w, col.right, k === "dir");
   });
+}
+
+/** RL-62 REQ-62-25, 26: what the tree adds to a row: the NAME prefix, the STATUS start and end (tree.ts). */
+export interface RowTree {
+  prefix: string;
+  mark: string;
+  away: string;
+}
+
+/** RL-62: the RowTree of a session row of the tree, at `now`, with ASCII glyphs or not. */
+export function rowTree(r: SessionRow, now: number, ascii: boolean): RowTree {
+  return { prefix: treePrefix(r, ascii), mark: treeMark(r), away: foldsAway(r, now) };
 }
 
 /** The widest STATUS of `mesh ls --columns` when other columns follow it. */
@@ -439,7 +512,7 @@ export function hintLine(hints: readonly Hint[], width: number): string {
  * folded), a running child, a child out of its tree (its parent ended, or an unverified link), an ended session, a
  * FOR YOU item, a debrief row.
  */
-export type HintContext = "session" | "parent-open" | "parent-folded" | "child" | "child-loose" | "ended" | "item" | "debrief";
+export type HintContext = "session" | "parent-open" | "parent-folded" | "child" | "child-loose" | "ended" | "item" | "debrief" | "more";
 
 /** RL-62 REQ-62-5: `N new` shows on the session hint lines from this width. */
 export const HINT_NEW_MIN = 120;
@@ -465,6 +538,8 @@ export function listHints(v: Pick<View, "killKey" | "upgradeKey" | "loginKey" | 
     row === "child" && { t: "⏎ jump to its parent", p: 1 },
     row === "child-loose" && { t: "⏎ jump", p: 1 },
     row === "ended" && { t: "⏎ how to resume", p: 1 },
+    row === "more" && { t: "→ show all", p: 1 },
+    row === "more" && { t: "← fold", p: 3 },
     (row === "item" || row === "debrief") && { t: "⏎ open", p: 1 },
     (row === "item" || row === "debrief") && { t: "z snooze 1h", p: 2 },
     row === "debrief" && { t: "b next debrief", p: 3 },
@@ -489,8 +564,9 @@ export interface ListFrame {
 type Item =
   | { k: "gap" }
   | { k: "colhead" }
-  | { k: "head"; g: Group; n: number }
-  | { k: "row"; s: Session; g: Group }
+  | { k: "head"; g: Group; tg: TreeGroup }
+  | { k: "row"; s: Session; g: Group; r: SessionRow }
+  | { k: "more"; r: Extract<TreeRow, { k: "more" }> }
   | { k: "fyhead"; n: number; older: number; offers: number }
   | { k: "fy"; r: ForYouRow }
   | { k: "open"; line: string };
@@ -535,6 +611,8 @@ export function renderList(v: View): ListFrame {
   for (const m of v.messages) if (messageStage(m) === "waiting") pendingBySid.set(m.sid, (pendingBySid.get(m.sid) ?? 0) + 1);
   const all = ordered(v.sessions);
   const list = v.find !== undefined ? all.filter((s) => findMatch(s, v.find ?? "")) : all;
+  // RL-62 REQ-62-25, 26: the sessions as a tree (children under their parent, in its group).
+  const tree = listTree(v);
   if (!v.bare || v.find !== undefined) lines.push(v.find !== undefined ? th.fg("accent", fit(`  / ${v.find} · ${list.length} of ${all.length} · Esc or ← clears`, v.width).trimEnd()) : "");
   // RL-59 T3: the FOR YOU rows the find shows (the first group).
   const fy = v.forYou ? findForYou(v.forYou, v.find) : [];
@@ -546,10 +624,6 @@ export function renderList(v: View): ListFrame {
 
   // The items of the scrolled part: group heads, rows, a gap between groups. Cheap: no cell is built here.
   const items: Item[] = [];
-  const counts = new Map<Group, number>();
-  const groups = list.map((s) => groupOf(s));
-  for (const g of groups) counts.set(g, (counts.get(g) ?? 0) + 1);
-  let current: Group | undefined;
   let cursor = -1;
   let lead = 0;
   if (fy.length) {
@@ -571,15 +645,13 @@ export function renderList(v: View): ListFrame {
   // RL-62 REQ-62-1: the column header is the first line of the SESSIONS section, never above FOR YOU.
   const colIdx = list.length ? items.length : -1;
   if (list.length) items.push({ k: "colhead" });
-  list.forEach((s, i) => {
-    const g = groups[i] as Group;
-    if (g !== current) {
-      if (current !== undefined) items.push({ k: "gap" });
-      items.push({ k: "head", g, n: counts.get(g) ?? 0 });
-      current = g;
+  tree.forEach((tg, gi) => {
+    if (gi > 0) items.push({ k: "gap" });
+    items.push({ k: "head", g: tg.group, tg });
+    for (const r of tg.rows) {
+      if (treeKey(r) === v.selected) cursor = items.length;
+      items.push(r.k === "session" ? { k: "row", s: r.s, g: tg.group, r } : { k: "more", r });
     }
-    if (s.sid === v.selected) cursor = items.length;
-    items.push({ k: "row", s, g });
   });
 
   // RL-59 T4: the bottom lines (notices, aide line, hints) in listChrome; none in a bare list.
@@ -630,11 +702,17 @@ export function renderList(v: View): ListFrame {
     else if (it.k === "fy") lines.push(forYouLine(it.r, it.r.key === v.selected, v, th, forYouNameWidth(fy)));
     else if (it.k === "open") lines.push(fit(it.line, v.width).trimEnd());
     else if (it.k === "head") {
-      const unreadN = it.g === "IDLE" && v.unread?.size ? list.filter((s) => v.unread?.has(s.sid) && groupOf(s) === "IDLE").length : 0;
-      const label = `${it.g} (${it.n})${unreadN ? ` · ${unreadN} unread` : ""}`;
+      // RL-62 REQ-62-25: `(n)` counts the group's top-level rows, `· k sub-sessions` the children under them.
+      const unreadN = it.g === "IDLE" && v.unread?.size ? it.tg.rows.filter((r) => r.k === "session" && v.unread?.has(r.s.sid) && groupOf(r.s) === "IDLE").length : 0;
+      const label = `${it.g} ${groupCount(it.tg)}${unreadN ? ` · ${unreadN} unread` : ""}`;
       lines.push(it.g === "AIDE" ? th.bold(label) : it.g === "NEEDS YOU" ? th.fg("warn", label) : it.g === "STALLED / QUIET" ? th.fg("bad", label) : th.dim(label));
-    } else lines.push(sessionRow(it.s, it.g, it.s.sid === v.selected, keys, statusW, { ...rowOpts, pending: pendingBySid.get(it.s.sid) ?? 0, sub: subs?.get(it.s.sid), unread: it.g === "IDLE" && v.unread?.has(it.s.sid) === true }, v.width, th));
-    sidAt.push(it.k === "row" ? it.s.sid : it.k === "fy" ? it.r.key : undefined);
+    } else if (it.k === "more") lines.push(moreRow(it.r, moreKey(it.r.parent.sid) === v.selected, widths.name ?? COLUMNS.name.width, v.width, th));
+    else {
+      // RL-62 REQ-62-25: a child's own state icon (it may be IDLE or ended under a WORKING parent).
+      const g = it.r.depth === 1 ? groupOf(it.s) : it.g;
+      lines.push(sessionRow(it.s, g, it.s.sid === v.selected, keys, statusW, { ...rowOpts, pending: pendingBySid.get(it.s.sid) ?? 0, sub: subs?.get(it.s.sid), unread: g === "IDLE" && v.unread?.has(it.s.sid) === true, tree: rowTree(it.r, v.now, th.ascii) }, v.width, th));
+    }
+    sidAt.push(it.k === "row" ? it.s.sid : it.k === "fy" ? it.r.key : it.k === "more" ? moreKey(it.r.parent.sid) : undefined);
   }
   if (vp.below > 0) {
     lines.push(th.dim(`  ↓ ${vp.below} more ${vp.below === 1 ? "line" : "lines"} (j / ↓ scrolls)`));
@@ -648,7 +726,16 @@ export function renderList(v: View): ListFrame {
     body.push("");
     bodySids.push(undefined);
   }
-  return { lines: [...body, ...pane.lines, ...chrome].slice(0, Math.max(0, v.height)), top: vp.top, sidAt: [...bodySids, ...pane.keys].slice(0, Math.max(0, v.height - chrome.length)), order: list };
+  const order = treeRows(tree).flatMap((r) => (r.k === "session" ? [r.s] : []));
+  return { lines: [...body, ...pane.lines, ...chrome].slice(0, Math.max(0, v.height)), top: vp.top, sidAt: [...bodySids, ...pane.keys].slice(0, Math.max(0, v.height - chrome.length)), order };
+}
+
+/** RL-62 REQ-62-25: the `… k more` row: no icon, the text in the NAME cell after its `  └ ` prefix, dim. */
+function moreRow(r: Extract<TreeRow, { k: "more" }>, selected: boolean, nameW: number, width: number, th: Theme): string {
+  const mark = selected ? th.glyph("cursor") : " ";
+  const text = `${treePrefix(r, th.ascii)}${moreText(r)}`;
+  const plain = cell(`${mark}   ${cell(text, Math.max(nameW, textWidth(text)))}  → shows them`, width);
+  return selected ? th.selected(plain, width) : th.dim(plain);
 }
 
 /** RL-62 REQ-62-8: the header's counters, each thing counted once (v2 M6). */
@@ -730,7 +817,7 @@ function sessionRow(
   selected: boolean,
   keys: readonly ColumnKey[],
   statusW: number,
-  o: { now: number; pending: number; home?: string | undefined; ctx: "percent" | "tokens"; ctxWindow?: Readonly<Record<string, number>> | undefined; unread?: boolean; widths?: ColumnWidths | undefined; sub?: number | undefined },
+  o: { now: number; pending: number; home?: string | undefined; ctx: "percent" | "tokens"; ctxWindow?: Readonly<Record<string, number>> | undefined; unread?: boolean; widths?: ColumnWidths | undefined; sub?: number | undefined; tree?: RowTree | undefined },
   width: number,
   th: Theme,
 ): string {
