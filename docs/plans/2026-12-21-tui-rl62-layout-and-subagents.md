@@ -1030,3 +1030,9 @@ BACKLOG.md row (mesh-ai format `| ID | Item | Sev | Source | Status |`):
 | Keep the preview on but read it less often | The owner wants it off by default; off also gives the rows back. |
 | A `hints: short \| full` setting | `?` already lists every key; one more setting is not worth it. |
 | A severity colour palette per debrief row | Only the S1/S2 count is coloured, in the warn role, like `needs you` (C-16); one role, not a palette. The rest of the row stays plain. |
+
+---
+
+## Ledger (build)
+
+- 2026-12-21 11:53 wave 0 started: WP-P (agent af02bf4f63a0cda2a, branch feat/rl62-wpp) and WP0 (agent ab81a6f98b4d99d8b, branch feat/rl62-wp0), worktree isolation, base main a0df984. Integration branch: feat/rl62 (from main). Merge order: WP-P, WP0; then wave 1 (WP1, WP3, WP4 in parallel; WP2 after WP3 merges).
