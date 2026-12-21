@@ -96,6 +96,25 @@ describe("RL-62 REQ-62-19 debrief source fields", { timeout: 120_000 }, () => {
     expect(pulses.mock.calls.filter(([id]) => id === "p-1")).toHaveLength(1);
   });
 
+  it("review r1 N-9: a pulse with no params.repo does not fail the list", async () => {
+    const s = await start();
+    k = s.k;
+    await s.pk.pulseOk("ann", relayPulse({ title: "nightly audit" }));
+    await s.pk.tickAt(T0);
+    const G = (await s.pk.slotOf("p-1", iso(T0))).goal as string;
+    await auditAndValidate(k, G, ITEMS.slice(0, 1), []);
+    const store = k.w.hubStore;
+    const real = store.getPulse.bind(store);
+    vi.spyOn(store, "getPulse").mockImplementation(async (id: string) => {
+      const p = await real(id);
+      if (!p) return p;
+      const { repo: _repo, ...params } = p.params;
+      return { ...p, params };
+    });
+    const d = (await list(k)).find((x) => x.step === `${G}.debrief`) as Json;
+    expect((d.source as Json).pulseTitle).toBe("nightly audit");
+  });
+
   it("a goal without a pulse: kind goal, no pulse, slot or preset", async () => {
     dk = await Dk.start();
     const ids = await dk.relay();

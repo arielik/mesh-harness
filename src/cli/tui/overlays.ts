@@ -31,10 +31,10 @@ export const KEY_SECTIONS: readonly (readonly [string, readonly string[]])[] = [
 
 export const KEYS_CLOSE = "? q Esc or ← closes";
 
-/** The `?` overlay's text lines (before the scroll), at a width. */
 /** The label column of the `?` overlay (`SUB-SESSIONS` and a space). */
 const KEY_LABEL_W = 14;
 
+/** The `?` overlay's text lines (before the scroll), at a width. */
 export function keyLines(width: number): string[] {
   const labelW = KEY_LABEL_W;
   const out: string[] = [];

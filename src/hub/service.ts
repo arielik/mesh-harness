@@ -2422,7 +2422,7 @@ export class HubService {
       };
       const pulseTitleOf = (id: string): Promise<string | undefined> => {
         // A title the hub made up at create (`<preset> on <repo>`) is not a title: it would only repeat the preset and repo.
-        if (!pulses.has(id)) pulses.set(id, this.store.getPulse(id).then((p) => (p && p.title !== `${p.preset.name} on ${repoName(p.params.repo as string)}` ? p.title : undefined)));
+        if (!pulses.has(id)) pulses.set(id, this.store.getPulse(id).then((p) => (p && p.title !== `${p.preset.name} on ${repoName(typeof p.params.repo === "string" ? p.params.repo : "repo")}` ? p.title : undefined)));
         return pulses.get(id) as Promise<string | undefined>;
       };
       for (const s of mine) {

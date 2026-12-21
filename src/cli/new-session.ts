@@ -153,8 +153,6 @@ function configFromEnv(env: Record<string, string | undefined>): { claudeRemoteC
   }
 }
 
-/** Tries at a free session name before giving up. */
-
 /**
  * RL-62 REQ-62-18: run a mesh command (`mesh debrief <step>` from the TUI) in a new tmux session `<slug>-<rand4>` on
  * `server`, the way the N picker starts Claude (same name rule, same allow-listed environment). It does not switch the
@@ -171,6 +169,7 @@ export async function startCommandSession(o: { slug: string; dir: string; argv: 
   throw new Error(`could not find a free tmux session name for ${o.slug}`);
 }
 
+/** Tries at a free session name before giving up. */
 const NAME_TRIES = 5;
 
 /**
