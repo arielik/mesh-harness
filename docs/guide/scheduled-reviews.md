@@ -439,7 +439,6 @@ Flags of `mesh pulse add` (and `update`, except `--paused`):
 | `--title`, `--topics`, `--paused` | the goals' title, topics; create it paused |
 | `--skip-undebriefed on\|off` | a finding-audit pulse (`skipUndebriefed`, RL-65): a slot is skipped while the debrief of the pulse's previous goal is still open (see **Spread and skips** below); default off |
 
-
 The other commands:
 
 ```sh

@@ -144,6 +144,30 @@ describe("RL-65 AC-11 pulse slots under a hold are missed for usage_limit", { ti
   });
 });
 
+describe("RL-65 AC-10 a hold that ends inside a pulse slot's window", { timeout: 60_000 }, () => {
+  it("RL-65 AC-10 the slot stays pending, its next attempt offers the run step to the machine again, and only the new run starts the slot", async () => {
+    const kk = await Pk.start({ clock: START, hubYaml: TH });
+    k = kk;
+    const m1 = await kk.bare("bob", "m1", { headless: true });
+    const T = START + 10 * MIN;
+    await kk.pulseOk("bob", body({ when: { every: "1h", at: T }, window: "50m" }, "solo-hl", SOLO_HL));
+    await kk.tickAt(T, m1);
+    const G = (await kk.slotOf("p-1", iso(T), "bob")).goal as string;
+    const run = `${G}.run`;
+    expect((await kk.w.call(m1.token, "POST", `/v1/steps/${run}/accept`, {})).status).toBe(200);
+    expect((await kk.w.call(m1.token, "POST", `/v1/steps/${run}/run`, { state: "started", runId: "r-1" })).status).toBe(200);
+    await kk.tickAt(T + 5 * MIN, m1);
+    expect((await finished(kk, m1, run, "r-1", T + 20 * MIN, true)).status).toBe(200);
+    await kk.tickAt(T + 20 * MIN, m1);
+    expect((await ev(kk, "step.offered", run)).map((e) => e.payload.machine)).toStrictEqual([m1.machine, m1.machine]);
+    expect((await kk.slotOf("p-1", iso(T), "bob")).startedAt).toBeUndefined();
+    expect((await kk.w.call(m1.token, "POST", `/v1/steps/${run}/accept`, {})).status).toBe(200);
+    expect((await kk.w.call(m1.token, "POST", `/v1/steps/${run}/run`, { state: "started", runId: "r-2" })).status).toBe(200);
+    await kk.tickAt(T + 25 * MIN, m1);
+    expect(await kk.slotOf("p-1", iso(T), "bob")).toMatchObject({ state: "fired", startedAt: T + 20 * MIN });
+  });
+});
+
 describe("RL-65 AC-12 usageLimit is refused off the finished report of the run's machine", { timeout: 60_000 }, () => {
   it("RL-65 AC-12 on a started report 400, from another machine 403; neither changes the step or the machine", async () => {
     const { kk, m1, m2 } = await cast();

@@ -1629,6 +1629,15 @@ export class HubService {
     await this.saveStepFrom(next, s);
     await this.emit({ type: "step.offer_withdrawn", user: actor.userId, goal: s.goal, step: s.id, payload: { machine: machineId, reason: "usage limit" } });
     const goal = await this.store.getGoal(s.goal);
+    // A pulse slot whose run step is given back is pending again (its window can still run out), and its
+    // next attempt may offer the step to this machine again once the machine is not held.
+    if (goal?.refs?.pulse !== undefined && goal.refs.slot !== undefined && (await this.runStepOf(goal)) === s.id) {
+      const slot = await this.store.getSlot(goal.refs.pulse, goal.refs.slot);
+      if (slot?.state === "fired") {
+        const { startedAt: _st, ...rest } = slot;
+        await this.store.saveSlot({ ...rest, tried: slot.tried.filter((t) => t.machine !== machineId) });
+      }
+    }
     if (!hold) {
       if (goal) await this.emitReady(goal.id, s.id);
       return (await this.store.getStep(s.id)) ?? next;
@@ -1637,14 +1646,6 @@ export class HubService {
     await this.emit({ type: "step.noted", user: actor.userId, goal: s.goal, step: s.id });
     await this.emit({ type: "run.usage_held", user: actor.userId, goal: s.goal, step: s.id, payload: { runId, machine: machineId, until: hold.until } });
     await this.holdForUsage(machine, s.id);
-    // A pulse slot whose run step is held is pending again (its window can still run out).
-    if (goal?.refs?.pulse !== undefined && goal.refs.slot !== undefined && (await this.runStepOf(goal)) === s.id) {
-      const slot = await this.store.getSlot(goal.refs.pulse, goal.refs.slot);
-      if (slot?.state === "fired" && slot.startedAt !== undefined) {
-        const { startedAt: _st, ...rest } = slot;
-        await this.store.saveSlot(rest);
-      }
-    }
     return next;
   }
 
@@ -7419,9 +7420,10 @@ export class HubService {
     if (!rs) return false;
     if (rs.policy?.mode === "headless") {
       if (rs.state === "done" || rs.state === "failed") return true;
-      // RL-65: a run step a usage hold gave back has not started (its window can still run out).
-      if (rs.state === "ready" && rs.usageHold !== undefined) return false;
-      return (await this.store.eventsFor({ step: rs.id })).some((e) => e.type === "run.started");
+      // RL-65: only a run started after the step was last given back for a usage limit counts.
+      const events = await this.store.eventsFor({ step: rs.id });
+      const gaveBack = events.findLastIndex((e) => e.type === "step.offer_withdrawn" && e.payload?.reason === "usage limit");
+      return events.some((e, i) => i > gaveBack && e.type === "run.started");
     }
     return rs.state === "claimed" || rs.state === "paused" || rs.state === "done" || rs.state === "failed";
   }
@@ -8603,7 +8605,14 @@ export class HubService {
    * the pulse's newest other slot that has a goal and is not a trial), when that goal is open.
    */
   private async openDebriefOfPrevious(p: Pulse, slotId: string): Promise<{ goal: string; debrief: string } | undefined> {
-    const prev = (await this.store.listSlots({ pulse: p.id })).find((s) => s.slot !== slotId && s.goal !== undefined && s.trial !== true);
+    let prev: PulseSlot | undefined;
+    for (let before: { at: number; slot: string } | undefined; !prev; ) {
+      const page = await this.store.listSlots({ pulse: p.id, limit: 20, before });
+      prev = page.find((s) => s.slot !== slotId && s.goal !== undefined && s.trial !== true);
+      const last = page.at(-1);
+      if (!last || page.length < 20) break;
+      before = { at: last.at, slot: last.slot };
+    }
     const g = prev?.goal !== undefined ? await this.store.getGoal(prev.goal) : undefined;
     if (!g || g.state === "done" || g.state === "dropped") return undefined;
     const open = new Set(["ready", "claimed", "paused", "parked"]);
