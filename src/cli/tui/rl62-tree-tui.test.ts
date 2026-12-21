@@ -12,9 +12,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { VtScreen } from "../../../test/helpers/vt-screen.ts";
 import type { DaemonClient } from "../client.ts";
 import type { Session } from "../../protocol/index.ts";
-import { textWidth } from "./columns.ts";
+import { HIDE_EMPTY_MS, textWidth, type EmptyMemo } from "./columns.ts";
 import { composeLayout, sessionFacts, treeFacts } from "./layouts.ts";
-import { listHints, moreKey, renderList, tasksNote, treeNameWidth, type View } from "./render.ts";
+import { listColumns, listHints, moreKey, renderList, tasksNote, treeNameWidth, type View } from "./render.ts";
 import { createTheme } from "./theme.ts";
 import { ENDED_CHILD_MS } from "./tree.ts";
 import { runTui, type TuiOptions } from "./tui.ts";
@@ -173,8 +173,11 @@ describe("RL-62 REQ-62-25 the tree in the list", () => {
       const ls = f.regions.flatMap((r) => r.lines);
       expect(ls).toHaveLength(h);
       for (const l of ls) expect(textWidth(l)).toBeLessThanOrEqual(w);
-      // Under 100 columns NAME may be cut; the tree prefix stays.
-      expect(ls.some((l) => /^› ◐ {3}├ revie/.test(l))).toBe(true);
+      // Review r1 S-4: under 100 columns the child prefix is `├ ` and takes its width from STATUS: the name is whole.
+      if (w >= 100) expect(ls.some((l) => /^› ◐ {3}├ review-95 /.test(l))).toBe(true);
+      else expect(ls.some((l) => /^› ◐ ├ review-95 /.test(l)), ls.join("\n")).toBe(true);
+      // The parent keeps as much of its name as 0.1.82 showed (`orchestr…` at 80): `▾ ` comes from STATUS.
+      expect(ls.some((l) => l.includes(w >= 100 ? "▾ orchestrator " : "▾ orchestr…"))).toBe(true);
     }
   });
 });
@@ -367,5 +370,65 @@ describe("RL-62 REQ-62-25 fold keys in the running TUI", () => {
     expect(after.more).toBe(false);
     expect(after.c7).toBe(true);
     expect(after.cursor).toContain("c6");
+  });
+});
+
+describe("review r1 S-3, S-4: narrow rows", () => {
+  it("a NEEDS YOU child lifted out of the tree shows what it needs before `↳ of <parent>` at 80 columns", () => {
+    const sessions = m1().map((x) => (x.name === "ingest-53" ? { ...x, state: "needs_you" as const, needs: "question" as const, lastMessage: "which branch should the fix go on?" } : x));
+    const ls = lines(view(sessions, { width: 80, height: 24 }));
+    const row = lineOf(ls, "ingest-53");
+    expect(row).toMatch(/asks: which/);
+    expect(row).not.toMatch(/↳ of orch.*asks/);
+    // At 200 columns both show, the needs first.
+    const wide = lineOf(lines(view(sessions, { width: 200 })), "ingest-53");
+    expect(wide).toMatch(/asks: which branch should the fix go on\? · ↳ of orchestrator/);
+  });
+
+  it("an ended child under its parent still has `↳` nowhere and `folds away` last; a lifted ended-parent child keeps the mark first", () => {
+    const sessions = [s("orch", { state: "ended", endedAt: NOW - 1000 }), child("kid", "orch", { state: "working" })];
+    const row = lineOf(lines(view(sessions)), "kid");
+    expect(row).toMatch(/↳ of orch \(ended\) · working/);
+  });
+
+  it("under 100 columns a child's prefix is `├ ` (no indent); the ASCII form too", () => {
+    const narrow = lines(view(m1(), { width: 90, height: 24 }));
+    expect(lineOf(narrow, "review-95")).toMatch(/◐ ├ review-95 /);
+    const asc = lines(view(m1(), { width: 90, height: 24, theme: ascii }));
+    expect(lineOf(asc, "review-95")).toMatch(/\|- review-95 /);
+    expect(treeNameWidth(m1(), true, "open", true)).toBe(2 + "orchestrator".length);
+    expect(treeNameWidth([...m1(), child("a-much-longer-child", "orchestrator")], true, "open", true)).toBe(2 + "a-much-longer-child".length);
+  });
+});
+
+describe("review r1 M-2: REQ-62-27 the SUB column's hold", () => {
+  it("listColumns keeps SUB for 10 min after its last value with the run's memo, not without", () => {
+    const memo: EmptyMemo = { now: 0, seen: new Map() };
+    const withKid = m1();
+    const noKid = m1().map((x) => (x.parent ? { ...x, state: "ended" as const, endedAt: NOW - 1000 } : x));
+    expect(listColumns(view(withKid, { columnMemo: memo })).keys).toContain("sub");
+    // Without the memo SUB goes the moment the last child ends, and STATUS widens.
+    expect(listColumns(view(noKid)).keys).not.toContain("sub");
+    const held = listColumns(view(noKid, { columnMemo: memo, now: NOW + HIDE_EMPTY_MS - 1 }));
+    expect(held.keys).toContain("sub");
+    expect(held.widths.status).toBe(listColumns(view(withKid, { columnMemo: memo })).widths.status);
+    expect(listColumns(view(noKid, { columnMemo: memo, now: NOW + HIDE_EMPTY_MS })).keys).not.toContain("sub");
+  });
+
+  it("test_RL62_sub_column_stays_in_the_running_tui_after_the_last_child_ends", async () => {
+    const cur = live();
+    const r = await start(cur);
+    const before = r.has("SUB");
+    const now = Date.now();
+    for (let i = 0; i < cur.length; i++) {
+      const x = cur[i] as Session;
+      if (x.parent) cur[i] = { ...x, state: "ended", endedAt: now, endedReason: "other" };
+    }
+    await sleep(1_300);
+    const after = { sub: r.has("SUB"), kid: r.has("review-95") };
+    await r.stop();
+    expect(before).toBe(true);
+    expect(after.kid).toBe(true);
+    expect(after.sub).toBe(true);
   });
 });

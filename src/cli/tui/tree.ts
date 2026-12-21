@@ -210,11 +210,18 @@ export function treeGlyphs(ascii: boolean): { open: string; folded: string; mid:
   return ascii ? { open: "v", folded: ">", mid: "|-", last: "`-" } : { open: "▾", folded: "▸", mid: "├", last: "└" };
 }
 
-/** REQ-62-25: what goes before the name in the NAME cell: `▾ `/`▸ ` on a parent, `  ├ `/`  └ ` on a child, else nothing. */
-export function treePrefix(row: TreeRow, ascii = false): string {
+/** Under this many columns a child's prefix drops its indent (`├ `, not `  ├ `), so NAME keeps the name (review r1 S-4). */
+export const TREE_NARROW_W = 100;
+
+/**
+ * REQ-62-25: what goes before the name in the NAME cell: `▾ `/`▸ ` on a parent, `  ├ `/`  └ ` on a child, else
+ * nothing. `narrow` (under TREE_NARROW_W columns): `├ `/`└ ` on a child.
+ */
+export function treePrefix(row: TreeRow, ascii = false, narrow = false): string {
   const g = treeGlyphs(ascii);
-  if (row.k === "more") return `  ${g.last} `;
-  if (row.depth === 1) return `  ${row.last ? g.last : g.mid} `;
+  const indent = narrow ? "" : "  ";
+  if (row.k === "more") return `${indent}${g.last} `;
+  if (row.depth === 1) return `${indent}${row.last ? g.last : g.mid} `;
   if (row.children > 0) return `${row.folded ? g.folded : g.open} `;
   return "";
 }

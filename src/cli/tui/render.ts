@@ -2,11 +2,11 @@
 
 import { basename, dirname } from "node:path";
 import { activityLine, age, confirmLine, messageStage, needsLabel, offerLine, renderFleet, sessionLabel, sessionStage } from "../../core/index.ts";
-import { cell, columnWidths, COLUMNS, cpWidth, ctxPercent, DEFAULT_COLUMNS, fitColumns, headerCells, longestName, PICKER_FOOTER, shownColumns, textWidth, type ColumnKey, type ColumnWidths, type Picker } from "./columns.ts";
+import { cell, columnWidths, COLUMNS, cpWidth, ctxPercent, DEFAULT_COLUMNS, fitColumns, headerCells, longestName, PICKER_FOOTER, shownColumns, STATUS_MIN, textWidth, type ColumnKey, type ColumnWidths, type EmptyMemo, type Picker } from "./columns.ts";
 import { createTheme, type IconName, type Theme } from "./theme.ts";
 import { paneCap, paneLines, PANE_FULL_MIN, type DebriefItem } from "./debriefs.ts";
 import { groupOf, GROUP_ORDER, isAide, ordered, since, type Group, type RoleSession } from "./order.ts";
-import { buildTree, foldsAway, groupCount, moreText, parentsOf, subCounts, treeMark, treePrefix, treeRows, type SessionRow, type SubSessionsMode, type TreeGroup, type TreeRow } from "./tree.ts";
+import { buildTree, foldsAway, groupCount, moreText, parentsOf, subCounts, TREE_NARROW_W, treeGlyphs, treeMark, treePrefix, treeRows, type SessionRow, type SubSessionsMode, type TreeGroup, type TreeRow } from "./tree.ts";
 import type { AideInstruction, AideNotes, AideProposal, AideTurn, AideView } from "../client.ts";
 import type { FolderEntry } from "../new-session.ts";
 import type { ForYouInput } from "../../core/waiting.ts";
@@ -206,6 +206,11 @@ export interface View {
   fold?: ReadonlyMap<string, boolean> | undefined;
   /** RL-62 REQ-62-25: parents whose `… k more` row was opened: every child shows. */
   expanded?: ReadonlySet<string> | undefined;
+  /**
+   * RL-62 REQ-62-27 (C-6): when each `hideEmpty` column (SUB) last had a value, kept for the whole TUI run, so
+   * the column stays 10 min after its last value and STATUS does not jump. Absent: chosen from `sessions` alone.
+   */
+  columnMemo?: EmptyMemo | undefined;
 }
 
 /**
@@ -252,23 +257,40 @@ export function forYouView(r: ForYouRow): { icon: IconName; name: string; text: 
  * The columns of the list at the view's width and the width of each (RL-59: NAME grows to the longest name of
  * the sessions, all of them so a find does not move the columns; STATUS gets the rest).
  */
-export function listColumns(v: Pick<View, "columns" | "width" | "sessions" | "subSessions">): { keys: ColumnKey[]; widths: Record<ColumnKey, number> } {
-  const keys = fitColumns(shownColumns(v.columns ?? DEFAULT_COLUMNS, v.sessions), v.width, INDENT);
-  return { keys, widths: columnWidths(keys, v.width, INDENT, Math.max(longestName(v.sessions, keys.includes("repo")), treeNameWidth(v.sessions, keys.includes("repo"), v.subSessions))) };
+export function listColumns(v: Pick<View, "columns" | "width" | "sessions" | "subSessions" | "columnMemo" | "now" | "theme" | "color">): { keys: ColumnKey[]; widths: Record<ColumnKey, number> } {
+  if (v.columnMemo) v.columnMemo.now = v.now;
+  const keys = fitColumns(shownColumns(v.columns ?? DEFAULT_COLUMNS, v.sessions, v.columnMemo), v.width, INDENT);
+  const repoShown = keys.includes("repo");
+  const treeW = treeNameWidth(v.sessions, repoShown, v.subSessions, v.width < TREE_NARROW_W, themeOf(v).ascii);
+  const widths = columnWidths(keys, v.width, INDENT, Math.max(longestName(v.sessions, repoShown), treeW));
+  // Review r1 S-4: in a narrow row NAME cannot grow (STATUS keeps NAME_STATUS_KEEP); the tree prefix then takes
+  // its few columns from STATUS (down to STATUS_MIN), so a name the flat list showed whole still shows whole.
+  if (treeW > widths.name && widths.status !== undefined) {
+    const extra = Math.min(treeW - widths.name, TREE_PREFIX_MAX, Math.max(0, widths.status - STATUS_MIN));
+    widths.name += extra;
+    widths.status -= extra;
+  }
+  return { keys, widths };
 }
+
+/** The widest tree prefix NAME takes from STATUS in a narrow row (`  ├ `). */
+const TREE_PREFIX_MAX = 4;
 
 /**
  * RL-62 REQ-62-25: the widest NAME cell with its tree prefix (`▾ ` on a parent, `  ├ ` on a child), over every
  * session whatever is folded, so a fold or a find does not move the columns. 0 with `flat` or no link.
  */
-export function treeNameWidth(sessions: readonly Session[], repoShown: boolean, mode?: SubSessionsMode): number {
+export function treeNameWidth(sessions: readonly Session[], repoShown: boolean, mode?: SubSessionsMode, narrow = false, ascii = false): number {
   if (mode === "flat") return 0;
   const parents = parentsOf(sessions);
   if (parents.size === 0) return 0;
   const isParent = new Set([...parents.values()].map((p) => p.sid));
+  const g = treeGlyphs(ascii);
+  const childW = (narrow ? 0 : 2) + Math.max(textWidth(g.mid), textWidth(g.last)) + 1;
+  const parentW = Math.max(textWidth(g.open), textWidth(g.folded)) + 1;
   let w = 0;
   for (const s of sessions) {
-    const extra = parents.has(s.sid) ? 4 : isParent.has(s.sid) ? 2 : 0;
+    const extra = parents.has(s.sid) ? childW : isParent.has(s.sid) ? parentW : 0;
     if (extra) w = Math.max(w, extra + textWidth(COLUMNS.name.cell(s, { now: 0, pending: 0, detail: "", repoShown })));
   }
   return w;
@@ -355,9 +377,10 @@ export function rowCells(
     !keys.includes("kind") && s.bgId ? "bg" : "",
     !keys.includes("labels") && s.labels?.length ? `[${s.labels.join(", ")}]` : "",
   ].filter(Boolean);
-  // RL-62 REQ-62-25, 26: `↳ of <parent>` first, `folds away in 9m` last.
+  // RL-62 REQ-62-25, 26: `↳ of <parent>` first, `folds away in 9m` last. Review r1 S-3: on a child lifted out
+  // because it needs you, what it needs comes first and `↳ of <parent>` after it.
   const status = [...marks, detail(s, o.now)].join(" ");
-  const text = [o.tree?.mark, status, o.tree?.away].filter(Boolean).join(" · ");
+  const text = (o.tree?.markLast ? [status, o.tree.mark, o.tree.away] : [o.tree?.mark, status, o.tree?.away]).filter(Boolean).join(" · ");
   const input = { now: o.now, pending: o.pending, detail: text, home: o.home, repoShown: keys.includes("repo"), ctx: o.ctx, ctxWindow: o.ctxWindow, sub: o.sub };
   return keys.map((k) => {
     const col = COLUMNS[k];
@@ -375,11 +398,13 @@ export interface RowTree {
   prefix: string;
   mark: string;
   away: string;
+  /** Review r1 S-3: `↳ of <parent>` after the status (a child lifted because it needs you: what it needs comes first). */
+  markLast?: boolean | undefined;
 }
 
 /** RL-62: the RowTree of a session row of the tree, at `now`, with ASCII glyphs or not. */
-export function rowTree(r: SessionRow, now: number, ascii: boolean): RowTree {
-  return { prefix: treePrefix(r, ascii), mark: treeMark(r), away: foldsAway(r, now) };
+export function rowTree(r: SessionRow, now: number, ascii: boolean, narrow = false): RowTree {
+  return { prefix: treePrefix(r, ascii, narrow), mark: treeMark(r), away: foldsAway(r, now), ...(r.lift === "attention" ? { markLast: true } : {}) };
 }
 
 /** The widest STATUS of `mesh ls --columns` when other columns follow it. */
@@ -710,7 +735,7 @@ export function renderList(v: View): ListFrame {
     else {
       // RL-62 REQ-62-25: a child's own state icon (it may be IDLE or ended under a WORKING parent).
       const g = it.r.depth === 1 ? groupOf(it.s) : it.g;
-      lines.push(sessionRow(it.s, g, it.s.sid === v.selected, keys, statusW, { ...rowOpts, pending: pendingBySid.get(it.s.sid) ?? 0, sub: subs?.get(it.s.sid), unread: g === "IDLE" && v.unread?.has(it.s.sid) === true, tree: rowTree(it.r, v.now, th.ascii) }, v.width, th));
+      lines.push(sessionRow(it.s, g, it.s.sid === v.selected, keys, statusW, { ...rowOpts, pending: pendingBySid.get(it.s.sid) ?? 0, sub: subs?.get(it.s.sid), unread: g === "IDLE" && v.unread?.has(it.s.sid) === true, tree: rowTree(it.r, v.now, th.ascii, v.width < TREE_NARROW_W) }, v.width, th));
     }
     sidAt.push(it.k === "row" ? it.s.sid : it.k === "fy" ? it.r.key : it.k === "more" ? moreKey(it.r.parent.sid) : undefined);
   }
@@ -733,7 +758,7 @@ export function renderList(v: View): ListFrame {
 /** RL-62 REQ-62-25: the `… k more` row: no icon, the text in the NAME cell after its `  └ ` prefix, dim. */
 function moreRow(r: Extract<TreeRow, { k: "more" }>, selected: boolean, nameW: number, width: number, th: Theme): string {
   const mark = selected ? th.glyph("cursor") : " ";
-  const text = `${treePrefix(r, th.ascii)}${moreText(r)}`;
+  const text = `${treePrefix(r, th.ascii, width < TREE_NARROW_W)}${moreText(r)}`;
   const plain = cell(`${mark}   ${cell(text, Math.max(nameW, textWidth(text)))}  → shows them`, width);
   return selected ? th.selected(plain, width) : th.dim(plain);
 }

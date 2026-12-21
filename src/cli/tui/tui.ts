@@ -3,7 +3,7 @@
 
 import { dirname } from "node:path";
 import { remoteControlWanted } from "../../claude/index.ts";
-import { jumpToPane, serverFromEnv, type Runner } from "../../mux/index.ts";
+import { jumpToPane, run as runCommand, serverFromEnv, type Runner } from "../../mux/index.ts";
 import { attentionKey, HOOKS_VERSION, parseLabels, type Attention, type AttentionAct, type InstalledClaude, type RestartRefusal, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
 import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus, type EventsHandle, type EventsOptions, type EventsState } from "../client.ts";
 import { SeenStore, unreadSids } from "../../core/seen.ts";
@@ -14,7 +14,7 @@ import { LoginCancelled } from "../login.ts";
 import { listFolders, startCommandSession, startFolderSession } from "../new-session.ts";
 import { refusalText, restartRefusal, restartSession } from "../restart.ts";
 import { selfArgv } from "../reexec.ts";
-import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type Picker } from "./columns.ts";
+import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type EmptyMemo, type Picker } from "./columns.ts";
 import { createKeyQueue, createKeyReader, ESCAPE_NOTICE_MS, isPaste, PASTE_OFF, PASTE_ON, pasteText } from "./keys.ts";
 import { isMouse, MOUSE_OFF, MOUSE_ON, parseMouse, type MouseEvent } from "./mouse.ts";
 import { renderKeys, renderSettings } from "./overlays.ts";
@@ -192,6 +192,9 @@ export interface TuiOptions {
   /** RL-62 REQ-62-18: the argv that runs this mesh (default: this process's node and script). */
   meshArgv?: readonly string[] | undefined;
 }
+
+/** RL-62 review r1 S-2: how long `mesh debrief <step> --check` (two or three hub reads) may take. */
+export const DEBRIEF_CHECK_MS = 20_000;
 
 /** RL-59 T2: with the event stream open, the sessions are re-listed this often as a safety net. */
 export const SAFETY_POLL_MS = 30_000;
@@ -403,6 +406,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   /** RL-62 REQ-62-25: the fold state of this run, per parent sid (true: folded), and the parents whose `… k more` was opened. */
   const fold = new Map<string, boolean>();
   const expanded = new Set<string>();
+  // RL-62 REQ-62-27: the SUB column's hold, for this run (review r1 M-2).
+  const columnMemo: EmptyMemo = { now: Date.now(), seen: new Map() };
   let sidAt: (string | undefined)[] = [];
   /**
    * RL-59 T4: the aide line's turns and draft, and the Detail layout's pollers. The band and the detail panel draw
@@ -613,6 +618,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       subSessions: settings.subSessions,
       fold,
       expanded,
+      columnMemo,
       openKey: openItemNow ? opened?.key : undefined,
       openLines: openItemNow && opened ? openLines(openItemNow, openW, opened.page, now) : undefined,
       snoozed: fySnoozed,
@@ -1911,7 +1917,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     };
     /**
      * RL-62 REQ-62-18: `y` inside an opened debrief: `mesh debrief <step>` in a new tmux session (the N path), then the
-     * client switches to it. Outside tmux the status shows the command to run. The CLI's own warnings show in its window.
+     * client switches to it. Outside tmux the status shows the command to run. Review r1 S-2: `mesh debrief <step>
+     * --check` runs first, here; a refusal (not yours, not ready, hub error) goes to the status line and no window
+     * opens, and its warnings (pre-read not marked, skill out of date) follow the "started" status.
      */
     const startDebrief = async (step: string) => {
       const server = serverFromEnv(opts.env.TMUX);
@@ -1923,11 +1931,23 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       draw();
       const tmux = { ...server, ...(opts.runner ? { runner: opts.runner } : {}) };
       const self = opts.meshArgv ?? selfArgv({ execPath: process.execPath, execArgv: process.execArgv, argv: process.argv.slice(0, 2) });
+      const [cmd, ...pre] = self;
+      const check = cmd !== undefined ? await (opts.runner ?? runCommand)(cmd, [...pre, "debrief", step, "--check"], { env: opts.env, timeoutMs: DEBRIEF_CHECK_MS }) : undefined;
+      const said = (check?.stderr ?? "")
+        .split("\n")
+        .map((l) => cleanLine(l))
+        .filter(Boolean);
+      if (check && check.code !== 0) {
+        status = `mesh debrief ${step}: ${said.filter((l) => !l.startsWith("warning:")).join("; ") || `failed (exit ${check.code})`}`;
+        return draw();
+      }
+      const warnings = said.filter((l) => l.startsWith("warning:")).map((l) => l.slice("warning:".length).trim());
+      const warned = warnings.length ? ` · warning: ${warnings.join("; ")}` : "";
       try {
         const start = opts.startCommand ?? startCommandSession;
         const r = await start({ slug: "debrief", dir: opts.home ?? opts.cwd ?? process.cwd(), argv: [...self, "debrief", step], server, env: opts.env, ...(opts.runner ? { runner: opts.runner } : {}) });
         const j = await jumpToPane(r.pane, tmux);
-        status = j.ok ? `started mesh debrief ${step} in ${r.session}${opts.env.MESH_TUI_TMUX === "1" ? "; prefix + m comes back" : ""}` : `started mesh debrief ${step} in ${r.session}; could not switch to it (tmux: ${cleanLine(j.error)}); attach with: tmux attach -t ${r.session}`;
+        status = (j.ok ? `started mesh debrief ${step} in ${r.session}${opts.env.MESH_TUI_TMUX === "1" ? "; prefix + m comes back" : ""}` : `started mesh debrief ${step} in ${r.session}; could not switch to it (tmux: ${cleanLine(j.error)}); attach with: tmux attach -t ${r.session}`) + warned;
       } catch (e) {
         status = `could not start mesh debrief ${step}: ${daemonErrorText(e)}; run it yourself: mesh debrief ${step}`;
       }
