@@ -1126,6 +1126,42 @@ export function attentionKey(a: Pick<Attention, "kind" | "goal" | "step" | "sid"
   return `${a.kind}:${a.goal ?? "-"}:${step}:${third}`;
 }
 
+/**
+ * RL-64 REQ-NYV-7: the kinds whose subject is derived from the key's parts (personal and team names), and
+ * how: `step` takes the second part, `third` the fourth.
+ */
+const SUBJECT_OF: Record<string, (goal: string, step: string, third: string) => string> = {
+  approval: (g, s) => (s === "-" ? `plan:${g}` : `gate:${s}`),
+  plan: (g) => `plan:${g}`,
+  gate: (_g, s) => `gate:${s}`,
+  question: (_g, _s, q) => `question:${q}`,
+  "hub-question": (_g, _s, q) => `question:${q}`,
+  failed: (_g, s) => `failed:${s}`,
+  parked: (_g, s) => `parked:${s}`,
+  paused: (_g, s) => `paused:${s}`,
+  stalled: (_g, s) => `stalled:${s}`,
+  offer: (_g, s) => `offer:${s}`,
+  debrief_overdue: (_g, s) => `debrief-overdue:${s}`,
+  "debrief-overdue": (_g, s) => `debrief-overdue:${s}`,
+  needs_you: (_g, _s, sid) => `session:${sid}`,
+  "needs-you-session": (_g, _s, sid) => `session:${sid}`,
+};
+
+/**
+ * RL-64 REQ-NYV-7: the subject of a Needs-you key (personal or team form): the same for both keys of one thing.
+ * A snooze is stored per subject. Undefined: a malformed key (no subject).
+ */
+export function attentionSubject(key: string): string | undefined {
+  if (key.length < 1 || key.length > 300) return undefined;
+  const parts = key.split(":");
+  const kind = parts[0] as string;
+  if (kind === "") return undefined;
+  const derive = Object.hasOwn(SUBJECT_OF, kind) ? SUBJECT_OF[kind] : undefined;
+  if (!derive) return key;
+  if (parts.length !== 4 || parts.some((p) => p === "")) return undefined;
+  return derive(parts[1] as string, parts[2] as string, parts[3] as string);
+}
+
 /** RL-59 WP4: the act an item allows (from its kind and ids, so an older hub's items work too). */
 export function attentionAct(a: Pick<Attention, "kind" | "goal" | "step" | "question">): AttentionAct | undefined {
   if (a.kind === "approval") return a.step !== undefined ? "pass-gate" : a.goal !== undefined ? "approve-plan" : undefined;
