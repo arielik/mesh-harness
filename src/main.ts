@@ -46,7 +46,7 @@ const where = () => snapshotWhere(pkg.version, script(), meshCacheDir(process.en
  * lists equal). For them src/main.ts loads that file alone; it hands back to the full command for what it
  * does not handle.
  */
-const LEAN_COMMANDS = new Set(["say", "status", "jump", "attention", "questions", "stuck", "runs", "health", "debriefs", "changes", "audit"]);
+const LEAN_COMMANDS = new Set(["say", "status", "jump", "needs-you", "attention", "questions", "stuck", "runs", "health", "debriefs", "changes", "audit"]);
 const leanFirst = name !== undefined && LEAN_COMMANDS.has(name);
 
 // RL-59 WP2 (A+): the TUI and `mesh jump` start from this machine's startup snapshot when there is one

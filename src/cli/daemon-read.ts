@@ -16,6 +16,10 @@ export const READ_TIMEOUT_MS = 30_000;
 
 export interface StatusSpec {
   name: View;
+  /** RL-64: the command's name when it is not the view's (`needs-you` reads the `attention` view). */
+  command?: string;
+  /** RL-64: another name that runs the command (`attention`). */
+  alias?: string;
   usage: string;
   summary: string;
   /** Flags that take a value. */
@@ -28,7 +32,16 @@ export interface StatusSpec {
 
 /** The eight read commands; the lean path (lean-commands.ts) takes their plain form, with no argument. */
 export const SPECS: StatusSpec[] = [
-  { name: "attention", usage: "usage: mesh attention [--team] [--json]", summary: "what waits on you (--team: on the team; admins)", values: [], switches: ["team"], positional: 0 },
+  {
+    name: "attention",
+    command: "needs-you",
+    alias: "attention",
+    usage: "usage: mesh needs-you [--team] [--snoozed] [--json]\n       mesh needs-you snooze <id|key> [--until <when>]\n       mesh needs-you unsnooze <id|key>",
+    summary: "Needs you: what waits on you (--team: on the team, admins; --snoozed: with the snoozed items)",
+    values: [],
+    switches: ["team", "snoozed"],
+    positional: 0,
+  },
   { name: "questions", usage: "usage: mesh questions [--json]", summary: "open questions of agents", values: [], switches: [], positional: 0 },
   { name: "stuck", usage: "usage: mesh stuck [--repo R] [--json]", summary: "stuck sessions and steps, and your parked, paused, failed and gate items", values: ["repo"], switches: [], positional: 0 },
   { name: "runs", usage: "usage: mesh runs [--since D] [--json]", summary: "headless runs of this machine and of the hub", values: ["since"], switches: [], positional: 0 },
@@ -37,6 +50,11 @@ export const SPECS: StatusSpec[] = [
   { name: "changes", usage: "usage: mesh changes [--since D] [--json]", summary: "new agent, profile and preset versions", values: ["since"], switches: [], positional: 0 },
   { name: "audit", usage: "usage: mesh audit [<pulse> | --repo R] [--json]", summary: "the newest fired slot of the review pulses: items and delta", values: ["repo"], switches: [], positional: 1 },
 ];
+
+/** RL-64: the spec of a command name (or alias). */
+export function specOf(name: string): StatusSpec | undefined {
+  return SPECS.find((s) => (s.command ?? s.name) === name || s.alias === name);
+}
 
 /** REQ-SR-7: what a failed read prints. */
 export function readFailure(e: unknown): string {

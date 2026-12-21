@@ -51,7 +51,7 @@ describe("RL-43 REQ-SR-1 the VIEWS table", () => {
       expect(v.summary, v.name).not.toContain("\n");
       expect(v.phrases.length, v.name).toBeGreaterThan(0);
       expect(v.args, v.name).toContain("limit");
-      for (const a of v.args) expect(["id", "repo", "team", "since", "limit"], `${v.name} arg ${a}`).toContain(a);
+      for (const a of v.args) expect(["id", "repo", "team", "since", "limit", "snoozed"], `${v.name} arg ${a}`).toContain(a);
       expect(typeof v.source, v.name).toBe("string");
       expect(typeof v.authored, v.name).toBe("boolean");
       if (NO_COMMAND.includes(v.name)) expect(v.command, v.name).toBeUndefined();
@@ -380,7 +380,7 @@ describe("RL-43 REQ-SR-3 the renderers", () => {
     expect(more("ready", { steps: [step(1), step(2)] }, { id: "G1", repo: "svc" })).toBe("… 1 more: mesh next --goal G1 --repo svc --json");
     expect(more("goal", { goal: { goal: { id: "G1" }, steps: [step(1), step(2)] } }, { id: "G1" })).toBe("… 1 more: mesh show G1 --json");
     expect(more("stuck", { stuck: STUCK_BODY, waiting: [] }, { repo: "svc" })).toBe("… 2 more: mesh stuck --repo svc --json");
-    expect(more("attention", { items: [{ kind: "plan", goal: "G1" }, { kind: "plan", goal: "G2" }] }, { team: true })).toBe("… 1 more: mesh attention --team --json");
+    expect(more("attention", { items: [{ kind: "plan", goal: "G1" }, { kind: "plan", goal: "G2" }] }, { team: true })).toBe("… 1 more: mesh needs-you --team --json");
     const fi = (n: number) => ({ fp: `fp${n}`, state: "open" });
     expect(more("findings", { items: [fi(1), fi(2)] }, { id: "L1" })).toBe("… 1 more: mesh items L1 --json");
     expect(more("findings", { rows: [{ preset: "a" }, { preset: "b" }] }, {})).toBe("… 1 more");

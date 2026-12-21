@@ -10,6 +10,8 @@ export interface Command {
    * hub, writes a config file or sends anything, and never ends in a usage error.
    */
   help?: string;
+  /** RL-64: other names that run this command; `mesh help` names them on the command's line, not as commands. */
+  aliases?: readonly string[];
   run(args: string[]): Promise<number>;
 }
 
@@ -30,7 +32,7 @@ export function webRootFor(script: string): string | undefined {
 
 export function usage(commands: readonly Command[], version: string): string {
   const width = Math.max(...commands.map((c) => c.name.length));
-  const lines = commands.map((c) => `  ${c.name.padEnd(width)}  ${c.summary}`);
+  const lines = commands.map((c) => `  ${c.name.padEnd(width)}  ${c.summary}${c.aliases?.length ? ` (alias: ${c.aliases.map((a) => `mesh ${a}`).join(", ")})` : ""}`);
   return [`mesh ${version}`, "", "Usage: mesh <command> [options]", "", "Commands:", ...lines, ""].join("\n");
 }
 
@@ -64,7 +66,7 @@ export async function dispatch(
     out(`features: ${CLI_FEATURES.join(" ")}\n${version}`);
     return 0;
   }
-  const command = commands.find((c) => c.name === name);
+  const command = commands.find((c) => c.name === name) ?? commands.find((c) => name !== undefined && c.aliases?.includes(name) === true);
   if (!command) {
     out(`mesh: unknown command "${name}"\n\n${usage(commands, version)}`);
     return 1;

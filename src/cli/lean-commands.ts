@@ -19,13 +19,13 @@ import { compareSemver } from "../protocol/semver.ts";
 import type { CliEnv } from "./cli-env.ts";
 import type { DaemonStatus } from "./client.ts";
 import { daemonCall, type DaemonAddress } from "./daemon-call.ts";
-import { attentionOf, printRead, READ_TIMEOUT_MS, readFailure, SPECS } from "./daemon-read.ts";
+import { attentionOf, printRead, READ_TIMEOUT_MS, readFailure, SPECS, specOf } from "./daemon-read.ts";
 import { jump, type AttachDeps } from "./jump-pane.ts";
 import { jumpNext } from "./jump-next.ts";
 import { addressOf, fieldsPass, isBoolean, isInt, isNumber, isRepo, isString, isStringArray, LEAN_ENUMS, leanSessionList, oneOf, rawDaemonConfig, type FieldChecks } from "./lean-checks.ts";
 
 /** The commands with a lean path (src/main.ts keeps its own copy of this list; test_RL61_lean_* compares them). */
-export const LEAN_COMMANDS: readonly string[] = ["say", "status", "jump", ...SPECS.map((s) => s.name)];
+export const LEAN_COMMANDS: readonly string[] = ["say", "status", "jump", ...SPECS.flatMap((s) => [s.command ?? s.name, ...(s.alias !== undefined ? [s.alias] : [])])];
 
 const isHelp = (x: string) => x === "--help" || x === "-h";
 
@@ -199,9 +199,10 @@ async function jumpCommand(c: CliEnv, args: string[], daemon: DaemonAddress): Pr
 
 // ---------- the status reads ----------
 
-async function read(c: CliEnv, view: string, args: string[], daemon: DaemonAddress): Promise<number | undefined> {
-  // Flags, a pulse and --json are the full command's (it checks them first).
-  if (args.length > 0) return undefined;
+async function read(c: CliEnv, name: string, args: string[], daemon: DaemonAddress): Promise<number | undefined> {
+  // Flags, a pulse, --json and the snooze verbs are the full command's (it checks them first).
+  const view = specOf(name)?.name;
+  if (args.length > 0 || view === undefined) return undefined;
   let reply: unknown;
   try {
     reply = await daemonCall(daemon, "GET", `/local/read/${encodeURIComponent(view)}`, undefined, c.daemonReadTimeoutMs ?? READ_TIMEOUT_MS);

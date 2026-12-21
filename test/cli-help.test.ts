@@ -40,8 +40,8 @@ describe("--help never runs a command", () => {
     },
   );
 
-  // RL-43 AC-8: the eight status reads are checked too.
-  it.each(["setup", "logout", "take", "doctor", "status", "ls", "machines", "attention", "questions", "stuck", "runs", "health", "debriefs", "changes", "audit"])("mesh %s --help prints help and does not run", async (name) => {
+  // RL-43 AC-8: the eight status reads are checked too (RL-64: `attention` is `needs-you`, its alias).
+  it.each(["setup", "logout", "take", "doctor", "status", "ls", "machines", "needs-you", "questions", "stuck", "runs", "health", "debriefs", "changes", "audit"])("mesh %s --help prints help and does not run", async (name) => {
     let ran = false;
     const cmd = commands.find((x) => x.name === name) as Command;
     expect(cmd, name).toBeDefined();

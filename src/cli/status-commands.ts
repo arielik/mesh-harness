@@ -10,13 +10,23 @@ import { loadConfig, NotSetUp, parseArgs, type CliEnv } from "./context.ts";
 export { NOT_RUNNING, OLD_DAEMON } from "./daemon-read.ts";
 
 const HELP_MORE: Partial<Record<string, string>> = {
+  attention: [
+    "  --team      the team's Needs you (admins)",
+    "  --snoozed   also the snoozed items, each with its snooze end and who snoozed it",
+    "  snooze <id|key> [--until <when>]   hide an item from Needs you for the whole team until <when>:",
+    "              <n>m, <n>h or <n>d from now, or an ISO 8601 date-time; default 1d, at most 30d",
+    "  unsnooze <id|key>                  show it again",
+    "  <id> is what the list shows (a step id, a goal id, #<question>, or 8+ characters of a session id); a value with : is a key",
+    "  alias: mesh attention",
+  ].join("\n"),
   runs: "  --since D   hub runs since a duration (30m, 4h, 7d) or an ISO time (2026-12-01T00:00Z)",
   changes: "  --since D   changes since a duration (30m, 4h, 7d) or an ISO time (2026-12-01T00:00Z)",
 };
 
 function statusCommand(c: CliEnv, s: StatusSpec): Command {
   return {
-    name: s.name,
+    name: s.command ?? s.name,
+    ...(s.alias !== undefined ? { aliases: [s.alias] } : {}),
     summary: s.summary,
     help: [s.usage, ...(HELP_MORE[s.name] ? [HELP_MORE[s.name] as string] : []), "  --json      print the route's json (docs/guide/status.md)"].join("\n"),
     async run(argv) {
@@ -33,6 +43,7 @@ function statusCommand(c: CliEnv, s: StatusSpec): Command {
       if (a.positional.length > s.positional) return usage();
       const args: Record<string, string> = {};
       if (a.has("team")) args.team = "1";
+      if (a.has("snoozed")) args.snoozed = "1";
       const repo = a.str("repo");
       if (repo !== undefined) args.repo = repo;
       const since = a.str("since");

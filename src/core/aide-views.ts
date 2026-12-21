@@ -33,7 +33,7 @@ export type View =
   | "coordinators"
   | "threads";
 
-export type ViewArg = "id" | "repo" | "team" | "since" | "limit";
+export type ViewArg = "id" | "repo" | "team" | "since" | "limit" | "snoozed";
 
 export interface ViewDef {
   name: View;
@@ -55,11 +55,11 @@ export const ASK_LIMITS = { queued: 5, hour: 30, agentHour: 10 } as const;
 export const VIEWS: readonly ViewDef[] = [
   {
     name: "attention",
-    summary: "what waits on you (or, with team, on the team)",
+    summary: "Needs you: what waits on you (or, with team, on the team; with snoozed, also the snoozed items)",
     phrases: ["what is on me", "what needs me", "what waits on the team"],
-    args: ["team", "limit"],
-    source: "GET /v1/attention (?team=1)",
-    command: "mesh attention [--team]",
+    args: ["team", "limit", "snoozed"],
+    source: "GET /v1/attention (?team=1, ?snoozed=include)",
+    command: "mesh needs-you [--team] [--snoozed]",
     authored: true,
   },
   { name: "questions", summary: "open questions of agents", phrases: ["which questions are open", "what did the agents ask"], args: ["limit"], source: "GET /v1/questions?state=open", command: "mesh questions", authored: true },
@@ -206,6 +206,8 @@ export interface RenderCtx {
   team?: boolean | undefined;
   /** The `since` text as the reader gave it (for the more line). */
   since?: string | undefined;
+  /** RL-64: the read asked for the snoozed items too (`mesh needs-you --snoozed`). */
+  snoozed?: boolean | undefined;
 }
 
 export interface Rendered {
@@ -234,7 +236,7 @@ export function moreCommand(view: View, ctx: RenderCtx): string | undefined {
   const repo = ctx.repo !== undefined ? ` --repo ${ctx.repo}` : "";
   switch (view) {
     case "attention":
-      return `mesh attention${ctx.team ? " --team" : ""} --json`;
+      return `mesh needs-you${ctx.team ? " --team" : ""}${ctx.snoozed ? " --snoozed" : ""} --json`;
     case "questions":
     case "health":
     case "debriefs":
@@ -354,19 +356,34 @@ function personalId(i: Obj): string {
   return sid8(i.sid);
 }
 
+/** RL-64: ` · snoozed until <YYYY-MM-DD HH:MM> by @<user>` (local time) on a snoozed item; else "". */
+function snoozedTail(i: Obj): string {
+  const until = num(i.snoozedUntil);
+  if (until === undefined) return "";
+  const d = new Date(until);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return ` · snoozed until ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())} by @${t(i.snoozedBy)}`;
+}
+
+/** RL-64 REQ-NYV-6: the last line when the hub left snoozed items out. */
+function withSnoozedLine(r: Rendered, b: Obj, ctx: RenderCtx): Rendered {
+  const k = num(b.snoozed);
+  return k !== undefined && k > 0 ? { ...r, text: `${r.text}\n${k} snoozed: mesh needs-you${ctx.team ? " --team" : ""} --snoozed` } : r;
+}
+
 function renderAttention(body: unknown, ctx: RenderCtx): Rendered {
   const b = obj(body);
   if (ctx.team) {
     const rows = list(b.items).map((i) => ({
-      line: `${t(i.kind)} ${t(i.step ?? i.goal ?? undefined)} ${t(i.who ?? undefined)} ${ago(ctx.now, i.at)} ${t(i.text, "")}`,
+      line: `${t(i.kind)} ${t(i.step ?? i.goal ?? undefined)} ${t(i.who ?? undefined)} ${ago(ctx.now, i.at)} ${t(i.text, "")}${snoozedTail(i)}`,
       labels: teamLabels(i),
     }));
-    return finish("attention", rows, ctx, { cutByHub: cut(b) });
+    return withSnoozedLine(finish("attention", rows, ctx, { cutByHub: cut(b) }), b, ctx);
   }
   const items = list(b.attention);
   const kinds = [...PERSONAL_KINDS, ...uniq(items.map((i) => str(i.kind) ?? "").filter((k) => !PERSONAL_KINDS.includes(k)))];
   const ordered = kinds.flatMap((k) => items.filter((i) => (str(i.kind) ?? "") === k).sort((x, y) => (num(y.at) ?? 0) - (num(x.at) ?? 0)));
-  if (ordered.length === 0) return { text: EMPTY.attention as string, authored: [] };
+  if (ordered.length === 0) return withSnoozedLine({ text: EMPTY.attention as string, authored: [] }, b, ctx);
   const shown = ordered.slice(0, ctx.limit);
   const lines: string[] = [];
   let last: string | undefined;
@@ -376,11 +393,11 @@ function renderAttention(body: unknown, ctx: RenderCtx): Rendered {
       lines.push(`${clean(kind)} (${items.filter((x) => (str(x.kind) ?? "") === kind).length})`);
       last = kind;
     }
-    lines.push(`  ${personalId(i)}  ${ago(ctx.now, i.at)}  ${t(i.text, "")}`);
+    lines.push(`  ${personalId(i)}  ${ago(ctx.now, i.at)}  ${t(i.text, "")}${snoozedTail(i)}`);
   }
   const rest = ordered.length - shown.length;
   if (rest > 0) lines.push(moreLine("attention", rest, false, ctx));
-  return { text: lines.join("\n"), authored: uniq(shown.flatMap(personalLabels)) };
+  return withSnoozedLine({ text: lines.join("\n"), authored: uniq(shown.flatMap(personalLabels)) }, b, ctx);
 }
 
 // ---- questions ----

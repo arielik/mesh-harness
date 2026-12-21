@@ -467,7 +467,7 @@ const READ_DEADLINE_MS = 20_000;
 /** RL-43: the hub calls of one read that run at the same time. */
 const READ_PARALLEL = 4;
 /** RL-43: the query arguments a view can take (REQ-SR-1), and `format`. */
-const READ_ARGS = ["id", "repo", "team", "since", "limit"];
+const READ_ARGS = ["id", "repo", "team", "since", "limit", "snoozed"];
 /** RL-43: the views that need an `id`. */
 const READ_ID_REQUIRED: readonly View[] = ["goal", "pulse", "suggest"];
 /** RL-43: the most run cards an audit reads per pulse to find a fired slot. */
@@ -2053,6 +2053,8 @@ export class Daemon {
     if (format !== "text" && format !== "json") throw bad("format is text or json");
     const team = q.get("team");
     if (team !== null && team !== "1") throw bad("team is 1");
+    const snoozed = q.get("snoozed");
+    if (snoozed !== null && snoozed !== "1") throw bad("snoozed is 1");
     const rawLimit = q.get("limit");
     const limit = rawLimit === null ? 20 : /^\d{1,3}$/.test(rawLimit) ? Number(rawLimit) : NaN;
     if (!(limit >= 1 && limit <= 200)) throw bad("limit is a whole number from 1 to 200");
@@ -2063,7 +2065,7 @@ export class Daemon {
     const repo = q.get("repo") ?? undefined;
     if (READ_ID_REQUIRED.includes(view) && !id) throw bad("needs id");
     if (view === "audit" && id !== undefined && repo !== undefined) throw bad("takes id or repo, not both");
-    const ctx: RenderCtx = { now, limit, id, repo, team: team === "1", since: sinceText };
+    const ctx: RenderCtx = { now, limit, id, repo, team: team === "1", since: sinceText, snoozed: snoozed === "1" };
     const answer = (offline: boolean, json: unknown) => {
       const r = renderView(view, json, ctx, offline);
       return { view, at: now, offline, text: r.text, ...(format === "json" ? { json } : {}), authored: def.authored ? r.authored : [] };
@@ -2088,7 +2090,7 @@ export class Daemon {
           return answer(true, { hub: null, local });
         }
       }
-      return answer(false, await deadline(this.readSource(view, get, { id, repo, team: team === "1", sinceQ })));
+      return answer(false, await deadline(this.readSource(view, get, { id, repo, team: team === "1", snoozed: snoozed === "1", sinceQ })));
     } catch (e) {
       if (offlineError(e)) return { view, at: now, offline: true, text: `the hub is offline: ${(e as Error).message}`, authored: [] };
       throw readError(e);
@@ -2096,12 +2098,15 @@ export class Daemon {
   }
 
   /** RL-43: the route body (or the join) of a hub view. */
-  private async readSource(view: View, get: <T>(path: string) => Promise<T>, a: { id?: string | undefined; repo?: string | undefined; team: boolean; sinceQ: string }): Promise<unknown> {
+  private async readSource(view: View, get: <T>(path: string) => Promise<T>, a: { id?: string | undefined; repo?: string | undefined; team: boolean; snoozed?: boolean; sinceQ: string }): Promise<unknown> {
     const enc = encodeURIComponent;
     const id = a.id ?? "";
     switch (view) {
-      case "attention":
-        return get(`/v1/attention${a.team ? "?team=1" : ""}`);
+      case "attention": {
+        // RL-64: --snoozed asks for the snoozed items too (an older hub ignores the query).
+        const q = [...(a.team ? ["team=1"] : []), ...(a.snoozed ? ["snoozed=include"] : [])];
+        return get(`/v1/attention${q.length ? `?${q.join("&")}` : ""}`);
+      }
       case "questions":
         return get("/v1/questions?state=open");
       case "stuck": {

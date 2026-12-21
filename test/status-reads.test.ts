@@ -461,7 +461,7 @@ describe("RL-43 AC-11 more rows than limit", { timeout: 120_000 }, () => {
     const { ann, root, G1, G2, q2 } = await world();
     const a = await ok(ann, "attention", { limit: 3 });
     const ls = lines(a.text);
-    expect(ls.at(-1)).toBe("… 9 more: mesh attention --json");
+    expect(ls.at(-1)).toBe("… 9 more: mesh needs-you --json");
     const rows = ls.slice(0, -1).filter((l) => !/^\S+ \(\d+\)$/.test(l));
     expect(rows).toHaveLength(3);
     expect(ls).toContain("approval (2)");
@@ -473,7 +473,7 @@ describe("RL-43 AC-11 more rows than limit", { timeout: 120_000 }, () => {
     const team = await ok(root, "attention", { team: "1", limit: 2 });
     const tl = lines(team.text);
     expect(tl).toHaveLength(3);
-    expect(tl.at(-1)).toBe("… 16 more: mesh attention --team --json");
+    expect(tl.at(-1)).toBe("… 16 more: mesh needs-you --team --json");
   });
 
   it("RL-43 AC-11 findings with no id: no command; a cut hub page: N+", async () => {
@@ -487,7 +487,7 @@ describe("RL-43 AC-11 more rows than limit", { timeout: 120_000 }, () => {
     const page = { generatedAt: NOW, thresholds: { needsYouMs: 1_800_000, turns: 40 }, truncated: true, users: ["ann", "root"], items: [item3(1), item3(2), item3(3)] };
     (root as Json).rawReplyOnce(/^\/v1\/attention/, 200, JSON.stringify(page));
     const t = await ok(root, "attention", { team: "1", limit: 2 });
-    expect(lines(t.text).at(-1)).toBe("… 1+ more: mesh attention --team --json");
+    expect(lines(t.text).at(-1)).toBe("… 1+ more: mesh needs-you --team --json");
   });
 });
 
