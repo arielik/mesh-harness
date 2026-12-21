@@ -742,6 +742,8 @@ export const RunReport = z.object({
   branch: z.string().max(200).optional(),
   /** RL-13: the run's result commit (finished reports with a round only). */
   commit: Commit.optional(),
+  /** RL-65: the run hit the Claude usage limit (finished reports by the run's machine only); `resetsAt` in unix seconds; `held`: it did not start work. */
+  usageLimit: z.object({ resetsAt: z.number().int().positive(), held: z.boolean() }).optional(),
 });
 /** RL-54: one activity entry of a headless run (`POST /v1/steps/:id/activity`, `GET` of the same path). */
 export const ActivityEntry = z
@@ -990,6 +992,8 @@ export interface TeamMachine {
   lastSeen: number;
   headless: boolean;
   repos: string[];
+  /** RL-65: set while a Claude usage hold is in force on the machine. */
+  usageLimit?: { until: number; since: number } | undefined;
 }
 
 /** MM-3: a step's last offer on the goal page. `accepted` = `<machine name>/<session name>` once accepted. */
@@ -1198,6 +1202,8 @@ export interface FleetMachine {
   accept?: string[] | undefined;
   /** RL-48 REQ-PIN-5: set on the holder of the caller's aide pin only (a stale pin is not shown). */
   aide?: { since: number } | undefined;
+  /** RL-65: set while a Claude usage hold is in force on the machine. */
+  usageLimit?: { until: number; since: number } | undefined;
   /** The user id of the person the machine is logged in as (0.1.29+; absent from an older hub). */
   owner?: string | undefined;
   /** This is the machine of the calling token. */
@@ -1213,7 +1219,7 @@ export interface FleetView {
 }
 
 /** RL-11: the feature names `GET /healthz` reports (sorted; a release adds names, never removes one). */
-export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "aide-pin", "alert-notify", "attention-goal-state", "changes", "commits", "debrief-auto-close", "debrief-sla", "debrief-split", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "proposed-by", "pulse-runs", "questions-list", "review-decisions", "run-activity", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-caps-s2", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-close", "step-park", "step-trial", "team-attention", "team-offers", "trial"];
+export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "aide-pin", "alert-notify", "attention-goal-state", "changes", "commits", "debrief-auto-close", "debrief-skip", "debrief-sla", "debrief-split", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "proposed-by", "pulse-runs", "pulse-spread", "questions-list", "review-decisions", "run-activity", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-caps-s2", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-close", "step-park", "step-trial", "team-attention", "team-offers", "trial", "usage-hold"];
 
 /** RL-30: how a subagent run ended, from its workflow state (REQ-AGRUN-6). */
 export const AgentOutcome = z.enum(["ok", "failed", "cancelled", "unknown"]);

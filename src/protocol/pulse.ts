@@ -68,6 +68,8 @@ export const PulseFields = z
     maxGoalAge: DurationSpec.optional(),
     missed: Missed.optional(),
     enabled: z.boolean().optional(),
+    /** RL-65 REQ-DS-0: a finding-audit pulse skips its slot while the debrief of its previous goal is open. */
+    skipUndebriefed: z.boolean().optional(),
     /**
      * RL-8: repo agents (by name) the caller checked itself in the preset's source checkout at
      * `preset.source.commit` (`mesh pulse add` from a checkout); the hub leaves them out of its
@@ -114,7 +116,8 @@ export type PulseUpdate = z.infer<typeof PulseUpdate>;
 export const SlotState = z.enum(["fired", "skipped", "missed", "abandoned", "queued"]);
 export type SlotState = z.infer<typeof SlotState>;
 /** RL-24: `fleet_paused`, a slot that would fire (or a pending one whose window ended) while the fleet is paused. */
-export const SlotReason = z.enum(["overlap", "no_machine", "not_accepted", "capacity", "expired", "hub_down", "max_goal_age", "error", "fleet_paused"]);
+/** RL-65: `usage_limit`, a slot missed for a Claude usage hold; `debrief_open`, a finding-audit slot skipped for an open debrief. */
+export const SlotReason = z.enum(["overlap", "no_machine", "not_accepted", "capacity", "expired", "hub_down", "max_goal_age", "error", "fleet_paused", "usage_limit", "debrief_open"]);
 export type SlotReason = z.infer<typeof SlotReason>;
 
 export const SlotTry = z.object({
@@ -171,6 +174,12 @@ export const PulseSlot = z.object({
   startedAt: z.number().optional(),
   /** Reason `error`: the message. */
   error: z.string().max(500).optional(),
+  /** RL-65: the offset from the base slot time, when not 0. */
+  spreadMs: z.number().int().positive().optional(),
+  /** RL-65: reason `debrief_open`: the open debrief step of the previous goal. */
+  debrief: z.string().optional(),
+  /** RL-65: the latest machine an attempt left out only for its Claude usage hold. */
+  limited: z.string().optional(),
   tried: z.array(SlotTry).default([]),
   decidedAt: z.number(),
 });
@@ -198,6 +207,8 @@ export const Pulse = z.object({
   missed: Missed,
   enabled: z.boolean(),
   pausedReason: z.string().optional(),
+  /** RL-65 REQ-DS-0: a finding-audit pulse (absent: false). */
+  skipUndebriefed: z.boolean().optional(),
   /** Absent when paused or deleted. */
   nextAt: z.number().optional(),
   version: z.number().int().min(1),

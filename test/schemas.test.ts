@@ -880,6 +880,18 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
       for (const x of Object.values(v as Record<string, unknown>)) steps(x);
     };
     steps(doc);
+    // RL-65 adds the optional `skipUndebriefed` of a pulse, the slot reasons `usage_limit` and `debrief_open`,
+    // and the optional `usageLimit` of the body of POST /v1/steps/{id}/run.
+    const rl65 = (v: unknown): void => {
+      if (!v || typeof v !== "object") return;
+      const o = v as { properties?: Record<string, unknown>; enum?: unknown[] };
+      if (o.properties) delete o.properties.skipUndebriefed;
+      if (Array.isArray(o.enum) && o.enum.includes("fleet_paused")) o.enum = o.enum.filter((x) => x !== "usage_limit" && x !== "debrief_open");
+      for (const x of Object.values(v as Record<string, unknown>)) rl65(x);
+    };
+    rl65(doc);
+    const run = paths["/v1/steps/{id}/run"] as { post: { requestBody: { content: Record<string, { schema: { properties: Record<string, unknown> } }> } } };
+    delete run.post.requestBody.content["application/json"]?.schema.properties.usageLimit;
     const { createHash } = await import("node:crypto");
     expect(createHash("sha256").update(JSON.stringify(doc)).digest("hex")).toBe(BEFORE);
   });
@@ -900,6 +912,9 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
     // RL-58 REQ-NY-12 adds `attention-goal-state` (after `alert-notify`) and `step-close` (after `step-assign-for`).
     after.splice(after.indexOf("alert-notify") + 1, 0, "attention-goal-state");
     after.splice(after.indexOf("step-assign-for") + 1, 0, "step-close");
+    // RL-65 REQ-RL65-1 adds `debrief-skip`, `pulse-spread` and `usage-hold` (the list stays sorted).
+    after.push("debrief-skip", "pulse-spread", "usage-hold");
+    after.sort();
     expect([...HUB_FEATURES]).toEqual(after);
   });
 });

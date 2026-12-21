@@ -40,6 +40,7 @@ export {
   type HubSession,
   type StepTimeRow,
   type MachineRow,
+  type MachineUsageLimit,
   type MessageRow,
   type NewEvent,
   type StoredProfile,
