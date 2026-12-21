@@ -185,6 +185,10 @@ export function applyHook(sessions: Session[], ev: HookEvent, ctx: Ctx): Result 
   if (ev.pane !== undefined) s.pane = ev.pane;
   if (ev.tmuxSocket !== undefined) s.tmuxSocket = ev.tmuxSocket;
   if (ev.transcriptPath !== undefined) s.transcriptPath = ev.transcriptPath;
+  // RL-62 REQ-62-30: the context in use belongs to the transcript it was read from; a new one
+  // (`/clear` writes a new file) or a SessionStart after `/clear` starts again at "—".
+  if (s.ctxPath !== undefined && s.transcriptPath !== undefined && s.transcriptPath !== s.ctxPath) clearCtx(s);
+  if (ev.kind === "SessionStart" && ev.source === "clear") clearCtx(s);
   if (ev.model !== undefined) s.model = ev.model;
   if (ev.effort !== undefined) s.effort = ev.effort;
   if (ev.permissionMode !== undefined) s.permissionMode = ev.permissionMode;
@@ -494,18 +498,32 @@ export function isHidden(s: Session): boolean {
   return s.state === "ended" && (s.launching === true || s.endedReason === DUPLICATE_REASON);
 }
 
+/** RL-62 REQ-62-30: CTX back to "—" (a new transcript, or `/clear`). */
+function clearCtx(s: Session): void {
+  delete s.ctxTokens;
+  delete s.ctxPath;
+}
+
 /**
  * Record the transcript file's modification time (daemon stats it every 30 s) and, when the daemon
- * read it (`ctx`), the context the session uses now (`ctxTokens`, from the transcript's end; a read
- * that found none removes it).
+ * read it (`ctx`), the context the session uses now (`ctxTokens`, from the transcript's end, with
+ * `ctxPath`, the transcript it came from). RL-62 REQ-62-30: a read that found no usage record keeps
+ * the last value while `ctx.path` is still `ctxPath` (a long run of non-message records); from
+ * another path (a new transcript after `/clear`) it removes it.
  */
-export function applyTranscriptMtime(sessions: Session[], sid: string, mtime: number, ctx?: { tokens: number | undefined }): Result {
+export function applyTranscriptMtime(sessions: Session[], sid: string, mtime: number, ctx?: { tokens: number | undefined; path?: string | undefined }): Result {
   const i = sessions.findIndex((s) => s.sid === sid);
   const cur = sessions[i];
-  if (i < 0 || !cur || (cur.transcriptMtime === mtime && (ctx === undefined || cur.ctxTokens === ctx.tokens))) return { sessions, changed: [] };
-  // A read that found no assistant message (a new transcript after /clear) clears the old value.
-  const { ctxTokens: _old, ...rest } = cur;
-  const s: Session = ctx === undefined ? { ...cur, transcriptMtime: mtime } : { ...rest, transcriptMtime: mtime, ...(ctx.tokens !== undefined ? { ctxTokens: ctx.tokens } : {}) };
+  if (i < 0 || !cur) return { sessions, changed: [] };
+  const s: Session = { ...cur, transcriptMtime: mtime };
+  if (ctx !== undefined) {
+    if (ctx.tokens !== undefined) {
+      s.ctxTokens = ctx.tokens;
+      if (ctx.path !== undefined) s.ctxPath = ctx.path;
+      else delete s.ctxPath;
+    } else if (ctx.path === undefined || s.ctxPath !== ctx.path) clearCtx(s);
+  }
+  if (s.transcriptMtime === cur.transcriptMtime && s.ctxTokens === cur.ctxTokens && s.ctxPath === cur.ctxPath) return { sessions, changed: [] };
   return { sessions: put(sessions, s, i), changed: [sid] };
 }
 

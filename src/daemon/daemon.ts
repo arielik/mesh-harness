@@ -16,7 +16,6 @@ import {
   endSessions,
   agentRecords,
   applyTranscriptMtime,
-  contextTokens,
   applyLaunch,
   applyLaunchScreen,
   isHidden,
@@ -150,7 +149,7 @@ import { AideSupervisor, inSession } from "./aide-supervisor.ts";
 import { AidePinClient } from "./aide-pin.ts";
 import { HttpError } from "./http-error.ts";
 import { act, ActReplies } from "./act.ts";
-import { isOutdated, readRunningVersion, remoteControlOf, type InstalledClaudeCache, type VersionFs } from "./claude-versions.ts";
+import { CTX_READ_WINDOWS, isOutdated, readContextTokens, readRunningVersion, remoteControlOf, type InstalledClaudeCache, type VersionFs } from "./claude-versions.ts";
 import { AideProposals, NextReadError, OfflineBeforeSend } from "./aide-proposals.ts";
 import { AideDigests } from "./aide-digest.ts";
 import { run as runTmux, type Runner } from "../mux/exec.ts";
@@ -308,9 +307,6 @@ export function transcriptGuess(s: Session, home = claudeHome()): string | undef
 function notifyTarget(s: Session): NotifyTarget {
   return { ...(s.pid !== undefined ? { pid: s.pid } : {}), ...(s.pane ? { pane: s.pane } : {}), ...(s.tmuxSocket ? { tmuxSocket: s.tmuxSocket } : {}) };
 }
-
-/** How much of a transcript's end the daemon reads for the context in use (a few messages). */
-export const TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 
 /** The last `bytes` of a file as UTF-8 text (the first character may be cut), or undefined. */
 export function readTail(path: string, bytes: number): string | undefined {
@@ -2739,8 +2735,13 @@ export class Daemon {
       // The CTX column: read the transcript's end when it changed, and once per session after a start.
       const read = m !== s.transcriptMtime || (s.ctxTokens === undefined && !this.ctxTried.has(s.sid));
       if (read) this.ctxTried.add(s.sid);
-      const text = read ? this.deps.tail?.(path, TRANSCRIPT_TAIL_BYTES) : undefined;
-      this.commit(applyTranscriptMtime(this.sessions, s.sid, m, text === undefined ? undefined : { tokens: contextTokens(text) }));
+      const tail = this.deps.tail;
+      // RL-62 REQ-62-30: a value read from this transcript stays when its end has no usage record
+      // (read up to 512 KB, past the 256 KB of 0.1.82, so a newer value is not missed); with no
+      // value (a start, a new transcript) read back up to 4 MB. Once per mtime.
+      const kept = s.ctxTokens !== undefined && s.ctxPath === path;
+      const ctx = read && tail ? readContextTokens(path, tail, kept ? CTX_READ_WINDOWS.slice(0, 2) : CTX_READ_WINDOWS) : undefined;
+      this.commit(applyTranscriptMtime(this.sessions, s.sid, m, ctx?.read ? { tokens: ctx.tokens, path } : undefined));
     }
   }
 
