@@ -28,6 +28,8 @@ interface World {
   procs: Map<number, string>;
   /** transcript path → fixture file. */
   heads: Map<string, string>;
+  /** Every transcript head read, by path. */
+  headReads: string[];
 }
 
 let w: World | undefined;
@@ -51,12 +53,13 @@ async function boot(withProc = true): Promise<World> {
       }
     },
     head(path, bytes) {
+      world.headReads.push(path);
       const name = heads.get(path);
       return name === undefined ? undefined : readFileSync(join(FIX, name), "utf8").slice(0, bytes);
     },
   };
   let ids = 0;
-  const world = { procs, heads, now: 1_800_000_000_000 } as World;
+  const world = { procs, heads, headReads: [], now: 1_800_000_000_000 } as unknown as World;
   const deps: DaemonDeps = defaultDeps({
     listAgents: async () => [],
     paste: async () => true,
@@ -140,6 +143,28 @@ describe("RL-62 REQ-62-20, 37: the first hook's read links a child", () => {
     expect(await byId(child)).toMatchObject({ parent: parent.sid, parentVia: "ppid", kind: "print" });
   });
 
+  it("review r1 M-1: the sweep does not link an ended session to a later session that reused a pid of its chain", async () => {
+    w = await boot();
+    live("bash-child", 4103);
+    const old = "66666666-6666-4666-8666-666666666666";
+    await hook("session-start", old, 4103, { source: "startup" });
+    w.now += 1_000;
+    w.procs.delete(4103);
+    await hook("session-end", old, 4103, { reason: "other" });
+    expect((await byId(old)).lineageHints?.ancestors).toContain(4102);
+    // Later a new Claude gets pid 4102 (the old Bash tool wrapper's).
+    w.now += 2 * 60_000;
+    live("bash-child", 4000);
+    w.procs.set(4102, "bash-child");
+    await http("POST", "/mesh/hook/session-start", { session_id: PARENT_ID, hook_event_name: "SessionStart", cwd: "/work/scratch/b", transcript_path: `/t/${PARENT_ID}.jsonl`, source: "startup" }, { "x-claude-pid": "4102", "x-tmux-pane": "%9" });
+    w.daemon.checkLineage();
+    w.daemon.checkLineage();
+    expect((await sessions()).length).toBe(2);
+    const o = await byId(old);
+    expect(o.parent).toBeUndefined();
+    expect(o.state).toBe("ended");
+  });
+
   it("REQ-62-38: a claude -p in a tmux server the parent's Bash tool started is environ-unverified", async () => {
     w = await boot();
     live("bash-child", 4000);
@@ -170,6 +195,15 @@ describe("RL-62 REQ-62-20, 37: the first hook's read links a child", () => {
 });
 
 describe("RL-62 REQ-62-20, 23: the transcript sweep", () => {
+  it("review r1 N-5: an ended session whose transcript is missing is read once, not every sweep", async () => {
+    w = await boot(false);
+    const id = "77777777-7777-4777-8777-777777777777";
+    await hook("session-start", id, 4103, { source: "startup" });
+    await hook("session-end", id, 4103, { reason: "other" });
+    for (let i = 0; i < 3; i++) w.daemon.checkLineage();
+    expect(w.headReads.filter((p) => p === `/t/${id}.jsonl`)).toHaveLength(1);
+  });
+
   it("no /proc (macOS, or first seen after it ended): derived-from links as transcript; sdk-cli makes it print", async () => {
     w = await boot(false);
     await hook("session-start", PARENT_ID, 4000, { source: "startup" });

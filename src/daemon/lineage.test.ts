@@ -127,6 +127,21 @@ describe("RL-62 REQ-62-20, 37, 38 resolveParent", () => {
     expect(resolveParent(child, [ended, child], T0 + 60_000)).toEqual({ parent: "P", via: "ppid" });
   });
 
+  it("review r1 M-1: an ended child is not linked by ppid to a later session that reused a pid of its chain", () => {
+    const a = session("A", { state: "ended", startedAt: 1000, endedAt: 2000, lineageHints: { ancestors: [4242, 900] } });
+    const b = session("B", { pid: 4242, claudeSessionIds: ["b"], startedAt: 2000 + 3 * 3600_000 });
+    expect(resolveParent(a, [a, b], b.startedAt + 60_000)).toBeUndefined();
+    // An ended owner that started after the child is not its parent either.
+    const bEnded = { ...b, state: "ended" as const, endedAt: b.startedAt + 1 };
+    expect(resolveParent(a, [a, bEnded], b.startedAt + 60_000)).toBeUndefined();
+    // The real parent, live when the child started, still links once both have ended.
+    const p = session("P", { pid: 4242, claudeSessionIds: ["p"], state: "ended", startedAt: 500, endedAt: 2500 });
+    expect(resolveParent(a, [a, p, b], b.startedAt + 60_000)).toEqual({ parent: "P", via: "ppid" });
+    // A live child: a live owner recorded after it (a daemon restart) is its parent (the chain is live).
+    const c = session("C", { startedAt: 1000, lineageHints: { ancestors: [4242] } });
+    expect(resolveParent(c, [c, b], b.startedAt + 60_000)).toEqual({ parent: "B", via: "ppid" });
+  });
+
   it("tmux server started in a Claude Bash tool: started while the parent lived → environ-unverified (REQ-62-38)", () => {
     const child = session("C", { pid: 5003, lineageHints: hintsOf("tmux-server", 5003) });
     expect(resolveParent(child, [parent, child], T0)).toEqual({ parent: "P", via: "environ-unverified" });

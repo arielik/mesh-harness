@@ -2818,6 +2818,10 @@ export class Daemon {
           const h = parseTranscriptHead(text);
           head = { ...h, done: h.records >= HEAD_RECORDS || (h.parentClaudeId !== undefined && h.entrypoint !== undefined) || s.state === "ended" };
           this.lineageHeads.set(s.sid, head);
+        } else if (s.state === "ended") {
+          // Review r1 N-5: an ended session's transcript that cannot be read will not appear: one try.
+          head = { records: 0, done: true };
+          this.lineageHeads.set(s.sid, head);
         }
       }
       const cur = this.sessions.find((x) => x.sid === s.sid) ?? s;

@@ -19,7 +19,11 @@ export interface LineageFs {
   head(path: string, bytes: number): string | undefined;
 }
 
-/** The real file access (Linux /proc; elsewhere `proc` gives undefined and only the transcript links). */
+/**
+ * The real file access (Linux /proc; elsewhere `proc` gives undefined and only the transcript links). By
+ * choice there is no `ps -o ppid=` fallback (plan §3.7): on macOS a child links by its transcript's
+ * `derived-from` alone, always as `transcript` (review r1 N-6).
+ */
 export function nodeLineageFs(procRoot = "/proc"): LineageFs {
   return {
     proc(pid, file) {
@@ -195,10 +199,13 @@ function descends(p: Session, child: Session, bySid: ReadonlyMap<string, Session
 /**
  * REQ-62-20, 37, 38: the parent of `child` from its stored hints and, when given, the parent Claude
  * session id its transcript names. In order:
- * - `ppid`: the nearest ancestor pid that is a session's pid (a live session first);
+ * - `ppid`: the nearest ancestor pid that is the pid of a session live when the child started (a live
+ *   session first; the sweep resolves stored hints long after, when the pids may have been reused);
  * - `environ`: the session whose Claude session id is `CLAUDE_CODE_SESSION_ID`, else whose pid is
  *   `CLAUDE_PID`;
  * - `transcript`: the session whose Claude session id the `derived-from` record names.
+ * In practice an environ link is always `environ-unverified`: a parent the chain holds is found by
+ * `ppid` first (review r1 N-7); `environ` stays in the enum for older stored values and the tests.
  * An environ or transcript link needs the parent live when the child started; it is `-unverified`
  * when the child's ppid chain was read and does not hold the parent (a tmux server started from a Bash
  * tool passes the same environment on). Never the child itself, a placeholder, an OpenCode session or
@@ -210,8 +217,13 @@ export function resolveParent(child: Session, sessions: readonly Session[], now:
   const hints = child.lineageHints;
   const ancestors = hints?.ancestors ?? [];
   for (const pid of ancestors) {
-    const owners = candidates.filter((p) => p.pid === pid);
-    const p = owners.find((x) => x.state !== "ended") ?? owners.filter((x) => liveAt(x, child.startedAt, now)).at(-1);
+    // Only an owner that was live when the child started, or, while the child still runs (its chain is
+    // live, so the pid is the same process), a live owner the daemon recorded after it. Once the child
+    // has ended, the pids of its chain are free, and a later session with one of them is not its parent
+    // (pid reuse; review r1 M-1).
+    const childLive = child.state !== "ended";
+    const owners = candidates.filter((p) => p.pid === pid && (liveAt(p, child.startedAt, now) || (childLive && p.state !== "ended")));
+    const p = owners.find((x) => x.state !== "ended") ?? owners.at(-1);
     if (p) return { parent: p.sid, via: "ppid" };
   }
   const confirmed = (p: Session) => hints === undefined || (p.pid !== undefined && ancestors.includes(p.pid)) || (hints.claudePid !== undefined && hints.claudePid === p.pid && ancestors.includes(hints.claudePid));
