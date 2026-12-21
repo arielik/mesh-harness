@@ -11,7 +11,7 @@ import { NOTHING_WAITS, waiting, type ForYouInput, type WaitingEntry } from "../
 import type { Invalidation, LocalEvent } from "../../protocol/local-events.ts";
 import { BEL, BellWatch } from "./bell.ts";
 import { LoginCancelled } from "../login.ts";
-import { listFolders, startFolderSession } from "../new-session.ts";
+import { listFolders, startCommandSession, startFolderSession } from "../new-session.ts";
 import { refusalText, restartRefusal, restartSession } from "../restart.ts";
 import { selfArgv } from "../reexec.ts";
 import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type Picker } from "./columns.ts";
@@ -24,6 +24,7 @@ import { actOutcome, buildForYou, freshRows, itemKeys, OLDER_KEY, olderRow, item
 import { Screen, statsEnabled, visibleWidth, type Region } from "./screen.ts";
 import { DEFAULT_SETTINGS, forYouAgeMs, settingsKey, type Layout, type SavedSetting, type SettingsPanel, type TuiSettings } from "./settings.ts";
 import { createTheme } from "./theme.ts";
+import { buildDebriefs, type DebriefItem } from "./debriefs.ts";
 import {
   age,
   AIDE_NOTICE,
@@ -184,6 +185,10 @@ export interface TuiOptions {
   events?: EventsOptions | false | undefined;
   /** RL-60: brings a session to the front (`jump` above); tests inject a fake. */
   jump?: typeof jump | undefined;
+  /** RL-62 REQ-62-18: runs `mesh debrief <step>` in a new tmux session (the N path); tests inject a fake. */
+  startCommand?: typeof startCommandSession | undefined;
+  /** RL-62 REQ-62-18: the argv that runs this mesh (default: this process's node and script). */
+  meshArgv?: readonly string[] | undefined;
 }
 
 /** RL-59 T2: with the event stream open, the sessions are re-listed this often as a safety net. */
@@ -441,7 +446,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
    * parent rows, with the keys (`b`, `→`, `←`) they name.
    */
   const hintRowOf = (onItem: boolean, s: Session | undefined): HintContext | undefined => {
-    if (onItem) return "item";
+    if (onItem) return visibleDebriefs().some((r) => r.key === selected) ? "debrief" : "item";
     if (!s) return undefined;
     if (s.state === "ended") return "ended";
     const parent = settings.subSessions !== "flat" && s.parent !== undefined ? data.sessions.find((p) => p.sid === s.parent) : undefined;
@@ -532,7 +537,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const fyRows = visibleForYou();
     selected = followAide(list, selected, onAide);
     // RL-59 T3: the cursor may be on a FOR YOU row; else it goes to the first session (the main pane), then the first row.
-    const onItem = selected !== undefined && fyRows.some((r) => r.key === selected);
+    const dbRows = visibleDebriefs();
+    const onItem = selected !== undefined && (fyRows.some((r) => r.key === selected) || dbRows.some((r) => r.key === selected));
     // RL-59 T1: a find that shows nothing keeps the cursor for when it is cleared.
     if (!onItem && list.length > 0 && !list.some((s) => s.sid === selected)) {
       selected = list[0]?.sid;
@@ -589,6 +595,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       aideLine,
       hints: inLine ? AIDE_TYPING_HINTS : openItemNow && opened && !prompt ? `${openHints(openItemNow, opened.page, openPages)} · ? keys` : undefined,
       forYou: fyRows,
+      debriefRows: dbRows,
       openKey: openItemNow ? opened?.key : undefined,
       openLines: openItemNow && opened ? openLines(openItemNow, openW, opened.page, now) : undefined,
       snoozed: fySnoozed,
@@ -698,12 +705,17 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   /** RL-59 T3: the open FOR YOU item (its page, for a long proposal; the hold renewal), and the `v` pager. */
   let opened: { key: string; page: number; timer?: NodeJS.Timeout | undefined; busy: boolean } | undefined;
   let pager: PagerState | undefined;
+  /** RL-62 F5: the rows of the DEBRIEFS pane (worst first; snoozed ones left out), and how many are snoozed. */
+  let debriefRows: DebriefItem[] = [];
   /** The FOR YOU rows the find shows; the cursor goes through them, then the sessions. */
   const visibleForYou = (): ForYouRow[] => findForYou(forYou, find);
-  /** The built item of a key (with its source), or undefined. */
-  const itemOf = (key: string | undefined): ForYouItem | undefined => (key === undefined ? undefined : (forYou.find((r) => r.key === key && "src" in r) as ForYouItem | undefined));
-  /** One cursor over FOR YOU then the sessions (v2 M1). */
-  const cursorKeys = (): string[] => [...visibleForYou().map((r) => r.key), ...visibleOrder().map((s) => s.sid)];
+  /** RL-62 REQ-62-12: the debrief rows the find shows; none with the `debriefs: off` setting. */
+  const visibleDebriefs = (): DebriefItem[] => (settings.debriefs === "off" ? [] : (findForYou(debriefRows, find) as DebriefItem[]));
+  /** The built item of a key (with its source), or undefined: a FOR YOU item or a debrief of the pane. */
+  const itemOf = (key: string | undefined): ForYouItem | undefined =>
+    key === undefined ? undefined : ((forYou.find((r) => r.key === key && "src" in r) as ForYouItem | undefined) ?? debriefRows.find((r) => r.key === key));
+  /** One cursor over FOR YOU, then the sessions, then the debriefs (v2 M1; RL-62 REQ-62-17). */
+  const cursorKeys = (): string[] => [...visibleForYou().map((r) => r.key), ...visibleOrder().map((s) => s.sid), ...visibleDebriefs().map((r) => r.key)];
   /** The width of an open item's lines: the panel's in Detail, else the screen's. */
   const openWidth = (): number => {
     const width = out.columns ?? 100;
@@ -732,6 +744,10 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   };
   /** The key the cursor goes to when `key` leaves FOR YOU: the next row, else the one before, else the first session. */
   const neighbourOf = (key: string): string | undefined => {
+    // RL-62: a debrief that leaves: the next debrief, else the one before, else the last session.
+    const dbs = visibleDebriefs();
+    const di = dbs.findIndex((r) => r.key === key);
+    if (di >= 0) return dbs[di + 1]?.key ?? dbs[di - 1]?.key ?? visibleOrder().at(-1)?.sid ?? visibleForYou().at(-1)?.key;
     const rows = visibleForYou();
     const i = rows.findIndex((r) => r.key === key);
     if (i < 0) return undefined;
@@ -745,18 +761,22 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const b = buildForYou({ attention, offers, debriefs, proposals: aideOn ? fyProposals : [], notes: aideOn ? fyNotes : undefined, messages: data.messages, sessions: data.sessions, snoozed: snoozeStore.map, now: Date.now(), maxAgeMs: forYouAgeMs(settings.forYouAge), showOlder: fyShowOlder, keep: opened?.key });
     // RL-60: the items older than the setting fold into one last row.
     const rows: ForYouRow[] = b.older && !fyShowOlder ? [...b.rows, olderRow(b.older)] : b.rows;
-    const was = forYou;
-    if (selected !== undefined && was.some((r) => r.key === selected) && !rows.some((r) => r.key === selected)) selected = neighbourOf(selected) ?? selected;
+    // RL-62 REQ-62-12: the debriefs go to their pane; an overdue notice of one marks its WAITING `over`.
+    const overdue = new Set((attention ?? []).filter((a) => a.kind === "debrief_overdue" && a.step).map((a) => a.step as string));
+    const db = buildDebriefs({ debriefs, snoozed: snoozeStore.map, overdue, now: Date.now() });
+    const was = [...forYou, ...debriefRows];
+    if (selected !== undefined && was.some((r) => r.key === selected) && !rows.some((r) => r.key === selected) && !db.rows.some((r) => r.key === selected)) selected = neighbourOf(selected) ?? selected;
     forYou = rows;
+    debriefRows = db.rows;
     fySnoozed = b.snoozed;
-    if (opened && !forYou.some((r) => r.key === opened?.key)) {
+    if (opened && !forYou.some((r) => r.key === opened?.key) && !debriefRows.some((r) => r.key === opened?.key)) {
       const gone = was.find((r) => r.key === opened?.key);
       closeOpened();
       if (status === undefined) status = `${gone?.name ?? "the item"} is no longer waiting on you`;
     }
     requestDraw();
-    // RL-60: the bell ignores the fold row and the older items.
-    if (forYouBased && bellWatch.forYouItems(freshRows(forYou).map((x) => x.key), settings.bell)) ring();
+    // RL-60: the bell ignores the fold row and the older items. RL-62: a new debrief rings too, as before.
+    if (forYouBased && bellWatch.forYouItems([...freshRows(forYou), ...debriefRows].map((x) => x.key), settings.bell)) ring();
   };
   /** RL-59 T3: the attention list (`GET /local/read/attention?format=json`); an error or offline hub: none. */
   const loadAttention = async () => {
@@ -847,7 +867,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   /** `i`: the cursor to the next thing that waits on you (needs you, FOR YOU, unread ✓), after the current one. */
   const nextWaitingKey = () => {
     // RL-60: `i` skips the fold row and the older items.
-    const e = waiting({ sessions: visibleOrder(), forYou: freshRows(visibleForYou()), seen: seenStore.map }).next(selected);
+    // RL-62 REQ-62-17: the debriefs come after the FOR YOU rows (waiting.ts does not change; mesh jump --next has none).
+    const e = waiting({ sessions: visibleOrder(), forYou: [...freshRows(visibleForYou()), ...visibleDebriefs()], seen: seenStore.map }).next(selected);
     if (!e) status = NOTHING_WAITS;
     else if (e.tier === "foryou") showForYou(e);
     else {
@@ -1737,6 +1758,20 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       if (key === "\x1b[A" || key === "\x1bOA" || key === "k") return move(-1);
       if (key === "\x1b[B" || key === "\x1bOB" || key === "j") return move(1);
       if (key === "v") return openPager(item);
+      // RL-62 REQ-62-18: inside an opened debrief, y starts it (a new tmux window) and z snoozes it for 1 h.
+      if (item.src.type === "debrief") {
+        if (key === "y") return void startDebrief(item.src.debrief.step).catch(keyError);
+        if (key === "z") {
+          const next = neighbourOf(item.key);
+          closeOpened();
+          snoozeStore.snooze(item.key, Date.now());
+          selected = next;
+          status = `snoozed ${name} for 1 h (this TUI only)`;
+          rebuildForYou();
+          return draw();
+        }
+        return;
+      }
       const k = itemKeys(item);
       if (key === "y") {
         if (!k.y) {
@@ -1852,6 +1887,30 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         status = daemonErrorText(e);
         draw();
       }
+    };
+    /**
+     * RL-62 REQ-62-18: `y` inside an opened debrief: `mesh debrief <step>` in a new tmux session (the N path), then the
+     * client switches to it. Outside tmux the status shows the command to run. The CLI's own warnings show in its window.
+     */
+    const startDebrief = async (step: string) => {
+      const server = serverFromEnv(opts.env.TMUX);
+      if (!server) {
+        status = `not in tmux: run mesh debrief ${step}`;
+        return draw();
+      }
+      status = `starting mesh debrief ${step}…`;
+      draw();
+      const tmux = { ...server, ...(opts.runner ? { runner: opts.runner } : {}) };
+      const self = opts.meshArgv ?? selfArgv({ execPath: process.execPath, execArgv: process.execArgv, argv: process.argv.slice(0, 2) });
+      try {
+        const start = opts.startCommand ?? startCommandSession;
+        const r = await start({ slug: "debrief", dir: opts.home ?? opts.cwd ?? process.cwd(), argv: [...self, "debrief", step], server, env: opts.env, ...(opts.runner ? { runner: opts.runner } : {}) });
+        const j = await jumpToPane(r.pane, tmux);
+        status = j.ok ? `started mesh debrief ${step} in ${r.session}${opts.env.MESH_TUI_TMUX === "1" ? "; prefix + m comes back" : ""}` : `started mesh debrief ${step} in ${r.session}; could not switch to it (tmux: ${cleanLine(j.error)}); attach with: tmux attach -t ${r.session}`;
+      } catch (e) {
+        status = `could not start mesh debrief ${step}: ${daemonErrorText(e)}; run it yourself: mesh debrief ${step}`;
+      }
+      draw();
     };
     /** RL-56 §4.4: the keys of the `N` panel; letters are filter text. */
     const newPanelKey = async (p: NewPanelState, key: string) => {
@@ -2464,8 +2523,22 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         status = n ? `marked ${n} read` : "nothing unread";
         return draw();
       }
+      // RL-62 REQ-62-17: `b` moves the cursor to the next debrief (the first one from outside the pane).
+      if (key === "b") {
+        const dbs = visibleDebriefs();
+        if (dbs.length === 0) {
+          status = settings.debriefs === "off" ? "the debriefs pane is off (c Debriefs); O lists them" : "no debrief waits on you";
+          return draw();
+        }
+        const at = dbs.findIndex((r) => r.key === selected);
+        closeOpened();
+        selected = (dbs[at + 1] ?? dbs[0])?.key;
+        onAide = false;
+        return draw();
+      }
       // RL-59 T3: a closed FOR YOU row: ⏎ or Space opens it, z snoozes it; no decision here (v2 M2).
-      const row = visibleForYou().find((r) => r.key === selected);
+      // RL-62 REQ-62-18: a debrief row too; `y` on a closed debrief row does nothing (C-9).
+      const row: ForYouRow | undefined = visibleForYou().find((r) => r.key === selected) ?? visibleDebriefs().find((r) => r.key === selected);
       if (row) {
         // RL-60: the fold row: ⏎ shows the older items for this run (the cursor goes to the first); nothing else acts.
         if (row.key === OLDER_KEY) {
@@ -2602,7 +2675,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       if (forYouExternal || stopped) return;
       forYouBased = true;
       bellWatch.forYouItems(
-        freshRows(forYou).map((x) => x.key),
+        [...freshRows(forYou), ...debriefRows].map((x) => x.key),
         settings.bell,
       );
     });

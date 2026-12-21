@@ -4,6 +4,7 @@ import { basename, dirname } from "node:path";
 import { activityLine, age, confirmLine, messageStage, needsLabel, offerLine, renderFleet, sessionLabel, sessionStage } from "../../core/index.ts";
 import { cell, columnWidths, COLUMNS, cpWidth, ctxPercent, DEFAULT_COLUMNS, fitColumns, headerCells, longestName, PICKER_FOOTER, shownColumns, textWidth, type ColumnKey, type ColumnWidths, type Picker } from "./columns.ts";
 import { createTheme, type IconName, type Theme } from "./theme.ts";
+import { paneCap, paneLines, PANE_FULL_MIN, type DebriefItem } from "./debriefs.ts";
 import { groupOf, GROUP_ORDER, isAide, ordered, since, type Group, type RoleSession } from "./order.ts";
 import { subCounts } from "./tree.ts";
 import type { AideInstruction, AideNotes, AideProposal, AideTurn, AideView } from "../client.ts";
@@ -180,6 +181,12 @@ export interface View {
   debriefs?: number | undefined;
   /** RL-62 REQ-62-32: the tmux escape-time notice (20 s, in the notice slot). */
   tmuxNotice?: string | undefined;
+  /** RL-62 REQ-62-12: the rows of the DEBRIEFS pane, worst first (debriefs.ts); none or empty: no pane. */
+  debriefRows?: readonly DebriefItem[] | undefined;
+  /** RL-62 REQ-62-13: the pane's row cap (default from the height: clamp(floor(H/5), 2, 8)). */
+  paneCap?: number | undefined;
+  /** RL-62 REQ-62-13: the pane is one line until the cursor enters it (default: under 30 rows). */
+  paneShort?: boolean | undefined;
 }
 
 /**
@@ -224,30 +231,34 @@ export function forYouView(r: ForYouRow): { icon: IconName; name: string; text: 
 
 /**
  * The columns of the list at the view's width and the width of each (RL-59: NAME grows to the longest name of
- * the sessions, all of them so a find does not move the columns; STATUS gets the rest). The FOR YOU rows use the
- * same NAME width, so their columns line up with the sessions'.
+ * the sessions, all of them so a find does not move the columns; STATUS gets the rest).
  */
 export function listColumns(v: Pick<View, "columns" | "width" | "sessions">): { keys: ColumnKey[]; widths: Record<ColumnKey, number> } {
   const keys = fitColumns(shownColumns(v.columns ?? DEFAULT_COLUMNS, v.sessions), v.width, INDENT);
   return { keys, widths: columnWidths(keys, v.width, INDENT, longestName(v.sessions, keys.includes("repo"))) };
 }
 
-/** The column where AGE ends in the list (the FOR YOU rows put their age there), else the width. */
-function ageEnd(keys: readonly ColumnKey[], widths: ColumnWidths, width: number): number {
-  const head = headerCells(keys, widths);
-  const i = head.indexOf("AGE");
-  return i < 0 ? width : INDENT + i + 3;
+/** RL-62 REQ-62-2: the NAME width of the FOR YOU rows: the longest FOR YOU name, clamped 8-16. */
+export const FY_NAME_MIN = 8;
+export const FY_NAME_MAX = 16;
+export function forYouNameWidth(rows: readonly ForYouRow[]): number {
+  let w = 0;
+  for (const r of rows) w = Math.max(w, textWidth(forYouView(r).name));
+  return Math.min(FY_NAME_MAX, Math.max(FY_NAME_MIN, w));
 }
 
-/** One FOR YOU row: cursor mark, icon, NAME, the text, the age at the AGE column. Exactly `width` columns. */
-export function forYouLine(row: ForYouRow, selected: boolean, v: View, th: Theme): string {
+/** RL-62 REQ-62-2: the age cell at the end of a FOR YOU row. */
+const FY_AGE_W = 4;
+
+/**
+ * One FOR YOU row (RL-62 REQ-62-2, F1): cursor mark, icon, NAME (as wide as the longest FOR YOU name, 8-16), the text,
+ * the age right-aligned at the line end. No session column is used. Exactly `width` columns.
+ */
+export function forYouLine(row: ForYouRow, selected: boolean, v: View, th: Theme, nameW = forYouNameWidth(v.forYou?.length ? v.forYou : [row])): string {
   const r = { ...row, ...forYouView(row) };
-  const { keys, widths } = listColumns(v);
-  const nameW = widths.name ?? COLUMNS.name.width;
-  const end = Math.min(v.width, ageEnd(keys, widths, v.width));
   const ago = r.at === undefined ? "" : age(Math.max(0, v.now - r.at));
-  const textW = Math.max(0, end - 4 - (nameW + 2) - 6);
-  const plain = `${selected ? th.glyph("cursor") : " "} ${th.glyph(r.icon)} ${cell(r.name, nameW)}  ${cell(cleanLine(r.text), textW)}${cell(ago, 6, true)}`;
+  const textW = Math.max(0, v.width - 4 - (nameW + 2) - (FY_AGE_W + 2));
+  const plain = `${selected ? th.glyph("cursor") : " "} ${th.glyph(r.icon)} ${cell(r.name, nameW)}  ${cell(cleanLine(r.text), textW)}  ${cell(ago, FY_AGE_W, true)}`;
   const line = cell(plain, v.width);
   if (selected) return th.selected(line, v.width);
   const g = th.glyph(r.icon);
@@ -265,12 +276,13 @@ export function findForYou(rows: readonly ForYouRow[], query: string | undefined
   });
 }
 
-/** RL-59 T3: the FOR YOU group's head: `FOR YOU (6)` and, at the right, how to act on a row. */
-export function forYouHead(n: number, snoozed: number, width: number, th: Theme, older = 0): string {
-  const left = `FOR YOU (${n}${older ? `, ${older} older` : ""})${snoozed ? ` · ${snoozed} snoozed` : ""}`;
-  const right = "⏎ opens · decide inside";
-  const room = width - textWidth(left) - textWidth(right) - 2;
-  return room >= 0 ? `${th.bold(left)}${" ".repeat(room + 2)}${th.dim(right)}` : th.bold(cell(left, width).trimEnd());
+/**
+ * RL-62 REQ-62-3: the FOR YOU group's head: `FOR YOU (3) · 1 offer` (then `, k older` in the count and
+ * `· s snoozed` as before). Nothing at the right: `⏎ open` is on the hint line when the cursor is on an item.
+ */
+export function forYouHead(n: number, snoozed: number, width: number, th: Theme, older = 0, offers = 0): string {
+  const left = `FOR YOU (${n}${older ? `, ${older} older` : ""})${offers ? ` · ${offers} ${offers === 1 ? "offer" : "offers"}` : ""}${snoozed ? ` · ${snoozed} snoozed` : ""}`;
+  return th.bold(cell(left, width).trimEnd());
 }
 
 /** The cells of one session's row; STATUS is `statusW` wide (Infinity: not cut). */
@@ -474,7 +486,31 @@ export interface ListFrame {
   order: Session[];
 }
 
-type Item = { k: "gap" } | { k: "head"; g: Group; n: number } | { k: "row"; s: Session; g: Group } | { k: "fyhead"; n: number; older: number } | { k: "fy"; r: ForYouRow } | { k: "open"; line: string };
+type Item =
+  | { k: "gap" }
+  | { k: "colhead" }
+  | { k: "head"; g: Group; n: number }
+  | { k: "row"; s: Session; g: Group }
+  | { k: "fyhead"; n: number; older: number; offers: number }
+  | { k: "fy"; r: ForYouRow }
+  | { k: "open"; line: string };
+
+/** A rule line of exactly `width` columns: `─ left ───── right ─` (RL-59 T4; RL-62: the DEBRIEFS pane's rule too). */
+export function ruleLine(left: string, right: string, width: number, th: Theme): string {
+  const r = th.glyph("rule");
+  const l = left ? `${r} ${left} ` : "";
+  const rt = right ? ` ${right} ${r}` : "";
+  const lw = textWidth(l);
+  const rw = textWidth(rt);
+  if (lw + rw + 1 > width) {
+    // The right part goes first, then the left is cut.
+    if (lw + 1 > width) return th.fg("rule", cell(l, width));
+    const fill = width - lw;
+    return `${th.fg("rule", r)}${th.bold(l.slice(r.length))}${th.fg("rule", r.repeat(Math.max(0, fill)))}`;
+  }
+  const fill = width - lw - rw;
+  return `${l ? th.fg("rule", r) + th.bold(l.slice(r.length)) : ""}${th.fg("rule", r.repeat(fill))}${rt ? th.dim(rt.slice(0, -r.length)) + th.fg("rule", r) : ""}`;
+}
 
 export function render(v: View): string[] {
   return renderList(v).lines;
@@ -483,6 +519,11 @@ export function render(v: View): string[] {
 /**
  * The session list (RL-59 T1: a viewport that follows the cursor, rows built only for the lines that show,
  * theme colours, CTX percent, the find, a hint line that keeps `?` and `q`). Exactly `height` lines.
+ *
+ * RL-62 F1: three sections. FOR YOU (its own head and row shape), then SESSIONS: the column header is the first line
+ * of the sessions (REQ-62-1), sticky as the viewport's first line while the viewport starts below it, before the
+ * `↑ N more lines` marker. F5: the DEBRIEFS pane is fixed at the bottom of the list (REQ-62-12, 13); the empty rows
+ * of a short list go above its rule line.
  */
 export function renderList(v: View): ListFrame {
   const th = themeOf(v);
@@ -501,7 +542,7 @@ export function renderList(v: View): ListFrame {
   else if (list.length === 0) lines.push(fit(`  No session matches "${v.find ?? ""}" (name, repo, step, label).`, v.width).trimEnd());
   const { keys, widths } = listColumns(v);
   const statusW = widths.status ?? 0;
-  if (list.length) lines.push(th.dim(fit(`${" ".repeat(INDENT)}${headerCells(keys, widths)}`, v.width).trimEnd()));
+  const colHead = th.dim(fit(`${" ".repeat(INDENT)}${headerCells(keys, widths)}`, v.width).trimEnd());
 
   // The items of the scrolled part: group heads, rows, a gap between groups. Cheap: no cell is built here.
   const items: Item[] = [];
@@ -509,10 +550,10 @@ export function renderList(v: View): ListFrame {
   const groups = list.map((s) => groupOf(s));
   for (const g of groups) counts.set(g, (counts.get(g) ?? 0) + 1);
   let current: Group | undefined;
-  let cursor = 0;
+  let cursor = -1;
   let lead = 0;
   if (fy.length) {
-    items.push({ k: "fyhead", ...forYouCount(fy) });
+    items.push({ k: "fyhead", ...forYouCount(fy), offers: fy.filter((r) => r.kind === "offer").length });
     for (const r of fy) {
       if (r.key === v.selected) cursor = items.length;
       items.push({ k: "fy", r });
@@ -527,6 +568,9 @@ export function renderList(v: View): ListFrame {
     }
     if (list.length) items.push({ k: "gap" });
   }
+  // RL-62 REQ-62-1: the column header is the first line of the SESSIONS section, never above FOR YOU.
+  const colIdx = list.length ? items.length : -1;
+  if (list.length) items.push({ k: "colhead" });
   list.forEach((s, i) => {
     const g = groups[i] as Group;
     if (g !== current) {
@@ -540,10 +584,38 @@ export function renderList(v: View): ListFrame {
 
   // RL-59 T4: the bottom lines (notices, aide line, hints) in listChrome; none in a bare list.
   const chrome = v.bare ? [] : listChrome(v);
-  const room = Math.max(0, v.height - chrome.length - lines.length);
-  if (!lead) lead = cursor > 0 && (items[cursor - 1]?.k === "head" || items[cursor - 1]?.k === "fyhead") ? 1 : 0;
-  const vp = viewport(items.length, cursor, room, v.top ?? 0, lead);
+  // RL-62 REQ-62-12, 13: the DEBRIEFS pane, fixed at the bottom of the list.
+  const pane = paneLines({
+    rows: v.debriefRows ?? [],
+    selected: v.selected,
+    width: v.width,
+    now: v.now,
+    cap: v.paneCap ?? paneCap(v.height),
+    short: v.paneShort ?? v.height < PANE_FULL_MIN,
+    openKey: v.openKey,
+    openLines: v.openLines,
+    rule: (l, r, w) => ruleLine(l, r, w, th),
+    th,
+  });
+  const room = Math.max(0, v.height - chrome.length - lines.length - pane.lines.length);
+  // The cursor is in the pane (or nowhere in the list): the list keeps its place.
+  const onList = cursor >= 0;
+  if (!onList) cursor = Math.min(Math.max(0, v.top ?? 0), Math.max(0, items.length - 1));
+  if (!lead && onList) lead = cursor > 0 && (items[cursor - 1]?.k === "head" || items[cursor - 1]?.k === "fyhead") ? 1 : 0;
+  // A group head right under the column header: scrolling up shows the header too.
+  if (onList && lead && items[cursor - lead - 1]?.k === "colhead") lead++;
+  let vp = viewport(items.length, cursor, room, v.top ?? 0, lead);
+  // RL-62 REQ-62-1: sticky column header: when the viewport starts below it, it is the viewport's first line.
+  let sticky = false;
+  if (colIdx >= 0 && vp.top > colIdx && room > 2) {
+    vp = viewport(items.length, cursor, room - 1, v.top ?? 0, lead);
+    sticky = vp.top > colIdx;
+  }
   for (let i = 0; i < lines.length; i++) sidAt.push(undefined);
+  if (sticky) {
+    lines.push(colHead);
+    sidAt.push(undefined);
+  }
   if (vp.above > 0) {
     lines.push(th.dim(`  ↑ ${vp.above} more ${vp.above === 1 ? "line" : "lines"}`));
     sidAt.push(undefined);
@@ -553,8 +625,9 @@ export function renderList(v: View): ListFrame {
   for (let i = vp.top; i < vp.top + vp.shown; i++) {
     const it = items[i] as Item;
     if (it.k === "gap") lines.push("");
-    else if (it.k === "fyhead") lines.push(forYouHead(it.n, v.snoozed ?? 0, v.width, th, it.older));
-    else if (it.k === "fy") lines.push(forYouLine(it.r, it.r.key === v.selected, v, th));
+    else if (it.k === "colhead") lines.push(colHead);
+    else if (it.k === "fyhead") lines.push(forYouHead(it.n, v.snoozed ?? 0, v.width, th, it.older, it.offers));
+    else if (it.k === "fy") lines.push(forYouLine(it.r, it.r.key === v.selected, v, th, forYouNameWidth(fy)));
     else if (it.k === "open") lines.push(fit(it.line, v.width).trimEnd());
     else if (it.k === "head") {
       const unreadN = it.g === "IDLE" && v.unread?.size ? list.filter((s) => v.unread?.has(s.sid) && groupOf(s) === "IDLE").length : 0;
@@ -567,10 +640,15 @@ export function renderList(v: View): ListFrame {
     lines.push(th.dim(`  ↓ ${vp.below} more ${vp.below === 1 ? "line" : "lines"} (j / ↓ scrolls)`));
     sidAt.push(undefined);
   }
-  const bodyRoom = v.height - chrome.length;
+  const bodyRoom = v.height - chrome.length - pane.lines.length;
   const body = lines.slice(0, Math.max(0, bodyRoom));
-  while (body.length < bodyRoom) body.push("");
-  return { lines: [...body, ...chrome].slice(0, Math.max(0, v.height)), top: vp.top, sidAt: sidAt.slice(0, body.length), order: list };
+  const bodySids = sidAt.slice(0, body.length);
+  // The pane is fixed: the empty rows of a short list go above its rule line.
+  while (body.length < bodyRoom) {
+    body.push("");
+    bodySids.push(undefined);
+  }
+  return { lines: [...body, ...pane.lines, ...chrome].slice(0, Math.max(0, v.height)), top: vp.top, sidAt: [...bodySids, ...pane.keys].slice(0, Math.max(0, v.height - chrome.length)), order: list };
 }
 
 /** RL-62 REQ-62-8: the header's counters, each thing counted once (v2 M6). */

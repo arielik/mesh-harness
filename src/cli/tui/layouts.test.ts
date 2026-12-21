@@ -231,7 +231,8 @@ describe("RL-59 T4 layouts at 100x30, 140x40, 200x50", () => {
       const f = composeLayout({ view: view(w, h), layout: "band", forYou });
       expect(f.regions.map((r) => r.name)).toEqual(["head", "band", "list", "chrome"]);
       const screen = checkFrame(f, w, h);
-      expect(screen[1]).toMatch(/^─ FOR YOU 6 · pinned ─+ ⏎ opens · decide inside ─$/);
+      // RL-62 REQ-62-3: no right part on the FOR YOU head.
+      expect(screen[1]).toMatch(/^─ FOR YOU 6 · pinned ─+$/);
       expect(screen[1]).toHaveLength(w);
       const band = f.regions[1]!;
       // Cap: at most a third of the height (title and rows; the SESSIONS rule follows).
@@ -239,12 +240,13 @@ describe("RL-59 T4 layouts at 100x30, 140x40, 200x50", () => {
       const sessionsRow = 1 + band.lines.length - 1;
       expect(screen[sessionsRow]).toMatch(/^─ SESSIONS 12 ─+$/);
       expect(screen[sessionsRow + 1]).toMatch(/^ {4}NAME {8}REPO/);
-      expect(screen.join("\n")).toContain("  ◇ G14         plan v2 waits for your approval");
+      // RL-62 REQ-62-2: NAME as wide as the longest FOR YOU name (G12.tests, 9).
+      expect(screen.join("\n")).toContain("  ◇ G14        plan v2 waits for your approval");
       if (h >= 30) expect(screen.join("\n")).toContain("NEEDS YOU (3)");
-      // The age of a FOR YOU row ends where AGE ends.
+      // RL-62 REQ-62-2: the age of a FOR YOU row is right-aligned at the line end.
       const age = screen.findIndex((l) => l.includes("G14 "));
-      const header = screen[sessionsRow + 1] as string;
-      expect((screen[age] as string).indexOf("9m") + 2).toBe(header.indexOf("AGE") + 3);
+      expect((screen[age] as string).trimEnd()).toMatch(/ 9m$/);
+      expect((screen[age] as string).trimEnd()).toHaveLength(w);
       expect(screen[h - 2]).toMatch(/^◆ aide idle/);
       // The cursor's sessions map to their screen rows (mouse).
       const row = f.sidAt.indexOf("s001");

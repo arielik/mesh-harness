@@ -14,10 +14,11 @@
 import type { ActivityFeedView, ActivityItem, PreviewView } from "../../protocol/views.ts";
 import { messageStage } from "../../core/index.ts";
 import type { Message, Session } from "../../protocol/index.ts";
-import { cell, claudeCell, ctxPercent, ctxWindowOf, textWidth, tokens } from "./columns.ts";
-import { age, cleanLine, detail, forYouCount, forYouLine, forYouView, groupOf, listChrome, listHeadLine, renderList, resumeLine, since, themeOf, tildePath, wrapText, type ForYouRow, type HintContext, type ListFrame, type View } from "./render.ts";
+import { cell, claudeCell, ctxPercent, ctxWindowOf, tokens } from "./columns.ts";
+import { age, cleanLine, detail, forYouCount, forYouLine, forYouNameWidth, forYouView, groupOf, listChrome, listHeadLine, renderList, resumeLine, ruleLine, since, themeOf, tildePath, wrapText, type ForYouRow, type HintContext, type ListFrame, type View } from "./render.ts";
+import { debriefFacts, paneCap, PANE_FULL_MIN, type DebriefItem } from "./debriefs.ts";
 
-export { forYouLine, forYouView, type ForYouRow };
+export { forYouLine, forYouView, ruleLine, type ForYouRow };
 import type { Region } from "./screen.ts";
 import type { Layout } from "./settings.ts";
 import type { IconName, Theme } from "./theme.ts";
@@ -73,6 +74,11 @@ export interface LayoutInput {
   previewOn?: boolean | undefined;
 }
 
+/** RL-62 REQ-62-18: a row of the DEBRIEFS pane (a FOR YOU item whose source is a debrief). */
+export function isDebriefItem(r: ForYouRow): r is DebriefItem {
+  return r.kind === "debrief" && "src" in r && (r as { src?: { type?: string } }).src?.type === "debrief";
+}
+
 /** RL-62 REQ-62-11: a session whose pane can be previewed: live, with a pane of its own (not ended, not headless). */
 export function previewable(s: Session): boolean {
   return s.state !== "ended" && s.pane !== undefined && s.pane !== "";
@@ -90,23 +96,6 @@ export interface LayoutFrame extends ListFrame {
 /** The panel's label column. */
 const LABEL_W = 15;
 
-/** A rule line of exactly `width` columns: `─ left ───── right ─`. */
-export function ruleLine(left: string, right: string, width: number, th: Theme): string {
-  const r = th.glyph("rule");
-  const l = left ? `${r} ${left} ` : "";
-  const rt = right ? ` ${right} ${r}` : "";
-  const lw = textWidth(l);
-  const rw = textWidth(rt);
-  if (lw + rw + 1 > width) {
-    // The right part goes first, then the left is cut.
-    if (lw + 1 > width) return th.fg("rule", cell(l, width));
-    const fill = width - lw;
-    return `${th.fg("rule", r)}${th.bold(l.slice(r.length))}${th.fg("rule", r.repeat(Math.max(0, fill)))}`;
-  }
-  const fill = width - lw - rw;
-  return `${l ? th.fg("rule", r) + th.bold(l.slice(r.length)) : ""}${th.fg("rule", r.repeat(fill))}${rt ? th.dim(rt.slice(0, -r.length)) + th.fg("rule", r) : ""}`;
-}
-
 /** RL-59 T4: the band (v2 Option 2): FOR YOU, at most a third of the height, then the SESSIONS rule. */
 export function bandLines(v: View, rows: readonly ForYouRow[], sessions: number, th: Theme): string[] {
   // RL-59 T3: an open item's lines show under its row; the band grows by them.
@@ -116,14 +105,16 @@ export function bandLines(v: View, rows: readonly ForYouRow[], sessions: number,
   if (rows.length === 0) out.push(ruleLine("FOR YOU · nothing waits on you", "", v.width, th));
   else {
     const c = forYouCount(rows);
-    out.push(ruleLine(`FOR YOU ${c.n}${c.older ? ` (${c.older} older)` : ""} · pinned`, "⏎ opens · decide inside", v.width, th));
+    // RL-62 REQ-62-3: no `⏎ opens · decide inside` at the right; the hint line names ⏎ on an item.
+    const offers = rows.filter((r) => r.kind === "offer").length;
+    out.push(ruleLine(`FOR YOU ${c.n}${c.older ? ` (${c.older} older)` : ""}${offers ? ` · ${offers} ${offers === 1 ? "offer" : "offers"}` : ""} · pinned`, "", v.width, th));
     const room = cap - 1 - open.length;
     const shown = rows.length > room ? Math.max(0, room - 1) : rows.length;
     // The selected row stays in the band when the band is cut.
     const sel = rows.findIndex((r) => r.key === v.selected);
     const first = sel >= shown ? sel - shown + 1 : 0;
     for (const r of rows.slice(first, first + shown)) {
-      out.push(forYouLine(r, r.key === v.selected, v, th));
+      out.push(forYouLine(r, r.key === v.selected, v, th, forYouNameWidth(rows)));
       if (r.key === v.openKey && r.key === v.selected) for (const l of open) out.push(cell(l, v.width).trimEnd());
     }
     if (rows.length > shown && room > 0) out.push(th.dim(cell(`  … ${rows.length - shown} more`, v.width).trimEnd()));
@@ -277,6 +268,11 @@ function factLines(label: string, text: string, width: number, max: number, th: 
 
 /** The panel lines of the row under the cursor (a session, a FOR YOU item, or nothing). */
 export function detailBody(v: View, item: ForYouRow | undefined, s: Session | undefined, c: DetailContext, width: number, bottom: boolean, th: Theme): string[] {
+  // RL-62 REQ-62-18: a debrief shows its facts (FROM, ABOUT, ITEMS, WORST, WAITING, KEYS), opened or not (M3).
+  if (item && isDebriefItem(item)) {
+    const facts = debriefFacts(item, c.now, v.openKey === item.key);
+    return facts.flatMap(([label, text]) => factLines(label, text, width, bottom ? 1 : 2, th));
+  }
   if (item) {
     // RL-59 T3: an open item shows its lines (full text and the keys it offers).
     if (v.openKey === item.key && v.openLines?.length) return v.openLines.map((l) => cell(l, width).trimEnd());
@@ -361,7 +357,7 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
     const listRow = 1 + band.length;
     const listH = chromeRow - listRow;
     if (listH < 3) return asList();
-    const f = renderList({ ...v, bare: true, height: listH, forYou: undefined });
+    const f = renderList({ ...v, bare: true, height: listH, forYou: undefined, paneCap: paneCap(H), paneShort: H < PANE_FULL_MIN });
     return {
       ...f,
       sidAt: placeSids(f.sidAt, listRow, H),
@@ -371,11 +367,15 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
     };
   }
 
-  // Detail: the row under the cursor in full.
-  const item = inp.forYou.find((r) => r.key === v.selected);
+  // Detail: the row under the cursor in full (RL-62: a FOR YOU item, a debrief of the pane, or a session).
+  const item = inp.forYou.find((r) => r.key === v.selected) ?? v.debriefRows?.find((r) => r.key === v.selected);
   const s = item ? undefined : v.sessions.find((x) => x.sid === v.selected);
   const c: DetailContext = { now: v.now, messages: v.messages, installed: inp.installed, home: v.home, ctxWindow: v.ctxWindow };
-  const title = item ? { left: item.title ?? `${forYouView(item).name} · ${cleanLine(forYouView(item).text)}`, right: v.openKey === item.key ? "open" : "" } : s ? sessionTitle(s, v.home) : { left: "DETAIL", right: "" };
+  const title = item
+    ? { left: item.title ?? `${forYouView(item).name} · ${cleanLine(forYouView(item).text)}`, right: isDebriefItem(item) ? `${cleanLine(item.src.debrief.repo)} · ${item.src.debrief.step}${v.openKey === item.key ? " · open" : ""}` : v.openKey === item.key ? "open" : "" }
+    : s
+      ? sessionTitle(s, v.home)
+      : { left: "DETAIL", right: "" };
   // RL-59 T3: in Detail an open item is marked open; its lines are in the panel, not under its row.
   const lv: View = { ...v, openLines: undefined };
 
@@ -387,8 +387,8 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
     const bottomRow = chromeRow - 1;
     const midH = bottomRow - midRow;
     if (midH < 6) return asList();
-    // One column of space before the divider (the region pads it).
-    const f = renderList({ ...lv, bare: true, width: L - 1, height: midH });
+    // One column of space before the divider (the region pads it). RL-62 REQ-62-13: the pane's cap from the screen height.
+    const f = renderList({ ...lv, bare: true, width: L - 1, height: midH, paneCap: paneCap(H), paneShort: H < PANE_FULL_MIN });
     const r = th.glyph("rule");
     const top = th.fg("rule", r.repeat(L) + (th.ascii ? "+" : "┬")) + ruleLine(title.left, title.right, pw, th);
     const bottom = th.fg("rule", r.repeat(L) + (th.ascii ? "+" : "┴") + r.repeat(pw));
@@ -420,7 +420,8 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
   const panelRow = chromeRow - panelH;
   const listH = panelRow - 1;
   if (listH < 4) return asList();
-  const f = renderList({ ...lv, bare: true, height: listH });
+  // RL-62 REQ-62-13: the pane over the bottom panel shows at most 3 rows.
+  const f = renderList({ ...lv, bare: true, height: listH, paneCap: Math.min(3, paneCap(H)), paneShort: H < PANE_FULL_MIN });
   const room = panelH - 1;
   const lines = content.slice(0, room);
   let activity = false;
