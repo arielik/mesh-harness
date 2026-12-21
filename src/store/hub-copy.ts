@@ -52,6 +52,8 @@ export const TABLES: readonly { name: string; identity?: string }[] = [
   // RL-54: run records and their activity.
   { name: "run_record" },
   { name: "run_activity" },
+  // RL-64: Needs-you snoozes.
+  { name: "attention_snooze" },
 ];
 
 /** BLOB columns (RL-1 artifact content) go to Postgres bytea as Buffers. */

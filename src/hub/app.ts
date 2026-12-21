@@ -22,6 +22,8 @@ import {
   AnswerRequest,
   AskRequest,
   AssignRequest,
+  AttentionSnoozeRequest,
+  AttentionUnsnoozeRequest,
   StepAssignRequest,
   ClaimRequest,
   DeclineRequest,
@@ -247,7 +249,7 @@ export function buildRoutes(svc: HubService): Route[] {
     }),
 
     // ---------- dashboard ----------
-    r("GET", "/v1/live", "member", async (c, a) => c.json(await svc.live(a, topicsQuery(c))), "live:read"),
+    r("GET", "/v1/live", "member", async (c, a) => c.json(await svc.live(a, topicsQuery(c), { snoozed: c.req.query("snoozed") })), "live:read"),
     forPerson(r("GET", "/v1/fleet", "member", async (c, a) => c.json(await svc.fleet(a)), "live:read")),
     // RL-24: the fleet pause; act-for keeps the person's admin role on these two routes only.
     forPerson(r("POST", "/v1/fleet/pause", "member", async (c, a) => c.json(await svc.pauseFleet(a, await body(c, FleetPauseRequest))), "fleet:pause"), { required: true, roles: ["admin"] }),
@@ -283,14 +285,17 @@ export function buildRoutes(svc: HubService): Route[] {
         const team = c.req.query("team");
         if (team === undefined) {
           if (!a.roles.includes("member") && !a.roles.includes("admin")) throw new HubError(400, "team=1 required: a service reads the team form", undefined, "team-required");
-          return c.json({ attention: await svc.attentionFor(a) });
+          return c.json(await svc.personalAttention(a, { snoozed: c.req.query("snoozed") }));
         }
         return c.json(
-          await svc.teamAttention(a, { team, needsYouMs: c.req.query("needsYouMs"), turns: c.req.query("turns"), trial: c.req.query("trial"), limit: c.req.query("limit") }),
+          await svc.teamAttention(a, { team, needsYouMs: c.req.query("needsYouMs"), turns: c.req.query("turns"), trial: c.req.query("trial"), limit: c.req.query("limit"), snoozed: c.req.query("snoozed") }),
         );
       },
       "goals:read",
     ),
+    // RL-64: snooze a Needs-you item (per subject, for the whole team) until a time; unsnooze ends it.
+    forPerson(r("POST", "/v1/attention/snooze", "member", async (c, a) => c.json(await svc.snoozeAttention(a, await body(c, AttentionSnoozeRequest))), "goals:decide"), { required: true }),
+    forPerson(r("POST", "/v1/attention/unsnooze", "member", async (c, a) => c.json(await svc.unsnoozeAttention(a, await body(c, AttentionUnsnoozeRequest))), "goals:decide"), { required: true }),
     r("GET", "/v1/stream", "member", (c, a) =>
       streamSSE(c, async (stream) => {
         let open = true;

@@ -312,7 +312,7 @@ import { PulseSlot as PulseSlotSchema, StateTimeReport, SLA_DECIDER, StepState a
 import { AGENT_NAME_RE, ALL_TOPIC, TargetRepo, CATALOG_REPO_MAX, HEADLESS_DEFAULTS, parseRosterKey, ROSTER_KEY_RULE, MAX_LABELS, TopicName, goalHasTopics, normalizeTopics, parseLabels } from "../protocol/index.ts";
 import { FIGURE_EVENTS, goalCard, rollup, stepWindow, turnsSinceCommit } from "../core/efficiency.ts";
 import { AlertWebhook, type AlertItem, type AlertWebhookResult } from "../protocol/index.ts";
-import { attentionAct, attentionKey, gateRejectCommand } from "../protocol/index.ts";
+import { attentionAct, attentionKey, attentionSubject, gateRejectCommand, SNOOZE_MAX_MS, type AttentionSnoozeRequest, type AttentionSnoozeResult, type AttentionUnsnoozeRequest } from "../protocol/index.ts";
 import { HubStore, type AlertEpisodeRow, type EventRow, type FleetPauseRow, type HubSession, type MachineRow, type MachineUsageLimit, type NewEvent, type StoredProfile, type UserRow } from "../store/index.ts";
 import { LocalHintBus, type HintBus } from "./bus.ts";
 import type { HubConfig } from "./config.ts";
@@ -411,6 +411,13 @@ function stuckQuery(q: { needsYouMs?: string | undefined; turns?: string | undef
 }
 
 /** RL-22: `limit` of the team attention and open-question reads: 1-5000, default 2000. */
+/** RL-64: the `snoozed` query of the Needs-you reads. */
+function snoozedQuery(raw: string | undefined): "exclude" | "include" {
+  if (raw === undefined || raw === "exclude") return "exclude";
+  if (raw === "include") return "include";
+  throw refuse(400, "bad-query", "snoozed must be exclude or include");
+}
+
 function limitQuery(raw: string | undefined): number {
   if (raw === undefined) return 2000;
   const n = /^\d{1,4}$/.test(raw) ? Number(raw) : NaN;
@@ -5083,7 +5090,8 @@ export class HubService {
     });
   }
 
-  async live(viewer: Actor, topics: readonly string[] = []): Promise<LiveView> {
+  async live(viewer: Actor, topics: readonly string[] = [], q: { snoozed?: string | undefined } = {}): Promise<LiveView> {
+    const mode = snoozedQuery(q.snoozed);
     return this.store.tx(async () => {
       const want = await this.knownTopics(topics);
       const now = this.now();
@@ -5127,7 +5135,8 @@ export class HubService {
         .filter((e) => !e.type.startsWith("session.turn"))
         .reverse()
         .map((e) => ({ seq: e.seq, at: e.at, type: e.type, user: e.user, goal: e.goal, step: e.step, text: describeEvent(e.type, e.step ?? e.goal, e.payload, hostnames) }));
-      return { now, me: this.userView(await this.store.getUser(viewer.userId) as UserRow), people, goals, attention: await this.attentionFor(viewer), activity };
+      const { items: attention, snoozed } = await this.withSnoozes(await this.attentionFor(viewer), mode, now);
+      return { now, me: this.userView(await this.store.getUser(viewer.userId) as UserRow), people, goals, attention, ...(snoozed !== undefined ? { snoozed } : {}), activity };
     });
   }
 
@@ -6369,148 +6378,229 @@ export class HubService {
    */
   async teamAttention(
     actor: Actor,
-    q: { team: string; needsYouMs?: string | undefined; turns?: string | undefined; trial?: string | undefined; limit?: string | undefined },
+    q: { team: string; needsYouMs?: string | undefined; turns?: string | undefined; trial?: string | undefined; limit?: string | undefined; snoozed?: string | undefined },
   ): Promise<TeamAttention> {
     if (q.team !== "1") throw refuse(400, "bad-query", "team must be 1");
     const t = stuckQuery(q, true);
     const limit = limitQuery(q.limit);
+    const mode = snoozedQuery(q.snoozed);
     const service = actor.roles.includes("service") && !actor.roles.includes("member");
     if (!service && !actor.roles.includes("admin")) throw refuse(403, "team-forbidden", "team=1 is for admins and service tokens");
     return this.store.tx(async () => {
       const now = this.now();
-      const goals = await this.store.listGoals();
-      const goalById = new Map(goals.map((g) => [g.id, g] as const));
-      const open = (g: Goal | undefined): g is Goal => g !== undefined && g.state !== "done" && g.state !== "dropped" && (t.trial === "include" || g.trial !== true);
-      const machines = await this.store.listMachines();
-      const machineById = new Map(machines.map((m) => [m.id, m] as const));
-      const allSteps = await this.store.listSteps();
-      const stepById = new Map(allSteps.map((s) => [s.id, s] as const));
-      const times = new Map<string, Map<string, Step>>();
-      const plansOf = new Map<string, Plan[]>();
-      const readyAt = async (s: Step): Promise<number> => {
-        if (!times.has(s.goal)) {
-          times.set(s.goal, new Map(allSteps.filter((x) => x.goal === s.goal).map((x) => [x.id, x] as const)));
-          plansOf.set(s.goal, await this.store.listPlans(s.goal));
-        }
-        const st = stageTimes(s, times.get(s.goal) as Map<string, Step>, plansOf.get(s.goal) ?? [], now);
-        return st.cycleReadyAt ?? st.readyAt ?? s.updatedAt;
-      };
-      const items: TeamAttentionItem[] = [];
-      const add = (
-        kind: TeamAttentionItem["kind"],
-        o: { goal?: Goal | undefined; step?: Step | undefined; who: string | null | undefined; at: number; text: string; key2?: string | undefined; key3?: string | undefined; key1?: string | undefined },
-        extra: Partial<TeamAttentionItem> = {},
-      ) => {
-        const goalId = o.goal?.id ?? null;
-        const stepId = o.step?.id ?? null;
-        items.push({
-          key: `${kind}:${o.key1 ?? goalId ?? "-"}:${o.key2 ?? stepId ?? "-"}:${o.key3 ?? "-"}`,
-          kind,
-          goal: goalId,
-          step: stepId,
-          repo: o.step?.repo ? o.step.repo : (o.goal?.primaryRepo ?? null),
-          who: o.who ?? null,
-          at: o.at,
-          text: o.text,
-          ...(o.goal ? { goalTitle: o.goal.title } : {}),
-          ...(o.step ? { stepTitle: o.step.title } : {}),
-          ...extra,
-        });
-      };
-
-      for (const g of goals) {
-        if (!open(g) || g.state !== "awaiting_approval") continue;
-        const plan = (await this.store.listPlans(g.id)).filter((p) => p.decision === "pending").at(-1);
-        if (!plan) continue;
-        add("plan", { goal: g, who: g.ownerId, at: plan.proposedAt ?? g.updatedAt, text: `Plan v${plan.version} for ${g.id} "${g.title}" awaits approval` }, { planVersion: plan.version });
-      }
-      for (const s of allSteps) {
-        const g = goalById.get(s.goal);
-        if (!open(g)) continue;
-        const debrief = isDebrief(s.policy);
-        if (s.state === "ready" && s.kind === "gate") add("gate", { goal: g, step: s, who: g.ownerId, at: s.updatedAt, text: `Gate ${s.policy?.gate ?? s.id} for ${g.id} "${g.title}" waits for a decision` });
-        if (s.state === "ready" && debrief && !(s.read && s.read.round === (s.rounds?.length ?? 0) + 1)) {
-          const who = debriefAssignee(s.policy, g.ownerId);
-          add("debrief", { goal: g, step: s, who, at: await readyAt(s), text: `Debrief ${s.id} "${s.title}" waits for ${who}` });
-        }
-        if (s.state === "parked") add("parked", { goal: g, step: s, who: g.ownerId, at: s.parkedAt ?? s.updatedAt, text: `${s.id} is parked: ${s.parkedReason ?? ""}` }, s.parkedReason !== undefined ? { reason: s.parkedReason } : {});
-        if (s.state === "failed") add("failed", { goal: g, step: s, who: g.ownerId, at: s.updatedAt, text: `${s.id} failed: ${s.summary ?? ""}` }, s.summary !== undefined ? { reason: s.summary } : {});
-        if (s.state === "paused") add("paused", { goal: g, step: s, who: s.holderUser, at: s.pausedAt ?? s.updatedAt, text: `${s.id} is paused (holder ${s.holderUser ?? "?"} went away)` }, s.holderUser ? { holder: s.holderUser } : {});
-        if (s.state === "claimed" && s.holderSid) {
-          const hs = await this.sessionOf(s.holderSid);
-          if (hs?.state === "stalled") add("stalled", { goal: g, step: s, who: s.holderUser, at: hs.lastStopAt ?? hs.lastEventAt, text: `${s.id} stalled in ${s.holderUser ?? "?"}'s session`, key3: hs.sid }, { sid: hs.sid });
-        }
-        if (s.state === "ready" && s.kind !== "gate" && !debrief && !s.holderUser && s.offer?.state !== "offered") {
-          add("ready-unclaimed", { goal: g, step: s, who: null, at: await readyAt(s), text: `${s.id} "${s.title}" is ready and unclaimed` }, { stepKind: s.kind, ...(s.policy?.mode ? { mode: s.policy.mode } : {}) });
-        }
-        if (s.state === "ready" && s.offer?.state === "offered") {
-          const m = machineById.get(s.offer.to.machine);
-          add("offer", { goal: g, step: s, who: m?.userId, at: s.offer.at, text: `@${s.offer.by} offers ${s.id} "${s.title}" to ${m ? machineName(m) : s.offer.to.machine}` }, { targetMachine: s.offer.to.machine });
-        }
-      }
-      for (const o of await this.overdueDebriefs(goals, now)) {
-        add(
-          "debrief-overdue",
-          { goal: o.goal, step: o.step, who: o.assignee, at: o.sla.dueAt, text: `Debrief ${o.step.id} "${o.step.title}" is overdue: waiting since ${new Date(o.sla.since).toISOString()}, SLA ${o.step.policy?.sla ?? ""}` },
-          { sla: { dueAt: o.sla.dueAt, breached: true, escalated: o.sla.escalated }, ...(o.sla.escalated ? { escalatedTo: o.owner } : {}) },
-        );
-      }
-      for (const qu of await this.store.openQuestions()) {
-        const s = qu.step ? stepById.get(qu.step) : undefined;
-        // RL-58 REQ-NY-2: a question on a step of a done or dropped goal is not listed.
-        const qg = s ? goalById.get(s.goal) : undefined;
-        if (qg?.state === "done" || qg?.state === "dropped") continue;
-        add(
-          "hub-question",
-          { goal: s ? goalById.get(s.goal) : undefined, step: s, who: qu.toUsers[0], at: qu.at, text: `${qu.fromUser} asks: ${qu.text}`, key3: String(qu.id) },
-          { question: qu.id, ...(qu.sid ? { sid: qu.sid } : {}), toUsers: qu.toUsers },
-        );
-      }
-      const stuck = await this.stuckRows({ needsYouMs: t.needsYouMs, turns: t.turns, trial: t.trial }, now);
-      for (const r of stuck.steps) {
-        const g = goalById.get(r.goal);
-        if (!open(g)) continue;
-        add("stuck-step", { goal: g, step: stepById.get(r.step), who: r.holder ?? g.ownerId, at: r.reachedAt, text: `${r.step} has ${r.turns} turns since its last commit` }, { turns: r.turns, ...(r.holder ? { holder: r.holder } : {}) });
-      }
-      for (const r of stuck.sessions) {
-        const g = goalById.get(r.goal);
-        if (!open(g)) continue;
-        add(
-          "stuck-session",
-          { goal: g, step: stepById.get(r.step), who: r.user, at: r.since, text: `${r.sid} has waited for a person for ${Math.round(r.forMs / 60_000)} min on ${r.step}`, key3: r.sid },
-          { sid: r.sid, machine: r.machine, forMs: r.forMs },
-        );
-      }
-      for (const hs of await this.store.listSessions({ live: true })) {
-        const x = hs.session;
-        if (x.state !== "needs_you") continue;
-        const s = x.step ? stepById.get(x.step) : undefined;
-        const g = s ? goalById.get(s.goal) : undefined;
-        if (s && !open(g)) continue;
-        add(
-          "needs-you-session",
-          { goal: g, step: s, who: hs.userId, at: x.stateSince ?? x.lastStopAt ?? x.lastEventAt, text: `${x.repo?.name ?? x.name ?? x.sid.slice(0, 8)}: ${needsLabel(x)}`, key3: x.sid },
-          { sid: x.sid, machine: hs.machineId, ...(x.needs ? { needs: x.needs } : {}) },
-        );
-      }
-      for (const p of await this.store.listPulses({})) {
-        if (p.deletedAt !== undefined || !p.enabled) continue;
-        const last = await this.lastSlot(p.id, t.trial === "include");
-        if (last?.state === "missed") {
-          add("slot-missed", { who: p.owner, at: last.at, text: `Pulse ${p.id} "${p.title}" missed its slot ${last.slot}${last.reason ? `: ${last.reason}` : ""}`, key1: p.id, key2: last.slot }, { pulse: p.id, slot: last.slot, ...(last.reason ? { reason: last.reason } : {}) });
-        }
-        const blocked = await this.blockedBy(p, now);
-        if (blocked) {
-          const g = goalById.get(blocked.goal);
-          add("pulse-blocked", { goal: g, step: stepById.get(blocked.step), who: p.owner, at: g?.createdAt ?? now, text: `Pulse ${p.id} "${p.title}" is blocked by ${blocked.step}`, key1: p.id }, { pulse: p.id });
-        }
-      }
-      items.sort((a, b) => a.at - b.at || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      const all = await this.teamItems(t, now);
+      const { items, snoozed } = await this.withSnoozes(all, mode, now);
       const users = (await this.store.listUsers())
         .filter((u) => !(u.roles.includes("service") && !u.roles.includes("member")))
         .map((u) => u.id)
         .sort();
-      return { generatedAt: now, thresholds: { needsYouMs: t.needsYouMs, turns: t.turns }, truncated: items.length > limit, users, items: items.slice(0, limit) };
+      return { generatedAt: now, thresholds: { needsYouMs: t.needsYouMs, turns: t.turns }, truncated: items.length > limit, users, items: items.slice(0, limit), ...(snoozed !== undefined ? { snoozed } : {}) };
+    });
+  }
+
+  /** RL-22: every open item of the team, oldest first (RL-64: before snoozes and `limit`). Inside a transaction. */
+  private async teamItems(t: { needsYouMs: number; turns: number; trial: "exclude" | "include" }, now: number): Promise<TeamAttentionItem[]> {
+    const goals = await this.store.listGoals();
+    const goalById = new Map(goals.map((g) => [g.id, g] as const));
+    const open = (g: Goal | undefined): g is Goal => g !== undefined && g.state !== "done" && g.state !== "dropped" && (t.trial === "include" || g.trial !== true);
+    const machines = await this.store.listMachines();
+    const machineById = new Map(machines.map((m) => [m.id, m] as const));
+    const allSteps = await this.store.listSteps();
+    const stepById = new Map(allSteps.map((s) => [s.id, s] as const));
+    const times = new Map<string, Map<string, Step>>();
+    const plansOf = new Map<string, Plan[]>();
+    const readyAt = async (s: Step): Promise<number> => {
+      if (!times.has(s.goal)) {
+        times.set(s.goal, new Map(allSteps.filter((x) => x.goal === s.goal).map((x) => [x.id, x] as const)));
+        plansOf.set(s.goal, await this.store.listPlans(s.goal));
+      }
+      const st = stageTimes(s, times.get(s.goal) as Map<string, Step>, plansOf.get(s.goal) ?? [], now);
+      return st.cycleReadyAt ?? st.readyAt ?? s.updatedAt;
+    };
+    const items: TeamAttentionItem[] = [];
+    const add = (
+      kind: TeamAttentionItem["kind"],
+      o: { goal?: Goal | undefined; step?: Step | undefined; who: string | null | undefined; at: number; text: string; key2?: string | undefined; key3?: string | undefined; key1?: string | undefined },
+      extra: Partial<TeamAttentionItem> = {},
+    ) => {
+      const goalId = o.goal?.id ?? null;
+      const stepId = o.step?.id ?? null;
+      items.push({
+        key: `${kind}:${o.key1 ?? goalId ?? "-"}:${o.key2 ?? stepId ?? "-"}:${o.key3 ?? "-"}`,
+        kind,
+        goal: goalId,
+        step: stepId,
+        repo: o.step?.repo ? o.step.repo : (o.goal?.primaryRepo ?? null),
+        who: o.who ?? null,
+        at: o.at,
+        text: o.text,
+        ...(o.goal ? { goalTitle: o.goal.title } : {}),
+        ...(o.step ? { stepTitle: o.step.title } : {}),
+        ...extra,
+      });
+    };
+
+    for (const g of goals) {
+      if (!open(g) || g.state !== "awaiting_approval") continue;
+      const plan = (await this.store.listPlans(g.id)).filter((p) => p.decision === "pending").at(-1);
+      if (!plan) continue;
+      add("plan", { goal: g, who: g.ownerId, at: plan.proposedAt ?? g.updatedAt, text: `Plan v${plan.version} for ${g.id} "${g.title}" awaits approval` }, { planVersion: plan.version });
+    }
+    for (const s of allSteps) {
+      const g = goalById.get(s.goal);
+      if (!open(g)) continue;
+      const debrief = isDebrief(s.policy);
+      if (s.state === "ready" && s.kind === "gate") add("gate", { goal: g, step: s, who: g.ownerId, at: s.updatedAt, text: `Gate ${s.policy?.gate ?? s.id} for ${g.id} "${g.title}" waits for a decision` });
+      if (s.state === "ready" && debrief && !(s.read && s.read.round === (s.rounds?.length ?? 0) + 1)) {
+        const who = debriefAssignee(s.policy, g.ownerId);
+        add("debrief", { goal: g, step: s, who, at: await readyAt(s), text: `Debrief ${s.id} "${s.title}" waits for ${who}` });
+      }
+      if (s.state === "parked") add("parked", { goal: g, step: s, who: g.ownerId, at: s.parkedAt ?? s.updatedAt, text: `${s.id} is parked: ${s.parkedReason ?? ""}` }, s.parkedReason !== undefined ? { reason: s.parkedReason } : {});
+      if (s.state === "failed") add("failed", { goal: g, step: s, who: g.ownerId, at: s.updatedAt, text: `${s.id} failed: ${s.summary ?? ""}` }, s.summary !== undefined ? { reason: s.summary } : {});
+      if (s.state === "paused") add("paused", { goal: g, step: s, who: s.holderUser, at: s.pausedAt ?? s.updatedAt, text: `${s.id} is paused (holder ${s.holderUser ?? "?"} went away)` }, s.holderUser ? { holder: s.holderUser } : {});
+      if (s.state === "claimed" && s.holderSid) {
+        const hs = await this.sessionOf(s.holderSid);
+        if (hs?.state === "stalled") add("stalled", { goal: g, step: s, who: s.holderUser, at: hs.lastStopAt ?? hs.lastEventAt, text: `${s.id} stalled in ${s.holderUser ?? "?"}'s session`, key3: hs.sid }, { sid: hs.sid });
+      }
+      if (s.state === "ready" && s.kind !== "gate" && !debrief && !s.holderUser && s.offer?.state !== "offered") {
+        add("ready-unclaimed", { goal: g, step: s, who: null, at: await readyAt(s), text: `${s.id} "${s.title}" is ready and unclaimed` }, { stepKind: s.kind, ...(s.policy?.mode ? { mode: s.policy.mode } : {}) });
+      }
+      if (s.state === "ready" && s.offer?.state === "offered") {
+        const m = machineById.get(s.offer.to.machine);
+        add("offer", { goal: g, step: s, who: m?.userId, at: s.offer.at, text: `@${s.offer.by} offers ${s.id} "${s.title}" to ${m ? machineName(m) : s.offer.to.machine}` }, { targetMachine: s.offer.to.machine });
+      }
+    }
+    for (const o of await this.overdueDebriefs(goals, now)) {
+      add(
+        "debrief-overdue",
+        { goal: o.goal, step: o.step, who: o.assignee, at: o.sla.dueAt, text: `Debrief ${o.step.id} "${o.step.title}" is overdue: waiting since ${new Date(o.sla.since).toISOString()}, SLA ${o.step.policy?.sla ?? ""}` },
+        { sla: { dueAt: o.sla.dueAt, breached: true, escalated: o.sla.escalated }, ...(o.sla.escalated ? { escalatedTo: o.owner } : {}) },
+      );
+    }
+    for (const qu of await this.store.openQuestions()) {
+      const s = qu.step ? stepById.get(qu.step) : undefined;
+      // RL-58 REQ-NY-2: a question on a step of a done or dropped goal is not listed.
+      const qg = s ? goalById.get(s.goal) : undefined;
+      if (qg?.state === "done" || qg?.state === "dropped") continue;
+      add(
+        "hub-question",
+        { goal: s ? goalById.get(s.goal) : undefined, step: s, who: qu.toUsers[0], at: qu.at, text: `${qu.fromUser} asks: ${qu.text}`, key3: String(qu.id) },
+        { question: qu.id, ...(qu.sid ? { sid: qu.sid } : {}), toUsers: qu.toUsers },
+      );
+    }
+    const stuck = await this.stuckRows({ needsYouMs: t.needsYouMs, turns: t.turns, trial: t.trial }, now);
+    for (const r of stuck.steps) {
+      const g = goalById.get(r.goal);
+      if (!open(g)) continue;
+      add("stuck-step", { goal: g, step: stepById.get(r.step), who: r.holder ?? g.ownerId, at: r.reachedAt, text: `${r.step} has ${r.turns} turns since its last commit` }, { turns: r.turns, ...(r.holder ? { holder: r.holder } : {}) });
+    }
+    for (const r of stuck.sessions) {
+      const g = goalById.get(r.goal);
+      if (!open(g)) continue;
+      add(
+        "stuck-session",
+        { goal: g, step: stepById.get(r.step), who: r.user, at: r.since, text: `${r.sid} has waited for a person for ${Math.round(r.forMs / 60_000)} min on ${r.step}`, key3: r.sid },
+        { sid: r.sid, machine: r.machine, forMs: r.forMs },
+      );
+    }
+    for (const hs of await this.store.listSessions({ live: true })) {
+      const x = hs.session;
+      if (x.state !== "needs_you") continue;
+      const s = x.step ? stepById.get(x.step) : undefined;
+      const g = s ? goalById.get(s.goal) : undefined;
+      if (s && !open(g)) continue;
+      add(
+        "needs-you-session",
+        { goal: g, step: s, who: hs.userId, at: x.stateSince ?? x.lastStopAt ?? x.lastEventAt, text: `${x.repo?.name ?? x.name ?? x.sid.slice(0, 8)}: ${needsLabel(x)}`, key3: x.sid },
+        { sid: x.sid, machine: hs.machineId, ...(x.needs ? { needs: x.needs } : {}) },
+      );
+    }
+    for (const p of await this.store.listPulses({})) {
+      if (p.deletedAt !== undefined || !p.enabled) continue;
+      const last = await this.lastSlot(p.id, t.trial === "include");
+      if (last?.state === "missed") {
+        add("slot-missed", { who: p.owner, at: last.at, text: `Pulse ${p.id} "${p.title}" missed its slot ${last.slot}${last.reason ? `: ${last.reason}` : ""}`, key1: p.id, key2: last.slot }, { pulse: p.id, slot: last.slot, ...(last.reason ? { reason: last.reason } : {}) });
+      }
+      const blocked = await this.blockedBy(p, now);
+      if (blocked) {
+        const g = goalById.get(blocked.goal);
+        add("pulse-blocked", { goal: g, step: stepById.get(blocked.step), who: p.owner, at: g?.createdAt ?? now, text: `Pulse ${p.id} "${p.title}" is blocked by ${blocked.step}`, key1: p.id }, { pulse: p.id });
+      }
+    }
+    items.sort((a, b) => a.at - b.at || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    return items;
+  }
+
+  /**
+   * RL-64 REQ-NYV-9, REQ-NYV-10: `exclude` leaves out the items whose subject has a snooze that has not ended and
+   * counts them; `include` marks them with `snoozedUntil` and `snoozedBy` (no count).
+   */
+  private async withSnoozes<T extends { key?: string | undefined; snoozedUntil?: number | undefined; snoozedBy?: string | undefined }>(
+    all: T[],
+    mode: "exclude" | "include",
+    now: number,
+  ): Promise<{ items: T[]; snoozed?: number }> {
+    const snoozes = await this.store.activeSnoozes(now);
+    const of = (i: T) => {
+      const subject = attentionSubject(i.key ?? "");
+      return subject === undefined ? undefined : snoozes.get(subject);
+    };
+    if (mode === "include") {
+      return {
+        items: all.map((i) => {
+          const z = of(i);
+          return z ? { ...i, snoozedUntil: z.until, snoozedBy: z.by } : i;
+        }),
+      };
+    }
+    const items = all.filter((i) => of(i) === undefined);
+    return { items, snoozed: all.length - items.length };
+  }
+
+  /** RL-64: `GET /v1/attention` (personal form) with the snoozes applied. */
+  async personalAttention(viewer: Actor, q: { snoozed?: string | undefined }): Promise<{ attention: Attention[]; snoozed?: number }> {
+    const mode = snoozedQuery(q.snoozed);
+    return this.store.tx(async () => {
+      const { items, snoozed } = await this.withSnoozes(await this.attentionFor(viewer), mode, this.now());
+      return { attention: items, ...(snoozed !== undefined ? { snoozed } : {}) };
+    });
+  }
+
+  /**
+   * RL-64: refuse (404 `attention-unknown`) unless `actor` may snooze `subject`: an item of it is in their personal
+   * form, or in the team form with them as `who`, or in the team form and they are an admin.
+   */
+  private async snoozeAllowed(actor: Actor, key: string, subject: string, now: number): Promise<void> {
+    if ((await this.attentionFor(actor)).some((i) => attentionSubject(i.key ?? attentionKey(i)) === subject)) return;
+    const admin = actor.roles.includes("admin");
+    const team = await this.teamItems(stuckQuery({ trial: "include" }, true), now);
+    if (team.some((i) => attentionSubject(i.key) === subject && (admin || i.who === actor.userId))) return;
+    throw refuse(404, "attention-unknown", `no Needs-you item ${key} that you may snooze`);
+  }
+
+  /** RL-64 `POST /v1/attention/snooze`: hide every item of the key's subject until `until`. */
+  async snoozeAttention(actor: Actor, b: AttentionSnoozeRequest): Promise<AttentionSnoozeResult> {
+    const subject = attentionSubject(b.key);
+    if (subject === undefined) throw refuse(400, "bad-key", `${b.key} is not a Needs-you key`);
+    const now = this.now();
+    if (b.until <= now || b.until > now + SNOOZE_MAX_MS) throw refuse(400, "bad-until", "until must be later than now and at most 30 days ahead");
+    return await this.store.tx(async () => {
+      await this.snoozeAllowed(actor, b.key, subject, now);
+      await this.store.saveSnooze({ subject, key: b.key, until: b.until, by: actor.userId, at: now });
+      await this.emit({ type: "attention.snoozed", user: actor.userId, payload: { key: b.key, subject, until: b.until, ...viaOf(actor) } });
+      return { key: b.key, subject, snoozedUntil: b.until, snoozedBy: actor.userId };
+    });
+  }
+
+  /** RL-64 `POST /v1/attention/unsnooze`: end the snooze of the key's subject; without one, write nothing. */
+  async unsnoozeAttention(actor: Actor, b: AttentionUnsnoozeRequest): Promise<AttentionSnoozeResult> {
+    const subject = attentionSubject(b.key);
+    if (subject === undefined) throw refuse(400, "bad-key", `${b.key} is not a Needs-you key`);
+    const now = this.now();
+    return await this.store.tx(async () => {
+      await this.snoozeAllowed(actor, b.key, subject, now);
+      if (await this.store.deleteSnooze(subject, now)) await this.emit({ type: "attention.unsnoozed", user: actor.userId, payload: { key: b.key, subject, ...viaOf(actor) } });
+      return { key: b.key, subject, snoozedUntil: null };
     });
   }
 

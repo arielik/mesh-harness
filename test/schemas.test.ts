@@ -787,7 +787,7 @@ describe("RL-9 AC-18/AC-19 routes and schema", () => {
   });
 
   it("test_AC19_schema_version", () => {
-    expect(HubStore.SCHEMA_VERSION).toBe(16);
+    expect(HubStore.SCHEMA_VERSION).toBe(17);
   });
 });
 
@@ -826,7 +826,7 @@ describe("RL-10 AC-12/AC-13 routes and schema", () => {
   });
 
   it("test_AC13_schema_version", () => {
-    expect(HubStore.SCHEMA_VERSION).toBe(16);
+    expect(HubStore.SCHEMA_VERSION).toBe(17);
   });
 });
 
@@ -898,6 +898,13 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
     rl65(doc);
     const run = paths["/v1/steps/{id}/run"] as { post: { requestBody: { content: Record<string, { schema: { properties: Record<string, unknown> } }> } } };
     delete run.post.requestBody.content["application/json"]?.schema.properties.usageLimit;
+    // RL-64 adds the snooze and unsnooze paths and the `snoozed` query of GET /v1/attention and GET /v1/live.
+    delete paths["/v1/attention/snooze"];
+    delete paths["/v1/attention/unsnooze"];
+    for (const p of ["/v1/attention", "/v1/live"]) {
+      const get = (paths[p] as { get: { parameters: { name: string }[] } }).get;
+      get.parameters = get.parameters.filter((x) => x.name !== "snoozed");
+    }
     const { createHash } = await import("node:crypto");
     expect(createHash("sha256").update(JSON.stringify(doc)).digest("hex")).toBe(BEFORE);
   });
@@ -922,6 +929,8 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
     after.splice(after.indexOf("debrief-sla") + 1, 0, "debrief-source");
     // RL-65 REQ-RL65-1 adds `debrief-skip`, `pulse-spread` and `usage-hold` (the list stays sorted).
     after.push("debrief-skip", "pulse-spread", "usage-hold");
+    // RL-64 REQ-NYV-16 adds `attention-snooze`.
+    after.push("attention-snooze");
     after.sort();
     expect([...HUB_FEATURES]).toEqual(after);
   });
@@ -980,10 +989,10 @@ describe("RL-48 AC-6 AC-7 the aide pin routes, feature and migrations", () => {
     const { HUB_MIGRATIONS, HUB_MIGRATIONS_PG } = await import("../src/store/hub-store.ts");
     const { DAEMON_MIGRATIONS } = await import("../src/store/daemon-store.ts");
     const aideStore = (await import(/* @vite-ignore */ new URL("../src/store/aide-store.ts", import.meta.url).href)) as { AIDE_MIGRATIONS?: readonly string[]; AIDE_SESSION_MIGRATIONS?: readonly string[] };
-    // RL-48 adds none; RL-54 adds migration 16 (run_record, run_activity).
-    expect(HUB_MIGRATIONS.length).toBe(16);
-    expect(HUB_MIGRATIONS_PG.length).toBe(16);
-    expect(HubStore.SCHEMA_VERSION).toBe(16);
+    // RL-48 adds none; RL-54 adds migration 16 (run_record, run_activity); RL-64 migration 17 (attention_snooze).
+    expect(HUB_MIGRATIONS.length).toBe(17);
+    expect(HUB_MIGRATIONS_PG.length).toBe(17);
+    expect(HubStore.SCHEMA_VERSION).toBe(17);
     expect(DAEMON_MIGRATIONS.length).toBe(4);
     expect(aideStore.AIDE_MIGRATIONS?.length).toBe(1);
     // RL-45 REQ-AS-14: `AIDE_SESSION_MIGRATIONS` has one entry; RL-48 adds none.

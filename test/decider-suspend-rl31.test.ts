@@ -220,7 +220,7 @@ describe("RL-31 AC-12 suspensions in the store", { timeout: 60_000 }, () => {
   const B = { key: DEPUTY.key, by: { kind: "person" as const, user: "bob" }, reason: "kill", at: 6, via: "svc" };
 
   it("test_AC12_sqlite_restart_and_keys", async () => {
-    expect(HubStore.SCHEMA_VERSION).toBe(16);
+    expect(HubStore.SCHEMA_VERSION).toBe(17);
     const path = file();
     const s = await HubStore.open(path);
     await s.saveDeciderSuspension(A);
@@ -252,7 +252,7 @@ describe("RL-31 AC-12 suspensions in the store", { timeout: 60_000 }, () => {
     await copyHubToPostgres(path, url);
     const pg = await HubStore.open(url);
     try {
-      expect(await pg.schemaVersion()).toBe(16);
+      expect(await pg.schemaVersion()).toBe(17);
       expect(await pg.listDeciderSuspensions()).toStrictEqual([B, A]);
     } finally {
       await pg.close();

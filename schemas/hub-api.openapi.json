@@ -1466,6 +1466,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "snoozed",
+            "in": "query",
+            "required": false,
+            "description": "exclude (default) or include, for `attention` as on GET /v1/attention (RL-64)",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2153,6 +2162,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "snoozed",
+            "in": "query",
+            "required": false,
+            "description": "exclude (default): leave out the snoozed items and count them in `snoozed`; include: list them with `snoozedUntil` and `snoozedBy` (RL-64). `limit` and `truncated` apply after the exclusion",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2165,6 +2183,218 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Login required."
+          },
+          "403": {
+            "description": "Forbidden."
+          }
+        }
+      }
+    },
+    "/v1/attention/snooze": {
+      "post": {
+        "operationId": "postVAttentionSnooze",
+        "summary": "Snooze a Needs-you item (RL-64): every item of the key's subject (personal or team key) is left out of the Needs-you reads until `until` (later than now, at most 30 days ahead), for the whole team. The person to whom it is listed, its `who` in the team form, or an admin. 400 `bad-key`, 400 `bad-until`, 404 `attention-unknown`. Event `attention.snoozed`.",
+        "description": "Any logged-in user (bearer token or web session). Also service tokens with the scope `goals:decide`.",
+        "tags": [
+          "daemon"
+        ],
+        "parameters": [
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": false,
+            "description": "Repeat-safe retries: a repeated key returns the first response.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-mesh-on-behalf-of",
+            "in": "header",
+            "required": false,
+            "description": "Service tokens only: the user id of the person this request acts for (required for a service on this route).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "until": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "key",
+                  "until"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "subject": {
+                      "type": "string"
+                    },
+                    "snoozedUntil": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "snoozedBy": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "subject",
+                    "snoozedUntil"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request: { error, details }."
+          },
+          "401": {
+            "description": "Login required."
+          },
+          "403": {
+            "description": "Forbidden."
+          }
+        }
+      }
+    },
+    "/v1/attention/unsnooze": {
+      "post": {
+        "operationId": "postVAttentionUnsnooze",
+        "summary": "End the snooze of a Needs-you item's subject at once (RL-64; `snoozedUntil: null`); without a snooze, the same reply and nothing written. Event `attention.unsnoozed`.",
+        "description": "Any logged-in user (bearer token or web session). Also service tokens with the scope `goals:decide`.",
+        "tags": [
+          "daemon"
+        ],
+        "parameters": [
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": false,
+            "description": "Repeat-safe retries: a repeated key returns the first response.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-mesh-on-behalf-of",
+            "in": "header",
+            "required": false,
+            "description": "Service tokens only: the user id of the person this request acts for (required for a service on this route).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  }
+                },
+                "required": [
+                  "key"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "subject": {
+                      "type": "string"
+                    },
+                    "snoozedUntil": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "snoozedBy": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "subject",
+                    "snoozedUntil"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request: { error, details }."
           },
           "401": {
             "description": "Login required."

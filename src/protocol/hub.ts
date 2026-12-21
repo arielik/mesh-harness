@@ -820,6 +820,18 @@ export type StepPark = z.infer<typeof StepPark>;
 export const StepClose = z.object({ reason: z.string().trim().min(1).max(500) }).strict();
 export type StepClose = z.infer<typeof StepClose>;
 
+/** RL-64: body of `POST /v1/attention/snooze`: a Needs-you key (personal or team form) and the end, ms since the epoch. */
+export const AttentionSnoozeRequest = z.object({ key: z.string().min(1).max(300), until: z.number().int() }).strict();
+export type AttentionSnoozeRequest = z.infer<typeof AttentionSnoozeRequest>;
+/** RL-64: body of `POST /v1/attention/unsnooze`. */
+export const AttentionUnsnoozeRequest = z.object({ key: z.string().min(1).max(300) }).strict();
+export type AttentionUnsnoozeRequest = z.infer<typeof AttentionUnsnoozeRequest>;
+/** RL-64: the reply of `POST /v1/attention/snooze` (`snoozedBy`) and `/unsnooze` (`snoozedUntil: null`). */
+export const AttentionSnoozeResult = z.object({ key: z.string(), subject: z.string(), snoozedUntil: z.number().int().nullable(), snoozedBy: z.string().optional() });
+export type AttentionSnoozeResult = z.infer<typeof AttentionSnoozeResult>;
+/** RL-64: the longest snooze. */
+export const SNOOZE_MAX_MS = 30 * 86_400_000;
+
 /** RL-26: body of `POST /v1/steps/:id/stop-run`. */
 export const StopRun = z.object({ reason: z.string().trim().min(1).max(500) }).strict();
 export type StopRun = z.infer<typeof StopRun>;
@@ -1099,6 +1111,9 @@ export interface Attention {
   act?: AttentionAct | undefined;
   /** RL-59 WP4: on a gate, the exact CLI line that rejects it (a reject needs the steps to reopen; not an act). */
   rejectCommand?: string | undefined;
+  /** RL-64: with `snoozed=include`, a snoozed item's snooze end and who snoozed it. */
+  snoozedUntil?: number | undefined;
+  snoozedBy?: string | undefined;
 }
 
 /**
@@ -1245,6 +1260,8 @@ export interface LiveView {
     planPending: boolean;
   }[];
   attention: Attention[];
+  /** RL-64: with `snoozed=exclude` (the default), the snoozed items left out of `attention`. */
+  snoozed?: number | undefined;
   activity: { seq: number; at: number; type: string; user?: string | undefined; goal?: string | undefined; step?: string | undefined; text: string }[];
 }
 
@@ -1291,7 +1308,7 @@ export interface FleetView {
 }
 
 /** RL-11: the feature names `GET /healthz` reports (sorted; a release adds names, never removes one). */
-export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "aide-pin", "alert-notify", "attention-goal-state", "changes", "commits", "debrief-auto-close", "debrief-skip", "debrief-sla", "debrief-source", "debrief-split", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "proposed-by", "pulse-runs", "pulse-spread", "questions-list", "review-decisions", "run-activity", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-caps-s2", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-close", "step-park", "step-trial", "team-attention", "team-offers", "trial", "usage-hold"];
+export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "aide-pin", "alert-notify", "attention-goal-state", "attention-snooze", "changes", "commits", "debrief-auto-close", "debrief-skip", "debrief-sla", "debrief-source", "debrief-split", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "proposed-by", "pulse-runs", "pulse-spread", "questions-list", "review-decisions", "run-activity", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-caps-s2", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-close", "step-park", "step-trial", "team-attention", "team-offers", "trial", "usage-hold"];
 
 /** RL-30: how a subagent run ended, from its workflow state (REQ-AGRUN-6). */
 export const AgentOutcome = z.enum(["ok", "failed", "cancelled", "unknown"]);
@@ -1871,6 +1888,9 @@ export const TeamAttentionItem = z.object({
   stepKind: z.string().optional(),
   mode: z.string().optional(),
   targetMachine: z.string().optional(),
+  /** RL-64: with `snoozed=include`, a snoozed item's snooze end and who snoozed it. */
+  snoozedUntil: z.number().optional(),
+  snoozedBy: z.string().optional(),
 });
 export type TeamAttentionItem = z.infer<typeof TeamAttentionItem>;
 
@@ -1883,6 +1903,8 @@ export const TeamAttention = z.object({
   /** Every hub user that is not a service account, sorted. */
   users: z.array(z.string()),
   items: z.array(TeamAttentionItem),
+  /** RL-64: with `snoozed=exclude` (the default), the snoozed items left out (before `limit`). */
+  snoozed: int.optional(),
 });
 export type TeamAttention = z.infer<typeof TeamAttention>;
 
