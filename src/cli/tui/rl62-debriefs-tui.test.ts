@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { VtScreen } from "../../../test/helpers/vt-screen.ts";
 import type { DaemonClient } from "../client.ts";
 import type { Runner } from "../../mux/index.ts";
-import { startCommandSession } from "../new-session.ts";
+import { startDebriefSession } from "../new-session.ts";
 import type { Attention, DebriefSummary, Session } from "../../protocol/index.ts";
 import { runTui, type TuiOptions } from "./tui.ts";
 
@@ -244,13 +244,13 @@ describe("RL-62 REQ-62-18 the opened debrief", () => {
   }
 
   it("test_RL62_y_on_a_closed_row_does_nothing_inside_it_starts_the_debrief", async () => {
-    const started: { slug: string; argv: string[]; dir: string }[] = [];
-    const startCommand = vi.fn(async (o: { slug: string; argv: string[]; dir: string }) => {
+    const started: { step: string; self: readonly string[]; cwd: string }[] = [];
+    const startCommand = vi.fn(async (o: { step: string; self: readonly string[]; cwd: string }) => {
       started.push(o);
       return { session: "debrief-ab12", pane: "%42" };
     }) as unknown as TuiOptions["startCommand"];
     const runner: Runner = async () => ({ code: 0, stdout: "", stderr: "" });
-    const s = await start(fakeClient(), { startCommand, runner, env: { TMUX: "/tmp/tmux-test/default,1,0" }, meshArgv: ["/node", "/mesh.mjs"], home: "/home/dev01" });
+    const s = await start(fakeClient(), { startCommand, runner, env: { TMUX: "/tmp/tmux-test/default,1,0" }, meshArgv: ["/node", "/mesh.mjs"], home: "/home/dev01", cwd: "/work" });
     await onDebrief(s);
     await s.t.press("y");
     const closed = started.length;
@@ -264,7 +264,7 @@ describe("RL-62 REQ-62-18 the opened debrief", () => {
     for (const k of ["FROM", "ABOUT", "ITEMS", "WORST", "WAITING", "KEYS"]) expect(open).toContain(k);
     expect(open).toContain("y start debrief · z snooze 1h · Esc back");
     expect(open).toContain("S1 secrets read from a world-readable file · +4");
-    expect(started).toEqual([expect.objectContaining({ slug: "debrief", argv: ["/node", "/mesh.mjs", "debrief", "G169.debrief"], dir: "/home/dev01" })]);
+    expect(started).toEqual([expect.objectContaining({ step: "G169.debrief", self: ["/node", "/mesh.mjs"], cwd: "/work" })]);
     expect(after).toContain("started mesh debrief G169.debrief in debrief-ab12");
   });
 
@@ -335,18 +335,35 @@ describe("RL-62 REQ-62-18 the opened debrief", () => {
     expect(none).toContain("debriefs (2)");
   });
 
-  it("test_RL62_startCommandSession_runs_the_argv_in_a_new_tmux_session", async () => {
-    const calls: string[][] = [];
-    const runner: Runner = async (_cmd, args) => {
-      calls.push([...args]);
-      if (args.includes("has-session")) return { code: 1, stdout: "", stderr: "" };
-      return { code: 0, stdout: "%9\n", stderr: "" };
+  it("startDebriefSession runs mesh debrief into a new debrief-<rand4> session and keeps the client on destroy", async () => {
+    const calls: { cmd: string; args: string[]; env?: Record<string, string | undefined> | undefined }[] = [];
+    const runner: Runner = async (cmd, args, o) => {
+      calls.push({ cmd, args: [...args], env: o?.env });
+      if (args.includes("has-session")) return { code: args.includes("=debrief-used") ? 0 : 1, stdout: "", stderr: "" };
+      if (args.includes("display-message")) return { code: 0, stdout: "%9\n", stderr: "" };
+      return { code: 0, stdout: "Claimed G1.debrief.\n", stderr: "" };
     };
-    const r = await startCommandSession({ slug: "debrief", dir: "/home/dev01", argv: ["/node", "/mesh.mjs", "debrief", "G1.debrief"], server: { socketPath: "/tmp/s" }, env: { PATH: "/bin", MESH_TOKEN: "secret" }, runner, rand: () => "ab12" });
+    const names = ["used", "ab12"];
+    const env = { TMUX: "/tmp/s,1,0", PATH: "/bin" };
+    const r = await startDebriefSession({ step: "G1.debrief", self: ["/node", "/mesh.mjs"], cwd: "/work", server: { socketPath: "/tmp/s" }, env, runner, rand: () => names.shift() ?? "zz99" });
     expect(r).toEqual({ session: "debrief-ab12", pane: "%9" });
-    const ns = calls.find((a) => a.includes("new-session")) ?? [];
-    expect(ns).toEqual(expect.arrayContaining(["-s", "debrief-ab12", "-c", "/home/dev01", "/node", "/mesh.mjs", "debrief", "G1.debrief"]));
-    expect(ns.join(" ")).toContain("PATH=/bin");
-    expect(ns.join(" ")).not.toContain("MESH_TOKEN");
+    const mesh = calls.find((c) => c.cmd === "/node");
+    expect(mesh?.args).toEqual(["/mesh.mjs", "debrief", "G1.debrief", "--session", "debrief-ab12", "--no-tui", "--no-bind"]);
+    expect(mesh?.env).toBe(env);
+    const tmuxArgs = calls.filter((c) => c.cmd === "tmux").map((c) => c.args.join(" "));
+    expect(tmuxArgs).toContain("-S /tmp/s display-message -p -t =debrief-ab12: #{pane_id}");
+    expect(tmuxArgs).toContain("-S /tmp/s set-option -t =debrief-ab12: detach-on-destroy off");
+    expect(tmuxArgs.some((a) => a.includes("new-session"))).toBe(false);
+  });
+
+  it("startDebriefSession throws the command's error and makes no session", async () => {
+    const calls: string[][] = [];
+    const runner: Runner = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (args.includes("has-session")) return { code: 1, stdout: "", stderr: "" };
+      return { code: 1, stdout: "", stderr: 'warning: x\n"rust-ovs" is ambiguous\n' };
+    };
+    await expect(startDebriefSession({ step: "G1.debrief", self: ["/node", "/mesh.mjs"], cwd: "/w", server: {}, env: {}, runner, rand: () => "ab12" })).rejects.toThrow('"rust-ovs" is ambiguous');
+    expect(calls.some((c) => c.includes("display-message"))).toBe(false);
   });
 });

@@ -7,8 +7,11 @@ import { skillStatus } from "../claude/index.ts";
 import { lineageRepo, repoName, runOf } from "../core/index.ts";
 import { MESH_DEBRIEF_SKILL, RunFile, Severity, type ConsumedItem, type DebriefView, type StageDecideResult, type ItemView, type ResolveItemResult, type ReopenItemResult, type RetargetResult, type SinkResult, type Step, type StepView, type StoredReview } from "../protocol/index.ts";
 import type { Command } from "./commands.ts";
-import { parseArgs, type CliEnv } from "./context.ts";
+import { loadConfig, parseArgs, type CliEnv } from "./context.ts";
 import { HubCallError, HubClient } from "./hub-client.ts";
+import { checkoutMap, chooseCheckout } from "../core/checkouts.ts";
+import { run as runProgram } from "../mux/index.ts";
+import { defaultRoots } from "./repos.ts";
 
 /**
  * The lineage named by a step: its latest review record's, else (a consuming step) its run's, else
@@ -54,13 +57,44 @@ export function debriefPrompt(step: string, spotCheck = false): string {
  * the interactive session in tmux). RL-62 review r1 S-2: `--check` stops after the checks and the
  * warnings (exit 0: it can start), so the TUI can show them in its status line before it opens a window.
  */
-const DEBRIEF_USAGE = "usage: mesh debrief <step> [--session NAME] [--no-tui] [--check]";
+const DEBRIEF_USAGE = "usage: mesh debrief <step> [--session NAME] [--no-tui] [--no-bind] [--check]";
+
+/**
+ * The checkout `mesh debrief` opens the session in: the daemon's ranked chooser (daemon.json `checkouts` map, then a
+ * main checkout, then the least depth, then the newest HEAD) for the repo id, so a second clone or a worktree of the
+ * same name does not make the choice ambiguous. It scans daemon.json `workspaceRoots`, else the folders `mesh run`
+ * looks in. Falls back to the bare repo name (`mesh run` resolves it) when the
+ * chooser finds nothing.
+ */
+async function debriefCheckout(c: CliEnv, repo: string): Promise<string> {
+  let config: ReturnType<typeof loadConfig> | undefined;
+  try {
+    config = loadConfig(c.paths);
+  } catch {
+    config = undefined;
+  }
+  // The daemon's roots when set (as it chooses for runs); else the folders `mesh run` looks in.
+  const roots = config?.workspaceRoots.length ? config.workspaceRoots : defaultRoots(c.cwd, []);
+  const runner = c.runner ?? runProgram;
+  try {
+    const choice = await chooseCheckout(repo, {
+      roots,
+      map: checkoutMap(config?.checkouts, () => {}),
+      git: (cwd, args) => runner("git", [...args], { cwd, timeoutMs: 60_000 }),
+      log: () => {},
+    });
+    if (choice) return choice.dir;
+  } catch {
+    // the scan failed: mesh run resolves the name
+  }
+  return repo.slice(repo.lastIndexOf("/") + 1);
+}
 
 export function debriefCommand(c: CliEnv, run: (args: string[]) => Promise<number>): Command {
   return {
     name: "debrief",
     help: DEBRIEF_USAGE,
-    summary: "take a debrief assigned to you and go through its items in a session: mesh debrief <step> [--session NAME] [--no-tui] [--check]",
+    summary: "take a debrief assigned to you and go through its items in a session: mesh debrief <step> [--session NAME] [--no-tui] [--no-bind] [--check]",
     async run(args) {
       const a = parseArgs(args, ["session", "socket-name"]);
       const step = a.positional[0];
@@ -98,7 +132,7 @@ export function debriefCommand(c: CliEnv, run: (args: string[]) => Promise<numbe
       const session = a.str("session");
       const socket = a.str("socket-name");
       return await run([
-        view.repo.slice(view.repo.lastIndexOf("/") + 1),
+        await debriefCheckout(c, view.repo),
         "--step",
         view.step,
         "--prompt",
@@ -106,6 +140,7 @@ export function debriefCommand(c: CliEnv, run: (args: string[]) => Promise<numbe
         ...(session ? ["--session", session] : []),
         ...(socket ? ["--socket-name", socket] : []),
         ...(a.has("no-tui") ? ["--no-tui"] : []),
+        ...(a.has("no-bind") ? ["--no-bind"] : []),
       ]);
     },
   };

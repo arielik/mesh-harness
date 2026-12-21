@@ -3,12 +3,14 @@
 // AC-04 (CLI), AC-15, AC-16 (CLI). Written from the spec's contracts only (docs/specs/RL-4.md).
 // tmux and `claude` are never run: the runner is a fake that records the calls.
 
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Runner } from "../src/claude/index.ts";
 import { dispatch } from "../src/cli/commands.ts";
+import { newConfig, saveConfig } from "../src/cli/context.ts";
 import { meshCommands, type CliEnv } from "../src/cli/mesh-commands.ts";
 import * as protocol from "../src/protocol/index.ts";
 import { MESH_SKILL, resolvePaths, SKILL_MARKER } from "../src/protocol/index.ts";
@@ -139,6 +141,33 @@ describe("AC-15 mesh debrief", () => {
     expect(args.filter((a, i) => args[i - 1] === "-e")).toContain(`MESH_STEP=${ids.D}`);
     expect(after(args, "-c") ?? panes[0]?.cwd).toBe(k.c.alice.repoDir);
     expect(await k.step(ids.D)).toMatchObject({ state: "claimed", holderUser: "alice" });
+  });
+
+  it("opens the session in the main checkout when a second checkout has the same name (no ambiguity)", async () => {
+    const { k, ids } = await fixture();
+    const repoDir = k.c.alice.repoDir;
+    const root = dirname(repoDir);
+    const second = join(root, "v6worktree", "svc");
+    mkdirSync(second, { recursive: true });
+    for (const d of [repoDir, second]) {
+      execFileSync("git", ["init", "-q"], { cwd: d });
+      execFileSync("git", ["remote", "add", "origin", "https://git.example.com/team/svc.git"], { cwd: d });
+    }
+    // As on a workstation: daemon.json names the workspace root that holds both checkouts.
+    const paths = resolvePaths({ MESH_CONFIG_DIR: k.c.alice.dir, MESH_STATE_DIR: join(k.c.alice.dir, "state"), CLAUDE_CONFIG_DIR: join(k.c.alice.dir, "claude") }, k.c.alice.dir);
+    saveConfig(paths, { ...newConfig(), workspaceRoots: [root] });
+    const f = fakeRunner();
+    // The TUI runs mesh debrief from wherever it was started: here the folder above both checkouts.
+    const res = await k.r.cli(k.c.alice, ["debrief", ids.D, "--session", "debrief-ab12", "--no-tui", "--no-bind"], { runner: f.runner, cwd: root });
+    expect(res.code, res.err).toBe(0);
+    expect(res.err).not.toContain("ambiguous");
+    const panes = newPanes(f.calls);
+    expect(panes).toHaveLength(1);
+    const args = panes[0]?.args as string[];
+    expect(after(args, "-s")).toBe("debrief-ab12");
+    expect(after(args, "-c")).toBe(repoDir);
+    // --no-bind: no prefix + m binding on the debrief session.
+    expect(f.calls.some((c) => c.cmd === "tmux" && c.args.includes("bind-key"))).toBe(false);
   });
 
   it("RL-62 review r1 S-2: --check prints the warnings and refusals, then stops (no claim, no window)", async () => {

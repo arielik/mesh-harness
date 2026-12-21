@@ -6,7 +6,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { claudeStatePath, folderTrusted, remoteControlArgv, remoteControlSupport, remoteControlWanted } from "../claude/index.ts";
-import { hasSession, jumpToPane, newSession, paneSocket, run, serverFromEnv, type Runner, type TmuxServer } from "../mux/index.ts";
+import { hasSession, jumpToPane, newSession, paneSocket, run, serverFromEnv, sessionPane, setSessionOption, type Runner, type TmuxServer } from "../mux/index.ts";
 import type { DaemonConfig, InstalledClaude } from "../protocol/index.ts";
 import { DaemonClient } from "./client.ts";
 import type { Command } from "./commands.ts";
@@ -153,20 +153,46 @@ function configFromEnv(env: Record<string, string | undefined>): { claudeRemoteC
   }
 }
 
+/** How long `mesh debrief <step> --session …` (hub reads, the claim, the checkout scan, the tmux calls) may take. */
+export const DEBRIEF_START_MS = 90_000;
+
 /**
- * RL-62 REQ-62-18: run a mesh command (`mesh debrief <step>` from the TUI) in a new tmux session `<slug>-<rand4>` on
- * `server`, the way the N picker starts Claude (same name rule, same allow-listed environment). It does not switch the
- * client: the caller does.
+ * RL-62 REQ-62-18: start the debrief `step` from the TUI. Runs `mesh debrief <step> --session debrief-<rand4> --no-tui
+ * --no-bind` (argv `self`) and waits for it: `mesh run` claims the step and makes the new tmux session with Claude
+ * in its first window, so the session lives as long as the Claude session. Sets `detach-on-destroy off` on it (best
+ * effort): when Claude exits, the client moves to another session and is not detached. It does not switch the
+ * client: the caller does. Throws with the command's error output when it fails.
  */
-export async function startCommandSession(o: { slug: string; dir: string; argv: string[]; server: TmuxServer; env: Record<string, string | undefined>; runner?: Runner; rand?: () => string }): Promise<{ session: string; pane: string }> {
+export async function startDebriefSession(o: {
+  step: string;
+  self: readonly string[];
+  cwd: string;
+  server: TmuxServer;
+  env: Record<string, string | undefined>;
+  runner?: Runner;
+  rand?: () => string;
+}): Promise<{ session: string; pane: string }> {
   const tmux = { ...o.server, ...(o.runner ? { runner: o.runner } : {}) };
-  for (let i = 0; i < NAME_TRIES; i++) {
-    const session = `${o.slug}-${(o.rand ?? rand4)()}`;
-    if (await hasSession(session, tmux)) continue;
-    const pane = await newSession(session, { name: o.slug, cwd: o.dir, argv: o.argv, env: passEnv(o.env) }, tmux);
-    return { session, pane };
+  let session: string | undefined;
+  for (let i = 0; i < NAME_TRIES && !session; i++) {
+    const name = `debrief-${(o.rand ?? rand4)()}`;
+    if (!(await hasSession(name, tmux))) session = name;
   }
-  throw new Error(`could not find a free tmux session name for ${o.slug}`);
+  if (!session) throw new Error("could not find a free tmux session name for debrief");
+  const [cmd, ...pre] = o.self;
+  if (cmd === undefined) throw new Error("no mesh command to run");
+  const r = await (o.runner ?? run)(cmd, [...pre, "debrief", o.step, "--session", session, "--no-tui", "--no-bind"], { cwd: o.cwd, env: o.env, timeoutMs: DEBRIEF_START_MS });
+  if (r.code !== 0) {
+    const said = r.stderr
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("warning:"));
+    throw new Error(said.join("; ") || `mesh debrief exited ${r.code}`);
+  }
+  const pane = await sessionPane(session, tmux);
+  if (!pane) throw new Error(`mesh debrief ${o.step} ran, but tmux session ${session} is not there`);
+  await setSessionOption(session, "detach-on-destroy", "off", tmux);
+  return { session, pane };
 }
 
 /** Tries at a free session name before giving up. */

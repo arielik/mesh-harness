@@ -3,6 +3,7 @@
 
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { GitRun } from "../core/checkouts.ts";
 import { agentFileHash, agentFront, catalogDigest } from "../core/index.ts";
 import { AGENT_NAME_RE, type AgentKind, type AgentPin, type AgentReport, AgentsLock, type CatalogPush, type CatalogSourceView, type Repo } from "../protocol/index.ts";
 
@@ -28,8 +29,8 @@ function lockPins(dir: string): Map<string, AgentPin> {
   return pins;
 }
 
-/** Runs git in a folder (never rejects). */
-export type GitRun = (cwd: string, args: readonly string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
+/** Runs git in a folder (never rejects). Defined in src/core/checkouts.ts. */
+export type { GitRun };
 
 /**
  * The pushes this machine owes the catalog sources it has checked out (the best-ranked checkout of

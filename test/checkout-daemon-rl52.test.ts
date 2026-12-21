@@ -321,12 +321,12 @@ describe("RL-52 AC-14 one chooser", () => {
     return out;
   }
 
-  it("RL-52 AC-14 findCheckouts( only in src/daemon/repos.ts and Daemon.rescan; no first-match find", () => {
+  it("RL-52 AC-14 findCheckouts( only in src/core/checkouts.ts (the chooser), src/daemon/repos.ts and Daemon.rescan; no first-match find", () => {
     const where: string[] = [];
     for (const f of tsFiles(ROOT_SRC)) {
       const rel = relative(ROOT_SRC, f);
       let text = readFileSync(f, "utf8");
-      if (rel === join("daemon", "repos.ts")) continue;
+      if (rel === join("daemon", "repos.ts") || rel === join("core", "checkouts.ts")) continue;
       if (rel === join("daemon", "daemon.ts")) {
         const start = text.indexOf("private rescan(");
         expect(start, "Daemon.rescan").toBeGreaterThan(0);

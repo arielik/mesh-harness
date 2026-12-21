@@ -26,6 +26,7 @@ export {
   sendKeyToPane,
   serverFromEnv,
   setPaneOption,
+  sessionPane,
   setSessionOption,
   tmuxVersion,
   windowName,

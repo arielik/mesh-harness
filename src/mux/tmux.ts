@@ -64,6 +64,13 @@ export async function paneExists(pane: string, o: TmuxOpts = {}): Promise<boolea
   return r.code === 0 && r.stdout.trim() === pane;
 }
 
+/** RL-62: the active pane of a session (`display-message -p -t =<session>: #{pane_id}`), or undefined. */
+export async function sessionPane(session: string, o: TmuxOpts = {}): Promise<string | undefined> {
+  const r = await tmux(o, ["display-message", "-p", "-t", `=${session}:`, "#{pane_id}"]);
+  const pane = r.stdout.trim();
+  return r.code === 0 && pane.startsWith("%") ? pane : undefined;
+}
+
 export async function hasSession(name: string, o: TmuxOpts = {}): Promise<boolean> {
   return (await tmux(o, ["has-session", "-t", `=${name}`])).code === 0;
 }
