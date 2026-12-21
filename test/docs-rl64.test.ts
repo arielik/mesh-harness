@@ -17,7 +17,7 @@ describe("RL-64 AC-19 the docs say Needs you", () => {
   it("test_AC19_no_old_names", () => {
     for (const f of DOCS) {
       const text = read(f);
-      for (const bad of [/FOR YOU/, /For you/, /\bAttention\b/, /Needs attention/i, /Team attention/]) {
+      for (const bad of [/FOR YOU/, /For you/, /\bAttention\b/, /Needs attention/i, /Team attention/, /bell, for you\b/]) {
         const line = text.split("\n").find((l) => bad.test(l));
         expect(line, `${f}: ${String(bad)}`).toBeUndefined();
       }

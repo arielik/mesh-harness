@@ -158,6 +158,9 @@ describe("RL-64 snooze a Needs-you item", () => {
     const key = `failed:${G}:${G}.a:-`;
     const none = await ak.as(undefined, "POST", "/v1/attention/snooze", { key, until: NOW + HOUR });
     expect([none.status, none.json.code]).toStrictEqual([400, "on-behalf-of-required"]);
+    // Act-for keeps no admin role on these routes (MESH-OQ-AIOPS-12): a service acting for root may not snooze ann's item.
+    const admin = await ak.as("root", "POST", "/v1/attention/snooze", { key, until: NOW + HOUR });
+    expect([admin.status, admin.json.code]).toStrictEqual([404, "attention-unknown"]);
     const send = () => ak.as("ann", "POST", "/v1/attention/snooze", { key, until: NOW + HOUR }, ak.svc, { "idempotency-key": "snz-1" });
     const first = await send();
     expect(first).toStrictEqual({ status: 200, json: { key, subject: `failed:${G}.a`, snoozedUntil: NOW + HOUR, snoozedBy: "ann" } });
