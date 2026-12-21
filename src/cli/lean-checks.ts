@@ -14,6 +14,7 @@ export const LEAN_ENUMS = {
   agent: ["claude", "opencode"],
   role: ["aide"],
   kind: ["interactive", "background", "print", "unknown"],
+  parentVia: ["ppid", "environ", "transcript", "environ-unverified", "transcript-unverified"],
   messageState: ["pending", "delivered", "failed"],
 } as const;
 

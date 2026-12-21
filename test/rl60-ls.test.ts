@@ -9,10 +9,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DaemonHttpError as ClientHttpError, DaemonTimeout as ClientTimeout, DaemonUnreachable as ClientUnreachable } from "../src/cli/client.ts";
 import { NotSetUp } from "../src/cli/context.ts";
 import { daemonCall, DaemonHttpError, DaemonTimeout, DaemonUnreachable, dechunk } from "../src/cli/daemon-call.ts";
-import { LEAN_ENUMS, LEAN_FIELDS, leanDaemonAddress, leanSessions, line, lsCommand } from "../src/cli/ls-command.ts";
+import { LEAN_ENUMS, LEAN_FIELDS, leanDaemonAddress, leanSessions, line, lines, lsCommand } from "../src/cli/ls-command.ts";
 import { ordered } from "../src/cli/tui/render.ts";
 import { resolvePaths } from "../src/protocol/index.ts";
-import { AgentKind, Needs, Session, SessionsResponse, SessionState } from "../src/protocol/session.ts";
+import { AgentKind, Needs, ParentVia, Session, SessionsResponse, SessionState } from "../src/protocol/session.ts";
 
 const NOW = 1_800_000_000_000;
 const KEY = "k".repeat(32);
@@ -47,6 +47,7 @@ describe("RL-60 the lean session check agrees with the schema", () => {
     expect([...LEAN_ENUMS.state]).toEqual(SessionState.options);
     expect([...LEAN_ENUMS.needs]).toEqual(Needs.options);
     expect([...LEAN_ENUMS.agent]).toEqual(AgentKind.options);
+    expect([...LEAN_ENUMS.parentVia]).toEqual(ParentVia.options);
     expect(Session.shape.role.safeParse("aide").success).toBe(true);
     expect(Session.shape.role.safeParse("other").success).toBe(false);
   });
@@ -86,6 +87,9 @@ describe("RL-60 the lean session check agrees with the schema", () => {
       role: ["boss"],
       lastStopAt: ["x"],
       transcriptMtime: [true],
+      parent: [1],
+      parentVia: ["mother"],
+      endedAt: ["x"],
     };
     expect(Object.keys(wrong).sort()).toEqual(Object.keys(LEAN_FIELDS).sort());
     for (const [field, values] of Object.entries(wrong)) {
@@ -294,5 +298,38 @@ describe("RL-60 mesh ls end to end (lsCommand against a fake daemon)", () => {
     } finally {
       t.done();
     }
+  });
+});
+
+describe("RL-62 mesh ls tree (REQ-62-29)", () => {
+  it("test_RL62_ls_text_indents_children_under_their_parent", () => {
+    const sessions = [
+      session(1, { name: "orch", state: "working", lastEventAt: NOW - 1000 }),
+      session(2, { name: "review-95", state: "working", parent: "sid-1-abcdef", parentVia: "ppid", lastEventAt: NOW - 2000 }),
+      session(3, { name: "ingest-30", state: "ended", endedAt: NOW - 3_600_000, parent: "sid-1-abcdef", parentVia: "transcript", lastEventAt: NOW - 3_600_000 }),
+      session(4, { name: "asks", state: "needs_you", needs: "question", parent: "sid-1-abcdef", parentVia: "environ" }),
+      session(5, { name: "solo", state: "idle", lastEventAt: NOW - 5000 }),
+      session(6, { name: "orphan", state: "working", parent: "sid-9-gone" }),
+    ];
+    const lean = leanSessions({ sessions, messages: [] });
+    expect(lean).toBeDefined();
+    const out = lines((lean as { sessions: Session[] }).sessions, NOW);
+    expect(out.map((l) => l.slice(0, 24).trimEnd())).toEqual(["asks", "orch", "  └ review-95", "  └ ingest-30", "orphan", "solo"]);
+    // A child outside its parent's tree names it; an ended child is listed however old (no fold in mesh ls).
+    expect(out[0]).toContain("↳ of orch · asked a question");
+    expect(out[3]).toContain("ended");
+    // Without parents the list is the 0.1.82 list.
+    const plain = REPLY.sessions.map((x) => ({ ...x })) as unknown as Session[];
+    expect(lines(plain, NOW, REPLY.aide)).toEqual(ordered(plain).map((x) => line(x, NOW, REPLY.aide)));
+  });
+
+  it("test_RL62_ls_json_carries_parent_parentVia_subagents", async () => {
+    const reply = {
+      sessions: [session(1, { name: "orch", subagents: { running: 1, types: ["Explore"] } }), session(2, { parent: "sid-1-abcdef", parentVia: "environ-unverified" })],
+      messages: [],
+    };
+    const parsed = SessionsResponse.parse(reply);
+    expect(parsed.sessions[0]?.subagents).toEqual({ running: 1, types: ["Explore"] });
+    expect(parsed.sessions[1]).toMatchObject({ parent: "sid-1-abcdef", parentVia: "environ-unverified" });
   });
 });
