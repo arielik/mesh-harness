@@ -349,20 +349,25 @@ export function teamLabels(i: Obj): string[] {
   }
 }
 
-function personalId(i: Obj): string {
+/** The id the plain Needs-you list shows for a personal item (RL-64: what `mesh needs-you snooze <id>` takes). */
+export function personalId(i: Obj): string {
   if (str(i.step)) return t(i.step);
   if (str(i.goal)) return t(i.goal);
   if (num(i.question) !== undefined) return `#${String(i.question)}`;
   return sid8(i.sid);
 }
 
+/** RL-64: `YYYY-MM-DD HH:MM` in local time. */
+export function localMinute(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 /** RL-64: ` · snoozed until <YYYY-MM-DD HH:MM> by @<user>` (local time) on a snoozed item; else "". */
 function snoozedTail(i: Obj): string {
   const until = num(i.snoozedUntil);
-  if (until === undefined) return "";
-  const d = new Date(until);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return ` · snoozed until ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())} by @${t(i.snoozedBy)}`;
+  return until === undefined ? "" : ` · snoozed until ${localMinute(until)} by @${t(i.snoozedBy)}`;
 }
 
 /** RL-64 REQ-NYV-6: the last line when the hub left snoozed items out. */

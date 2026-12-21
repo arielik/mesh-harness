@@ -62,6 +62,8 @@ export interface CliEnv {
   version: string;
   /** RL-43: the wait of a status read from the daemon (tests set it; the binary does not). */
   daemonReadTimeoutMs?: number;
+  /** RL-64: the CLI's clock (tests set it; default Date.now). */
+  now?: () => number;
   /** RL-60: how `mesh setup` starts the snapshot build, and whether this Node has process.execve (tests set it). */
   snapshot?: { deps: BackgroundDeps; hasExecve: boolean };
 }

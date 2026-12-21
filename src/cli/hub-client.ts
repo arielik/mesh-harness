@@ -6,10 +6,13 @@ import { Credentials, IDEMPOTENCY_HEADER, writeFileAtomic, type MeshPaths } from
 export class HubCallError extends Error {
   status: number;
   details?: unknown;
-  constructor(status: number, message: string, details?: unknown) {
+  /** RL-64: the hub's refusal code, when it sent one. */
+  code?: string | undefined;
+  constructor(status: number, message: string, details?: unknown, code?: string) {
     super(message);
     this.status = status;
     this.details = details;
+    this.code = code;
   }
 }
 
@@ -73,10 +76,10 @@ export async function hubFetch<T>(base: string, method: "GET" | "POST", path: st
   } catch {
     throw new HubCallError(503, `cannot reach the hub at ${base}`);
   }
-  const json = (await res.json().catch(() => ({}))) as T & { error?: string; details?: unknown };
+  const json = (await res.json().catch(() => ({}))) as T & { error?: string; details?: unknown; code?: unknown };
   if (res.status >= 400) {
     const details = Array.isArray(json.details) ? `\n  - ${(json.details as string[]).join("\n  - ")}` : "";
-    throw new HubCallError(res.status, `${json.error ?? `hub returned ${res.status}`}${details}`, json.details);
+    throw new HubCallError(res.status, `${json.error ?? `hub returned ${res.status}`}${details}`, json.details, typeof json.code === "string" ? json.code : undefined);
   }
   return { status: res.status, json };
 }

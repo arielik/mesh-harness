@@ -6,6 +6,7 @@ import { DaemonClient, type ReadReply } from "./client.ts";
 import { NOT_RUNNING, printRead, readFailure, SPECS, type StatusSpec } from "./daemon-read.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, NotSetUp, parseArgs, type CliEnv } from "./context.ts";
+import { needsYouSnooze } from "./needs-you-commands.ts";
 
 export { NOT_RUNNING, OLD_DAEMON } from "./daemon-read.ts";
 
@@ -30,6 +31,8 @@ function statusCommand(c: CliEnv, s: StatusSpec): Command {
     summary: s.summary,
     help: [s.usage, ...(HELP_MORE[s.name] ? [HELP_MORE[s.name] as string] : []), "  --json      print the route's json (docs/guide/status.md)"].join("\n"),
     async run(argv) {
+      // RL-64: `mesh needs-you snooze|unsnooze <id|key>` call the hub.
+      if (s.name === "attention" && (argv[0] === "snooze" || argv[0] === "unsnooze")) return needsYouSnooze(c, argv);
       const a = parseArgs(argv, s.values);
       const usage = () => {
         c.io.err(s.usage);

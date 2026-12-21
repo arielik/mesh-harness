@@ -83,7 +83,7 @@ export interface CliOut {
 }
 
 /** Run a mesh command with the config folder `dir` (a Person's `dir`, or a stub daemon's). */
-export async function cli(dir: string, args: string[], o: { daemonReadTimeoutMs?: number } = {}): Promise<CliOut> {
+export async function cli(dir: string, args: string[], o: { daemonReadTimeoutMs?: number; now?: () => number } = {}): Promise<CliOut> {
   const out: string[] = [];
   const err: string[] = [];
   const paths = resolvePaths({ MESH_CONFIG_DIR: dir, MESH_STATE_DIR: join(dir, "state"), CLAUDE_CONFIG_DIR: join(dir, "claude") }, dir);
@@ -96,6 +96,8 @@ export async function cli(dir: string, args: string[], o: { daemonReadTimeoutMs?
     version: "0.0.0",
     // RL-43: `CliEnv.daemonReadTimeoutMs` (new; passed loosely).
     ...(o.daemonReadTimeoutMs !== undefined ? { daemonReadTimeoutMs: o.daemonReadTimeoutMs } : {}),
+    // RL-64: the CLI's clock (`CliEnv.now`).
+    ...(o.now !== undefined ? { now: o.now } : {}),
   } as CliEnv;
   const urls: string[] = [];
   const real = globalThis.fetch;
