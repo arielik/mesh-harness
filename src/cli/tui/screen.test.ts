@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { cpWidth } from "./columns.ts";
+import type { Session } from "../../protocol/index.ts";
+import { renderAideLine, renderAidePrompt } from "./aideline.ts";
+import { cpWidth, textWidth } from "./columns.ts";
+import { composeLayout } from "./layouts.ts";
+import { claudeNotice, guardFit, guardWidth, listChrome, loginNotice, updateNotice, type View } from "./render.ts";
+import { createTheme } from "./theme.ts";
 import { Screen, statsEnabled, SYNC_BEGIN, SYNC_END, visibleWidth, type Frame, type Region } from "./screen.ts";
 
 interface Cell {
@@ -400,5 +405,66 @@ describe("Screen budget", () => {
     const t0 = performance.now();
     expect(screen.paint(frames.at(-1) as string[])).toBe(0);
     expect(performance.now() - t0).toBeLessThan(2);
+  });
+});
+
+describe("RL-62 REQ-62-35 chrome fits with ambiguous glyphs counted 2", () => {
+  const NOW = Date.now();
+  const sess = (i: number, o: Partial<Session> = {}): Session =>
+    ({ sid: `s${i}`, claudeSessionIds: [`c${i}`], cwd: `/w/r${i}`, kind: "interactive", state: "idle", quiet: false, startedAt: NOW - 60_000, lastEventAt: NOW - 1_000, turns: 1, humanPrompts: 1, seenByReconciler: true, name: `n${i}`, ...o }) as Session;
+  const sessions = [sess(1, { state: "needs_you", needs: "permission" }), sess(2, { state: "working" }), sess(3, { state: "ended", endedReason: "other" })];
+  const th = createTheme({ COLORTERM: "truecolor" });
+  const aide = { kind: "answer", id: 14, at: NOW - 60_000, text: "↑ 3 sessions wait on you; ▲ the oldest is n1 ⏎ ".repeat(8) } as const;
+
+  it("test_RL62_REQ35_chrome_lines_fit_at_200_120_96", () => {
+    for (const width of [200, 120, 96]) {
+      for (const layout of ["list", "band", "detail"] as const) {
+        for (const row of ["session", "parent-open", "child", "ended", "item", "debrief"] as const) {
+          const v: View = {
+            sessions,
+            messages: [],
+            now: NOW,
+            width,
+            height: 30,
+            header: "mesh 0.1.83 · dev01",
+            color: true,
+            theme: th,
+            selected: "s1",
+            row,
+            find: "n",
+            killKey: true,
+            upgradeKey: true,
+            loginKey: true,
+            aide: { text: "aide stopped", dim: true },
+            notice: updateNotice({ version: "0.1.82", daemon: "0.1.82", update: { latest: "0.1.83", target: "0.1.83", checkedAt: NOW } as never, manual: "source checkout" }, width, true),
+            login: loginNotice({ hub: "auth-failed", mode: "team", hubUrl: "https://hub.example" }, width, true),
+            claudeNotice: claudeNotice(2, "2.1.353", width, true),
+            tmuxNotice: "tmux escape-time is 500 ms: Esc is slow · mesh doctor shows the fix ↑↓ ⏎ ▲ ◆".repeat(3),
+            aideLine: renderAideLine(aide, width, th),
+            status: "⏎ ↑↓ ← → ▲ ◆ ".repeat(40),
+          };
+          const f = composeLayout({ view: v, layout, forYou: [] });
+          const chrome = f.regions.filter((r) => r.name === "chrome" || r.name === "head" || r.name === "main");
+          expect(chrome.length).toBeGreaterThan(0);
+          const lines = f.regions.find((r) => r.name === "main") ? [f.lines[0] ?? "", ...listChrome(v)] : chrome.flatMap((r) => r.lines);
+          for (const l of lines) expect(guardWidth(l), `${width} ${layout} ${row}: ${visibleWidth(l)} ${l}`).toBeLessThanOrEqual(width);
+          // The hint line keeps its end.
+          expect(lines.some((l) => l.includes("? keys · q quit"))).toBe(true);
+          // A hints override (an opened item) and a confirm are cut the same way.
+          for (const extra of [{ hints: "y approve plan v2 · d reject · ⏎ ← Esc back · ".repeat(6) }, { confirm: "Restart n1 on 2.1.353? ⏎ ".repeat(12) }]) {
+            for (const l of listChrome({ ...v, ...extra })) expect(guardWidth(l)).toBeLessThanOrEqual(width);
+          }
+        }
+      }
+      // The aide prompt fits too.
+      expect(guardWidth(renderAidePrompt("x".repeat(400), width, th))).toBeLessThanOrEqual(width);
+    }
+  });
+
+  it("test_RL62_REQ35_guardWidth: the ambiguous glyphs count 2, colour codes none", () => {
+    expect(guardWidth("◆ ⏎ ↑↓ ▲ ← →")).toBe(textWidth("◆ ⏎ ↑↓ ▲ ← →") + 7);
+    expect(guardWidth("\x1b[1mab\x1b[0m")).toBe(2);
+    expect(guardFit("⏎ jump", 6)).toBe("⏎ jum");
+    expect(guardFit("abc", 6)).toBe("abc");
   });
 });

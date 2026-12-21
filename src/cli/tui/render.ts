@@ -67,6 +67,45 @@ function fit(text: string, width: number): string {
   return cell(text, width);
 }
 
+/**
+ * RL-62 REQ-62-35 (C-8): the East Asian *ambiguous* glyphs the chrome uses. A terminal with ambiguous-wide on draws
+ * each in 2 columns, so every chrome line leaves one column of room per glyph.
+ */
+export const GUARD_WIDE: ReadonlySet<string> = new Set(["◆", "⏎", "↑", "↓", "←", "→", "▲"]);
+
+// eslint-disable-next-line no-control-regex -- SGR codes
+const SGR = /\x1b\[[0-9;:]*m/g;
+
+/** RL-62 REQ-62-35: a line's width with the GUARD_WIDE glyphs counted as 2 (colour codes ignored). */
+export function guardWidth(text: string): number {
+  const plain = text.replace(SGR, "");
+  let extra = 0;
+  for (const ch of plain) if (GUARD_WIDE.has(ch)) extra++;
+  return textWidth(plain) + extra;
+}
+
+/** RL-62 REQ-62-35: a chrome line that fits `width` with GUARD_WIDE counted as 2: unchanged when it does, else cut (without colour). */
+export function guardFit(line: string, width: number): string {
+  if (guardWidth(line) <= width) return line;
+  const plain = line.replace(SGR, "");
+  let out = "";
+  let w = 0;
+  for (const ch of plain) {
+    const cw = guardWidth(ch);
+    if (w + cw > width) break;
+    out += ch;
+    w += cw;
+  }
+  return out;
+}
+
+/** RL-62 REQ-62-34 (O7): how to resume an ended session: `claude --resume <id> (in ~/src/x)`. */
+export function resumeLine(s: Session, home?: string): string {
+  const id = s.claudeSessionIds.at(-1);
+  const where = tildePath(s.cwd, home);
+  return id ? `resume: claude --resume ${id} (in ${where})` : `no Claude session id was recorded; start claude in ${where}`;
+}
+
 export interface View {
   sessions: Session[];
   messages: Message[];
@@ -134,6 +173,12 @@ export interface View {
   snoozed?: number | undefined;
   /** RL-59 T3: the cursor is on a closed FOR YOU row: the hints say `⏎ open` and `z snooze 1h`. */
   onItem?: boolean | undefined;
+  /** RL-62 REQ-62-5: what the row under the cursor is, for its hint line (default: from `onItem`). */
+  row?: HintContext | undefined;
+  /** RL-62 REQ-62-8: the debriefs waiting on you (the header counts them; default: the FOR YOU debrief rows). */
+  debriefs?: number | undefined;
+  /** RL-62 REQ-62-32: the tmux escape-time notice (20 s, in the notice slot). */
+  tmuxNotice?: string | undefined;
 }
 
 /**
@@ -169,7 +214,7 @@ export function forYouCount(rows: readonly ForYouRow[]): { n: number; older: num
   return { n, older };
 }
 
-const KIND_ICON: Record<string, IconName> = { debrief: "question", debrief_overdue: "question", plan: "decision", gate: "decision", attention: "decision", approval: "decision", question: "question", offer: "offer", proposal: "aide", instruction: "aide", aide: "aide", failed: "failed", parked: "failed", paused: "failed", step: "failed", message: "failed" };
+const KIND_ICON: Record<string, IconName> = { debrief: "debrief", debrief_overdue: "debrief", plan: "decision", gate: "decision", attention: "decision", approval: "decision", question: "question", offer: "offer", proposal: "aide", instruction: "aide", aide: "aide", failed: "failed", parked: "failed", paused: "failed", step: "failed", message: "failed" };
 
 /** A FOR YOU item with every display field (the defaults of ForYouRow). */
 export function forYouView(r: ForYouRow): { icon: IconName; name: string; text: string } {
@@ -360,14 +405,14 @@ export const HINT_TAIL = "? keys · q quit";
 
 /**
  * RL-59 T1: the hint line at a width: the hints that fit, by priority, in their order, then `? keys · q quit`
- * (never dropped). Pure.
+ * (never dropped). RL-62 REQ-62-35: widths count the ambiguous glyphs (`⏎`, arrows) as 2. Pure.
  */
 export function hintLine(hints: readonly Hint[], width: number): string {
   const sep = " · ";
-  let used = textWidth(HINT_TAIL);
+  let used = guardWidth(HINT_TAIL);
   const keep = new Set<Hint>();
   for (const h of [...hints].sort((a, b) => a.p - b.p)) {
-    const w = textWidth(h.t) + sep.length;
+    const w = guardWidth(h.t) + sep.length;
     if (used + w > width) continue;
     used += w;
     keep.add(h);
@@ -375,34 +420,43 @@ export function hintLine(hints: readonly Hint[], width: number): string {
   return [...hints.filter((h) => keep.has(h)).map((h) => h.t), HINT_TAIL].join(sep);
 }
 
-/** RL-59 T1: the hints of the session list. */
-export function listHints(v: Pick<View, "killKey" | "upgradeKey" | "loginKey" | "aideKeys" | "find" | "onItem">): Hint[] {
-  // The order of 0.1.78, then `/ find`; `? keys · q quit` close the line (HINT_TAIL).
+/**
+ * RL-62 REQ-62-5: what the row under the cursor is, for its hint line (§3.3): a live session, a parent (unfolded or
+ * folded), a running child, a child out of its tree (its parent ended, or an unverified link), an ended session, a
+ * FOR YOU item, a debrief row.
+ */
+export type HintContext = "session" | "parent-open" | "parent-folded" | "child" | "child-loose" | "ended" | "item" | "debrief";
+
+/** RL-62 REQ-62-5: `N new` shows on the session hint lines from this width. */
+export const HINT_NEW_MIN = 120;
+
+/**
+ * RL-62 REQ-62-5 (§3.3): one short hint line per context: only what the row under the cursor does now, then `i`, `/`,
+ * `?`, `q`. Everything else is in `?` (REQ-62-6). The prefixes (`Esc clears find`, `x kill`, `U upgrade`,
+ * `l log in`) come first, each only when it applies. No decision key (`y`) on a closed row (C-9); no `t`: the aide
+ * line says `t asks`.
+ */
+export function listHints(v: Pick<View, "killKey" | "upgradeKey" | "loginKey" | "find" | "onItem" | "row"> & { width?: number | undefined }): Hint[] {
+  const row: HintContext = v.row ?? (v.onItem ? "item" : "session");
+  const live = row === "session" || row === "parent-open" || row === "parent-folded";
   const h: (Hint | false | undefined)[] = [
     v.find !== undefined && { t: "Esc clears find", p: 0 },
     v.killKey && { t: "x kill", p: 0 },
     v.upgradeKey && { t: "U upgrade", p: 0 },
-    { t: v.onItem ? "⏎ open" : "⏎ jump", p: 1 },
-    { t: "N new", p: 9 },
-    // RL-59 T3: the session keys do nothing on a FOR YOU row.
-    !v.onItem && { t: "s say", p: 2 },
-    !v.onItem && { t: "a autopilot", p: 7 },
-    !v.onItem && { t: "L labels", p: 8 },
-    !v.onItem && { t: "n next step", p: 6 },
-    { t: "c settings", p: 5 },
-    { t: "/ find", p: 4 },
-    { t: "i next waiting", p: 16 },
-    { t: v.onItem ? "z snooze 1h" : "z read", p: v.onItem ? 2 : 17 },
-    { t: "o offer", p: 10 },
-    { t: "g goals", p: 11 },
-    { t: "p pulses", p: 13 },
-    { t: "m machines", p: 14 },
-    { t: "r refresh", p: 15 },
-    { t: "w layout", p: 18 },
-    { t: "↑↓ j k move", p: 3 },
-    v.loginKey && { t: `${LOGIN_KEY} log in`, p: 2 },
-    v.aideKeys && { t: "t ask aide", p: 5 },
-    v.aideKeys && { t: "T aide", p: 12 },
+    v.loginKey && { t: `${LOGIN_KEY} log in`, p: 0 },
+    live && { t: "⏎ jump", p: 1 },
+    row === "parent-open" && { t: "← fold", p: 3 },
+    row === "parent-folded" && { t: "→ unfold", p: 3 },
+    live && { t: "s say", p: 2 },
+    row === "child" && { t: "⏎ jump to its parent", p: 1 },
+    row === "child-loose" && { t: "⏎ jump", p: 1 },
+    row === "ended" && { t: "⏎ how to resume", p: 1 },
+    (row === "item" || row === "debrief") && { t: "⏎ open", p: 1 },
+    (row === "item" || row === "debrief") && { t: "z snooze 1h", p: 2 },
+    row === "debrief" && { t: "b next debrief", p: 3 },
+    { t: "i next", p: 4 },
+    row !== "debrief" && { t: "/ find", p: 5 },
+    live && (v.width === undefined || v.width >= HINT_NEW_MIN) && { t: "N new", p: 6 },
   ];
   return h.filter((x): x is Hint => !!x);
 }
@@ -516,13 +570,58 @@ export function renderList(v: View): ListFrame {
   return { lines: [...body, ...chrome].slice(0, Math.max(0, v.height)), top: vp.top, sidAt: sidAt.slice(0, body.length), order: list };
 }
 
-/** RL-59 T4: the list's header line (the title, who needs you, offers, the aide part). */
-export function listHeadLine(v: View): string {
+/** RL-62 REQ-62-8: the header's counters, each thing counted once (v2 M6). */
+export interface HeadCounts {
+  needs: number;
+  /** FOR YOU rows that are neither offers nor debriefs (a fold row counts its items; an overdue notice is an item). */
+  forYou: number;
+  offers: number;
+  debriefs: number;
+}
+
+/** RL-62 REQ-62-8: the counters of the list's header. */
+export function headCounts(v: Pick<View, "sessions" | "forYou" | "offers" | "debriefs">): HeadCounts {
   const needs = v.sessions.filter((s) => s.state === "needs_you").length;
-  // RL-59 T3 (v2 M6): with FOR YOU, offers are FOR YOU rows: `3 need you · 6 for you`, each counted once.
-  const fy = v.forYou !== undefined ? forYouCount(v.forYou) : undefined;
-  const second = fy !== undefined ? (fy.n ? `  ·  ${fy.n} for you${fy.older ? ` (${fy.older} older)` : ""}` : "") : v.offers ? `  ·  ${v.offers} offered to you` : "";
-  return headLine(`${v.header}${needs ? `  ·  ${needs} need you` : ""}${second}`, v.aide, v.width, v.color);
+  let forYou = 0;
+  let offers = 0;
+  let debriefRows = 0;
+  for (const r of v.forYou ?? []) {
+    if (r.kind === "offer") offers++;
+    else if (r.kind === "debrief") debriefRows++;
+    else forYou += r.older ?? 1;
+  }
+  if (v.forYou === undefined) offers = v.offers ?? 0;
+  return { needs, forYou, offers, debriefs: v.debriefs ?? debriefRows };
+}
+
+/** RL-62 REQ-62-8: the counters keep their words from this width; under it, the numbers stay and the words go. */
+export const HEAD_WORDS_MIN = 100;
+
+/**
+ * RL-62 REQ-62-8 (§3.4): the list's header line: `mesh 0.1.83 · dev01 · needs you (1) · for you (2) · offers (0) ·
+ * debriefs (4)`; under 100 columns `! 1 · for you 2 · offers 0 · debriefs 4`. A zero is dim, `needs you` above 0
+ * in the warn colour. At the right, the aide state (`v.aide`), only when the aide line is hidden (the TUI passes
+ * none while it shows). `aide N` is gone (O5).
+ */
+export function listHeadLine(v: View): string {
+  const th = themeOf(v);
+  const c = headCounts(v);
+  const words = v.width >= HEAD_WORDS_MIN;
+  const parts: [string, number][] = [
+    [words ? `needs you (${c.needs})` : `! ${c.needs}`, c.needs],
+    [words ? `for you (${c.forYou})` : `for you ${c.forYou}`, c.forYou],
+    [words ? `offers (${c.offers})` : `offers ${c.offers}`, c.offers],
+    [words ? `debriefs (${c.debriefs})` : `debriefs ${c.debriefs}`, c.debriefs],
+  ];
+  const plainLeft = [v.header, ...parts.map(([t]) => t)].join(" · ");
+  const right = v.aide?.text ?? "";
+  const leftW = guardWidth(plainLeft);
+  if (leftW > v.width) return th.bold(guardFit(plainLeft, v.width));
+  const sep = th.dim(" · ");
+  const left = [th.bold(v.header), ...parts.map(([t, n], i) => (n === 0 ? th.dim(t) : i === 0 ? th.fg("warn", t) : t))].join(sep);
+  const gap = v.width - leftW - guardWidth(right);
+  if (!right || gap < 2) return left;
+  return `${left}${" ".repeat(gap)}${v.aide?.dim ? th.dim(right) : right}`;
 }
 
 /**
@@ -533,14 +632,14 @@ export function listChrome(v: View): string[] {
   const th = themeOf(v);
   const footer: string[] = [];
   if (v.input) footer.push(th.bold(promptLine(v.input.label, v.input.value, v.width)));
-  else if (v.confirm) footer.push(th.bold(fit(v.confirm, v.width)));
-  // Cut to the width: a wrapped hint line scrolls the title off the screen.
-  else footer.push(th.dim(v.hints !== undefined ? fit(v.hints, v.width).trimEnd() : hintLine(listHints(v), v.width)));
+  else if (v.confirm) footer.push(th.bold(guardFit(fit(v.confirm, v.width), v.width)));
+  // Cut to the width: a wrapped hint line scrolls the title off the screen (RL-62 REQ-62-35: ambiguous glyphs as 2).
+  else footer.push(th.dim(v.hints !== undefined ? guardFit(fit(v.hints, v.width).trimEnd(), v.width) : hintLine(listHints(v), v.width)));
   // RL-59 T3: with FOR YOU, an undelivered message is a FOR YOU row instead of this line.
   const failedDeliveries = v.forYou !== undefined ? [] : v.messages.filter((m) => messageStage(m) === "failed delivery");
   if (failedDeliveries.length) footer.push(th.fg("bad", fit(`${failedDeliveries.length} message(s) could not be delivered: ${failedDeliveries.map((m) => m.error ?? "?").slice(0, 2).join("; ")}`, v.width)));
-  if (v.status) footer.push(fit(v.status, v.width));
-  return [...noticeSlot(v), ...(v.aideLine !== undefined ? [v.aideLine] : []), ...footer];
+  if (v.status) footer.push(guardFit(fit(v.status, v.width), v.width));
+  return [...noticeSlot(v).map((l) => guardFit(l, v.width)), ...(v.aideLine !== undefined ? [guardFit(v.aideLine, v.width)] : []), ...footer];
 }
 
 /** RL-59 T1: one session row: cursor mark, state icon, cells; metadata dim, CTX coloured; the selected row tinted. */
@@ -666,7 +765,9 @@ export function noticeText(c: NoticeCase, n: NoticeInput, width: number): string
 export function updateNotice(n: NoticeInput, width: number, color: boolean): string | undefined {
   const c = noticeCase(n);
   if (!c) return undefined;
-  const text = noticeText(c, n, width);
+  // RL-62 REQ-62-35: `▲` counts 2 where ambiguous glyphs are wide.
+  const raw = noticeText(c, n, width);
+  const text = clip(raw, width - (guardWidth(raw) - textWidth(raw)));
   if (!text || !color) return text || undefined;
   const code = c.kind === "held" ? C.dim : c.kind === "manual" ? C.green : `${C.green}${C.bold}`;
   return `${code}${text}${C.reset}`;
@@ -689,7 +790,9 @@ export function claudeNotice(outdated: number, installed: string | undefined, wi
   if (outdated < 1) return undefined;
   const full = width >= NOTICE_FULL_WIDTH;
   const who = outdated === 1 ? "1 session runs" : `${outdated} sessions run`;
-  const text = clip(full ? `▲ ${who} an older Claude Code${installed ? ` (${installed} is installed)` : ""}: U restarts the selected one` : `▲ ${outdated} on an older Claude · U upgrade`, width);
+  const long = full ? `▲ ${who} an older Claude Code${installed ? ` (${installed} is installed)` : ""}: U restarts the selected one` : `▲ ${outdated} on an older Claude · U upgrade`;
+  // RL-62 REQ-62-35: `▲` counts 2 where ambiguous glyphs are wide.
+  const text = clip(long, width - (guardWidth(long) - textWidth(long)));
   if (!text) return undefined;
   return color ? `${C.green}${text}${C.reset}` : text;
 }
@@ -701,12 +804,14 @@ interface Notices {
   login?: string | undefined;
   aideNotice?: string | undefined;
   claudeNotice?: string | undefined;
+  /** RL-62 REQ-62-32: the tmux escape-time notice (shown for 20 s). */
+  tmuxNotice?: string | undefined;
 }
 
-/** The notices a view shows, login first, then update, then the older-Claude one, then the aide's: none under NOTICE_MIN_HEIGHT rows. */
+/** The notices a view shows, login first, then update, then the older-Claude one, then the aide's, then tmux's: none under NOTICE_MIN_HEIGHT rows. */
 function noticeLines(v: Notices): string[] {
   if (v.height < NOTICE_MIN_HEIGHT) return [];
-  return [v.login, v.notice, v.claudeNotice, v.aideNotice].filter((l): l is string => !!l);
+  return [v.login, v.notice, v.claudeNotice, v.aideNotice, v.tmuxNotice].filter((l): l is string => !!l);
 }
 
 /** The lines between a list and its hints: the notices, or one empty line. */
@@ -797,7 +902,9 @@ export function loginText(c: LoginCase, width: number, key = true): string {
 export function loginNotice(n: LoginInput, width: number, color: boolean, key = true): string | undefined {
   const c = loginCase(n);
   if (!c) return undefined;
-  const text = loginText(c, width, key);
+  // RL-62 REQ-62-35: `▲` counts 2 where ambiguous glyphs are wide.
+  const raw = loginText(c, width, key);
+  const text = raw && clip(raw, width - (guardWidth(raw) - textWidth(raw)));
   if (!text || !color) return text || undefined;
   return `${c.kind === "pending" ? C.yellow : `${C.yellow}${C.bold}`}${text}${C.reset}`;
 }
@@ -985,15 +1092,6 @@ export function renderPulses(
 // ---------------------------------------------------------------------------------------------
 // RL-45: the aide (docs/specs/RL-45.md REQ-TU-3, REQ-TU-4, REQ-TU-7, REQ-TU-8)
 
-/** The header line: bold, with the aide part after it (dim when `aide.dim`); cut to the width. */
-function headLine(text: string, aide: { text: string; dim: boolean } | undefined, width: number, color: boolean): string {
-  const part = aide ? ` · ${aide.text}` : "";
-  const line = fit(text + part, width);
-  if (!color) return line;
-  if (!aide?.dim || textWidth(text + part) > width) return `${C.bold}${line}${C.reset}`;
-  return `${C.bold}${text}${C.reset}${C.dim}${part}${C.reset}${line.slice(text.length + part.length)}`;
-}
-
 /**
  * REQ-TU-4: the header of a panel with the aide part (dim when `aide.dim` and `color`). With no aide
  * part the header is as before RL-45. `width` cuts the line (the aide panel); the dim form is used
@@ -1059,11 +1157,14 @@ export function wrapText(text: string, width: number): string[] {
   return out;
 }
 
-/** REQ-TU-4: the aide part of every header: a running turn, else `down`, else the open proposals. */
+/**
+ * REQ-TU-4, RL-62 REQ-62-8: the aide part of a header: a running turn, else the aide's state (`aide stopped`,
+ * `aide down`, `aide off`, …); dim unless it is down. `aide N` (open proposals) is gone (O5): FOR YOU shows them.
+ * The list's header shows it only while the aide line is hidden.
+ */
 export function aideHeaderPart(a: AideView, now: number): { text: string; dim: boolean } {
-  if (a.turn) return { text: `aide: working ${Math.max(0, Math.floor((now - a.turn.startedAt) / 1000))}s`, dim: false };
-  if (a.state === "down") return { text: "aide down", dim: false };
-  return { text: `aide ${a.openProposals}`, dim: a.openProposals === 0 };
+  if (a.turn) return { text: `aide working ${Math.max(0, Math.floor((now - a.turn.startedAt) / 1000))}s`, dim: false };
+  return { text: `aide ${a.state}`, dim: a.state !== "down" };
 }
 
 /** REQ-TU-4: the notice when the aide answered and its panel is closed. */

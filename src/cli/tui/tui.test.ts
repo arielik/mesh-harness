@@ -308,8 +308,8 @@ describe("RL-4 AC-18 TUI keys", () => {
     await sleep(150);
     const text = t.since();
     await stop();
-    // RL-59 T3: offers and debriefs are FOR YOU rows; the header counts them.
-    expect(text).toContain("2 for you");
+    // RL-59 T3: offers and debriefs are FOR YOU rows; RL-62 REQ-62-8: the header counts each apart.
+    expect(text).toContain("for you (0) · offers (1) · debriefs (1)");
     // When debriefs() fails the badge counts offers only.
     const g = fakeClient({
       debriefs: async () => {
@@ -320,8 +320,7 @@ describe("RL-4 AC-18 TUI keys", () => {
     await sleep(150);
     const text2 = s2.t.since();
     await s2.stop();
-    expect(text2).toContain("1 for you");
-    expect(text2).not.toContain("2 for you");
+    expect(text2).toContain("for you (0) · offers (1) · debriefs (0)");
   });
 });
 
@@ -347,7 +346,7 @@ describe("RL-3 TUI pulses panel", () => {
     expect(open).toContain("→ G9 in progress");
     expect(count(f, "pulses")).toBe(1);
     expect(closed).not.toContain("PULSES");
-    expect(closed).toContain("p pulses");
+    expect(closed).toContain("FOR YOU (");
   });
 });
 
@@ -696,7 +695,8 @@ describe("login notice and l", () => {
     daemon.state = s.state;
     const first = s.t.since();
     expect(first).toContain(REFUSED);
-    expect(first).toContain("↑↓ j k move · l log in · ? keys · q quit");
+    // RL-62 REQ-62-5: `l log in` is a prefix of the hint line.
+    expect(first).toContain("l log in · ⏎ jump");
     // The notice and its key work on the panels too.
     await s.t.press("O");
     await sleep(60);
@@ -853,7 +853,7 @@ describe("login notice and l", () => {
     // The first status asked after the login still says auth-failed: the notice and `l` are back.
     expect(back).toContain(LOGIN_NOT_PICKED_UP);
     expect(back).toContain(REFUSED);
-    expect(back).toContain("l log in · ? keys · q quit");
+    expect(back).toContain("l log in · ⏎ jump");
     s.t.mark();
     await s.t.press("l");
     await sleep(80);
@@ -1496,7 +1496,8 @@ describe("RL-45-diff-tui r2: a short terminal, the old turns route, a failed tur
     await sleep(80);
     const last = t.frames.at(-1) ?? "";
     await stop();
-    expect(last).toContain("\x1b[2m · aide 0");
+    // RL-62 REQ-62-8: the aide's state, no `aide N`.
+    expect(last).toContain("\x1b[2m · aide idle");
   });
 });
 
@@ -1526,10 +1527,11 @@ describe("RL-45 AC-10 header and notice", () => {
     await t.press("T");
     const idle = t.since();
     await stop();
-    expect(working).toMatch(/aide: working [34]s/);
-    expect(working).toContain("t ask aide · T aide · ? keys · q quit");
+    // RL-62: the aide line says it (the list's header does not while the line shows); no `t` on the hint line.
+    expect(working).toMatch(/aide working [34]s/);
+    expect(working).not.toContain("t ask aide");
     expect(down).toContain("aide down");
-    expect(idle).toContain("aide 0");
+    expect(idle).toContain("aide idle");
   });
 
   it("no aide: header and hints as before", async () => {
@@ -2061,7 +2063,8 @@ describe("RL-56 N opens a new Claude session", () => {
     await stop();
     expect(next).toHaveBeenCalledWith("s1");
     expect(text).toContain("no ready step");
-    expect(text).toContain("⏎ jump · N new · s say");
+    // RL-62 REQ-62-5: `n` is in `?`; the session line names ⏎ and s.
+    expect(text).toContain("⏎ jump · s say · i next");
   });
 
   it("test_RL56_initialStatus: initialStatus is the first status line", async () => {

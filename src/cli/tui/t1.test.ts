@@ -236,7 +236,10 @@ describe("RL-59 T1 keys: ? overlay, hint line, find, Esc alternatives", () => {
     const endedBeforeStop = ended;
     await s.stop();
     expect(shown).toContain("mesh test · KEYS");
-    for (const k of ["/ find", "⏎ jump", "s say", "a autopilot", "L labels", "n take the next ready step", "U restart", "x kill", "t ask the aide", "T the aide", "g goals", "p pulses", "m machines", "O offers", "N new session", "c settings", "r refresh", "Ctrl+R", "l log in", "q quit", "j k"]) expect(shown).toContain(k);
+    // RL-62 REQ-62-6/7: every key, the SUB-SESSIONS and DEBRIEFS sections too (the overlay scrolls: read it whole).
+    const all = keyLines(120).join("\n");
+    for (const k of ["/ find", "⏎ jump", "s say", "a autopilot", "L labels", "n take the next ready step", "U restart", "x kill", "t ask the aide", "T the aide", "g goals", "p pulses", "m machines", "O offers", "N new session", "c settings", "r refresh", "Ctrl+R", "l log in", "q quit", "j k"]) expect(all).toContain(k);
+    for (const k of ["/ find", "⏎ jump", "s say", "a autopilot", "L labels", "j k"]) expect(shown).toContain(k);
     expect(back).toContain("NAME");
     expect(back).not.toContain("KEYS");
     expect(esc).not.toContain("KEYS");
@@ -258,7 +261,9 @@ describe("RL-59 T1 keys: ? overlay, hint line, find, Esc alternatives", () => {
       expect(h.endsWith(HINT_TAIL)).toBe(true);
       if (w >= 40) expect(textLen(h)).toBeLessThanOrEqual(w);
     }
-    expect(hintLine(listHints({}), 100)).toContain("↑↓ j k move");
+    // RL-62 REQ-62-5/6: `j k` is only in `?`.
+    expect(hintLine(listHints({}), 100)).not.toContain("↑↓ j k move");
+    expect(keyLines(100).join("\n")).toContain("↑↓ j k move");
     expect(hintLine(listHints({ killKey: true }), 60)).toMatch(/^x kill · /);
   });
 
@@ -321,6 +326,38 @@ describe("RL-59 T1 CTX percent", () => {
 });
 
 describe("RL-59 T1 settings", () => {
+  it("test_RL62_REQ36_settings_preview_debriefs_subSessions: defaults, load, save, bad values, the c panel", () => {
+    expect(DEFAULT_SETTINGS).toMatchObject({ preview: "off", debriefs: "pane", subSessions: "open" });
+    const dir = mkdtempSync(join(tmpdir(), "mesh-rl62-"));
+    try {
+      expect(loadSettings(dir)).toMatchObject({ preview: "off", debriefs: "pane", subSessions: "open" });
+      writeFileSync(join(dir, "tui.json"), JSON.stringify({ escapeTimeHintShown: true, preview: "on", debriefs: "off", subSessions: "flat" }));
+      expect(loadSettings(dir)).toMatchObject({ preview: "on", debriefs: "off", subSessions: "flat" });
+      saveSettings(dir, { subSessions: "folded" });
+      const j = JSON.parse(readFileSync(join(dir, "tui.json"), "utf8")) as Record<string, unknown>;
+      expect(j).toMatchObject({ escapeTimeHintShown: true, preview: "on", debriefs: "off", subSessions: "folded" });
+      // Unknown values fall back to the defaults.
+      writeFileSync(join(dir, "tui.json"), JSON.stringify({ preview: "yes", debriefs: 1, subSessions: "tree" }));
+      expect(loadSettings(dir)).toMatchObject({ preview: "off", debriefs: "pane", subSessions: "open" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    // The c panel: one row each, after For you; → or Space cycles, saved like the others.
+    const p = { cursor: 6 };
+    expect(settingsKey(p, DEFAULT_SETTINGS, " ")).toEqual({ kind: "set", change: { preview: "on" } });
+    p.cursor = 7;
+    expect(settingsKey(p, DEFAULT_SETTINGS, " ")).toEqual({ kind: "set", change: { debriefs: "off" } });
+    p.cursor = 8;
+    expect(settingsKey(p, DEFAULT_SETTINGS, " ")).toEqual({ kind: "set", change: { subSessions: "folded" } });
+    expect(settingsKey(p, { ...DEFAULT_SETTINGS, subSessions: "flat" }, "\x1b[C")).toEqual({ kind: "set", change: { subSessions: "open" } });
+    expect(settingsKey(p, DEFAULT_SETTINGS, "\x1b[D")).toEqual({ kind: "set", change: { subSessions: "flat" } });
+    // j stops at the last row.
+    expect(settingsKey(p, DEFAULT_SETTINGS, "j")).toEqual({ kind: "none" });
+    expect(p.cursor).toBe(8);
+    const lines = renderSettings({ cursor: 6 }, DEFAULT_SETTINGS, { width: 120, height: 24, header: "mesh", color: false }).join("\n");
+    expect(lines).toMatch(/› Preview +off +on: a live preview/);
+  });
+
   it("test_RL59_T1_settings_save_keeps_other_keys", () => {
     const dir = mkdtempSync(join(tmpdir(), "mesh-t1-"));
     try {
@@ -374,7 +411,11 @@ describe("RL-59 T1 settings", () => {
     const p = { cursor: 0 };
     const lines = renderSettings(p, DEFAULT_SETTINGS, { width: 100, height: 20, header: "mesh", color: false, layoutNote: "note" });
     expect(lines).toHaveLength(20);
-    expect(lines.join("\n")).toContain("› Columns  name,repo,status,ctx,claude,age");
+    expect(lines.join("\n")).toMatch(/› Columns +name,repo,status,ctx,claude,age/);
+    // RL-62 REQ-62-36: Preview (off), Debriefs (pane), Sub-sessions (open).
+    expect(lines.join("\n")).toMatch(/ {2}Preview +off /);
+    expect(lines.join("\n")).toMatch(/ {2}Debriefs +pane /);
+    expect(lines.join("\n")).toMatch(/ {2}Sub-sessions +open /);
     expect(settingsKey(p, DEFAULT_SETTINGS, ENTER)).toEqual({ kind: "columns" });
     expect(settingsKey(p, DEFAULT_SETTINGS, "j")).toEqual({ kind: "none" });
     expect(p.cursor).toBe(1);

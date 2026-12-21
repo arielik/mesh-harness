@@ -1,6 +1,7 @@
 /**
- * RL-59 T1: the TUI settings (docs/analysis/2026-12-19-tui-redesign-v2.md section 4). Six are in the `c` panel
- * (columns, ctx, layout, aide, bell; RL-60 forYouAge); two are in the file only (`mouse`, `ctxWindow`). All live in
+ * RL-59 T1: the TUI settings (docs/analysis/2026-12-19-tui-redesign-v2.md section 4). Nine are in the `c` panel
+ * (columns, ctx, layout, aide, bell; RL-60 forYouAge; RL-62 preview, debriefs, subSessions); two are in the file
+ * only (`mouse`, `ctxWindow`). All live in
  * ~/.config/mesh/tui.json next to keys other code keeps there (the escape-time hint); a save keeps them.
  *
  * RL-59 T4 draws every `layout` (layouts.ts) and the `aide` line (aideline.ts); `bell` rings since RL-59 T2 (bell.ts).
@@ -27,6 +28,15 @@ export function forYouAgeMs(a: ForYouAge): number | undefined {
   return a === "all" ? undefined : Number(a.slice(0, -1)) * DAY_MS;
 }
 export type MouseMode = (typeof MOUSE_MODES)[number];
+/** RL-62 F4: the live preview of the selected session's pane (Detail); off by default. */
+export const PREVIEW_MODES = ["off", "on"] as const;
+export type PreviewMode = (typeof PREVIEW_MODES)[number];
+/** RL-62 F5: debriefs in their own pane at the bottom of the list, or none (the header still counts them; `O` lists them). */
+export const DEBRIEF_MODES = ["pane", "off"] as const;
+export type DebriefMode = (typeof DEBRIEF_MODES)[number];
+/** RL-62 F6: child sessions under their parent, unfolded (`open`) or folded at the start, or flat as in 0.1.82. */
+export const SUB_SESSION_MODES = ["open", "folded", "flat"] as const;
+export type SubSessionMode = (typeof SUB_SESSION_MODES)[number];
 
 export interface TuiSettings {
   columns: readonly ColumnKey[];
@@ -36,13 +46,19 @@ export interface TuiSettings {
   bell: BellMode;
   /** RL-60: FOR YOU items older than this fold into one row (`⏎` on it shows them for this run). */
   forYouAge: ForYouAge;
+  /** RL-62 REQ-62-10: the live preview in Detail (`off`: no region and no preview read). */
+  preview: PreviewMode;
+  /** RL-62 REQ-62-36: the DEBRIEFS pane. */
+  debriefs: DebriefMode;
+  /** RL-62 REQ-62-36: how child sessions show. */
+  subSessions: SubSessionMode;
   /** File only: SGR mouse reports (click selects, click again jumps, wheel scrolls). Off: a drag selects text. */
   mouse: MouseMode;
   /** File only: the context window per model, for a session the 200k / 1M rule gets wrong. */
   ctxWindow: Readonly<Record<string, number>>;
 }
 
-export const DEFAULT_SETTINGS: TuiSettings = { columns: DEFAULT_COLUMNS, ctx: "percent", layout: "auto", aide: "line", bell: "off", forYouAge: "7d", mouse: "off", ctxWindow: {} };
+export const DEFAULT_SETTINGS: TuiSettings = { columns: DEFAULT_COLUMNS, ctx: "percent", layout: "auto", aide: "line", bell: "off", forYouAge: "7d", preview: "off", debriefs: "pane", subSessions: "open", mouse: "off", ctxWindow: {} };
 
 function oneOf<T extends string>(values: readonly T[], v: unknown): T | undefined {
   return typeof v === "string" && (values as readonly string[]).includes(v) ? (v as T) : undefined;
@@ -82,13 +98,16 @@ export function loadSettings(configDir: string): TuiSettings {
     aide: oneOf(AIDE_MODES, j.aide) ?? DEFAULT_SETTINGS.aide,
     bell: oneOf(BELL_MODES, j.bell) ?? DEFAULT_SETTINGS.bell,
     forYouAge: oneOf(FOR_YOU_AGES, j.forYouAge) ?? DEFAULT_SETTINGS.forYouAge,
+    preview: oneOf(PREVIEW_MODES, j.preview) ?? DEFAULT_SETTINGS.preview,
+    debriefs: oneOf(DEBRIEF_MODES, j.debriefs) ?? DEFAULT_SETTINGS.debriefs,
+    subSessions: oneOf(SUB_SESSION_MODES, j.subSessions) ?? DEFAULT_SETTINGS.subSessions,
     mouse: oneOf(MOUSE_MODES, j.mouse) ?? DEFAULT_SETTINGS.mouse,
     ctxWindow: windows(j.ctxWindow),
   };
 }
 
 /** The settings the `c` panel changes; saved into tui.json, every other key of the file stays. */
-export type SavedSetting = Partial<Pick<TuiSettings, "ctx" | "layout" | "aide" | "bell" | "forYouAge" | "columns">>;
+export type SavedSetting = Partial<Pick<TuiSettings, "ctx" | "layout" | "aide" | "bell" | "forYouAge" | "preview" | "debriefs" | "subSessions" | "columns">>;
 
 export function saveSettings(configDir: string, s: SavedSetting): void {
   const p = tuiConfigPath(configDir);
@@ -105,22 +124,25 @@ export function layoutFor(flag: string | undefined, env: Record<string, string |
 // ---------------------------------------------------------------------------------------------
 // The `c` panel: one row per setting; ←/→ or Space change a value (saved at once), ⏎ on Columns opens the picker.
 
-export type SettingRow = "columns" | "ctx" | "layout" | "aide" | "bell" | "forYouAge";
-export const SETTING_ROWS: readonly SettingRow[] = ["columns", "ctx", "layout", "aide", "bell", "forYouAge"];
+export type SettingRow = "columns" | "ctx" | "layout" | "aide" | "bell" | "forYouAge" | "preview" | "debriefs" | "subSessions";
+export const SETTING_ROWS: readonly SettingRow[] = ["columns", "ctx", "layout", "aide", "bell", "forYouAge", "preview", "debriefs", "subSessions"];
 
 export interface SettingsPanel {
   cursor: number;
 }
 
-const CHOICES: Record<Exclude<SettingRow, "columns">, readonly string[]> = { ctx: CTX_MODES, layout: LAYOUTS, aide: AIDE_MODES, bell: BELL_MODES, forYouAge: FOR_YOU_AGES };
+const CHOICES: Record<Exclude<SettingRow, "columns">, readonly string[]> = { ctx: CTX_MODES, layout: LAYOUTS, aide: AIDE_MODES, bell: BELL_MODES, forYouAge: FOR_YOU_AGES, preview: PREVIEW_MODES, debriefs: DEBRIEF_MODES, subSessions: SUB_SESSION_MODES };
 
 export const SETTING_ABOUT: Record<SettingRow, string> = {
   columns: "the columns of the list (⏎ chooses)",
   ctx: "CTX in percent of the context window, or tokens",
   layout: "auto (detail from 180 columns, else list), list, band, detail · w: for this run",
-  aide: "line: the aide's answer or state above the hints (t asks in it) · off",
+  aide: "line: the aide's answer or state above the hints (t asks in it; hidden while the aide is stopped or down) · off",
   bell: "the terminal bell: when a session needs you (needs-you), or also a new FOR YOU item (for-you)",
   forYouAge: "FOR YOU items older than this fold into one row (⏎ on it shows them) · all: none fold",
+  preview: "on: a live preview of the selected session's pane in Detail · off: none, no pane is read",
+  debriefs: "pane: debriefs in their own pane at the bottom · off: no pane (the header counts them, O lists them)",
+  subSessions: "open: child sessions under their parent · folded: parents start folded (→ unfolds) · flat: no tree",
 };
 
 /** The value of a row as text. */

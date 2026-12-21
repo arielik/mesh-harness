@@ -396,7 +396,8 @@ describe("RL-60 FOR YOU age", () => {
     await sleep(60);
     const after = s.t.screen();
     await s.stop();
-    expect(before).toContain("4 for you (2 older)");
+    // RL-62 REQ-62-8: the header counts them; the FOR YOU head says how many are older.
+    expect(before).toContain("needs you (1) · for you (4) · offers (0)");
     expect(before).toContain("FOR YOU (4, 2 older)");
     expect(before).toContain("2 older · ⏎ shows them");
     expect(before).not.toContain("old lint run");
@@ -408,7 +409,7 @@ describe("RL-60 FOR YOU age", () => {
     expect(after).toContain("G4.debrief is overdue");
     expect(after).not.toContain("⏎ shows them");
     expect(after).toContain("showing 2 older items");
-    expect(after).toContain("4 for you (2 older)");
+    expect(after).toContain("needs you (1) · for you (4) · offers (0)");
   });
 
   it("test_RL60_age_setting_in_tui: all shows every item; changing For you in c folds again at once and saves", async () => {

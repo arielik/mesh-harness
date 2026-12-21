@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { textWidth } from "./columns.ts";
+import { forYouView } from "./render.ts";
 import { visibleWidth } from "./screen.ts";
 import { colorDepth, createTheme, GLYPHS, ICONS, MESH_NIGHT, ROLES, type IconName } from "./theme.ts";
 
@@ -89,10 +90,20 @@ describe("icons", () => {
     expect(t.icon("upkeep")).toBe("\x1b[38;5;149m▲\x1b[0m");
   });
 
+  it("test_RL62_REQ33_debrief_icon: ≡ in the accent role, = in ASCII; ? stays for hub questions", () => {
+    expect(ICONS.debrief).toEqual({ glyph: "≡", ascii: "=", role: "accent" });
+    expect(ICONS.question.glyph).toBe("?");
+    expect(createTheme({ TERM: "xterm-256color" }).icon("debrief")).toBe("\x1b[38;5;111m≡\x1b[0m");
+    expect(createTheme({ MESH_TUI_ASCII: "1", NO_COLOR: "1" }).icon("debrief")).toBe("=");
+    expect(forYouView({ key: "debrief:G1.debrief", kind: "debrief" }).icon).toBe("debrief");
+    expect(forYouView({ key: "attention:G1.debrief", kind: "debrief_overdue" }).icon).toBe("debrief");
+    expect(forYouView({ key: "q:7", kind: "question" }).icon).toBe("question");
+  });
+
   it("are ASCII under MESH_TUI_ASCII=1, rules and dividers too", () => {
     const t = createTheme({ MESH_TUI_ASCII: "1", NO_COLOR: "1" });
     expect(t.ascii).toBe(true);
-    expect((Object.keys(ICONS) as IconName[]).map((n) => t.icon(n)).join("")).toBe("*~.vo+#x^?>>");
+    expect((Object.keys(ICONS) as IconName[]).map((n) => t.icon(n)).join("")).toBe("*~.vo+#x^?>=>");
     for (const s of (Object.keys(ICONS) as IconName[]).map((n) => t.icon(n))) expect(s).toMatch(/^[\x20-\x7e]$/);
     expect(t.rule(4)).toBe("----");
     expect(t.glyph("divider")).toBe("|");

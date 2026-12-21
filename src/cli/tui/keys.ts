@@ -220,6 +220,14 @@ export function escapeTimeText(ms: number): string {
   return `tmux escape-time is ${ms} ms: Esc waits that long in tmux; add \`${ESCAPE_TIME_FIX}\` to ~/.tmux.conf (and run tmux ${ESCAPE_TIME_FIX})`;
 }
 
+/** RL-62 REQ-62-32: the TUI's short form, shown in the notice slot (the full text stays in `mesh doctor`). */
+export function escapeTimeNotice(ms: number): string {
+  return `tmux escape-time is ${ms} ms: Esc is slow · mesh doctor shows the fix`;
+}
+
+/** RL-62 REQ-62-32: how long the TUI shows the escape-time notice. */
+export const ESCAPE_NOTICE_MS = 20_000;
+
 /** The key in tui.json that records that the TUI showed the hint. */
 export const ESCAPE_HINT_KEY = "escapeTimeHintShown";
 
@@ -243,7 +251,7 @@ export async function escapeTimeHint(opts: { configDir: string; runner: TmuxRunn
   const ms = await tmuxEscapeTime(opts.runner);
   if (ms === undefined || ms <= ESCAPE_TIME_MAX_MS) return undefined;
   return {
-    text: escapeTimeText(ms),
+    text: escapeTimeNotice(ms),
     markShown() {
       const p = join(opts.configDir, "tui.json");
       try {

@@ -429,9 +429,10 @@ describe("RL-59 T2 i: the next thing that waits on you", () => {
     const text = keyLines(120).join("\n");
     expect(text).toMatch(/i next thing that waits on you/);
     expect(text).toMatch(/z mark this row read · Z mark every row read/);
+    // RL-62 REQ-62-5: `i next` on the hint line; `z` on a session only in `?`.
     const hints = listHints({}).map((h) => h.t);
-    expect(hints).toContain("i next waiting");
-    expect(hints).toContain("z read");
+    expect(hints).toContain("i next");
+    expect(hints).not.toContain("z read");
   });
 });
 
