@@ -54,6 +54,8 @@ const ProviderConfig = z.discriminatedUnion("kind", [
     groups_claim: z.string().optional(),
     group_normalize: z.array(z.enum(["strip_domain", "lowercase"])).optional(),
     allow_insecure: z.boolean().optional(),
+    /** false: do not offer the device flow (the client may not use it). */
+    device: z.boolean().optional(),
     roles,
   }),
 ]);
@@ -189,6 +191,7 @@ export function buildHubConfig(raw: unknown, opts: { baseDir: string; env: Recor
           groupsClaim: p.groups_claim ?? preset?.groupsClaim ?? "groups",
           groupNormalize: p.group_normalize ?? preset?.groupNormalize ?? [],
           allowInsecure: p.allow_insecure,
+          device: p.device,
         }),
       );
     }

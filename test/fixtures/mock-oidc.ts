@@ -19,6 +19,8 @@ export class MockOidc {
   /** Put groups in userinfo only (not in the ID token). */
   groupsInUserinfo = false;
   device = true;
+  /** Answer device authorization requests as Keycloak does for a client without the grant. */
+  deviceRefused = false;
   /** Device-code token requests seen (pacing tests). */
   deviceTokenRequests = 0;
   /** Answer the next device-code token request with slow_down. */
@@ -124,6 +126,7 @@ export class MockOidc {
         return { status: 302, body: "", headers: { location: to.href } };
       }
       case "/device": {
+        if (this.deviceRefused) return { status: 400, body: { error: "unauthorized_client", error_description: "Client is not allowed to initiate OAuth 2.0 Device Authorization Grant." } };
         const deviceCode = b64(randomBytes(16));
         const userCode = b64(randomBytes(3)).toUpperCase();
         this.devices.set(deviceCode, { userCode, approved: false, clientId: form.get("client_id") ?? "" });

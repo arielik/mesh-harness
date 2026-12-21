@@ -38,6 +38,8 @@ auth:
 
 Roles come from provider groups (`roles:` mappings) and `bootstrap_admins`.
 
+**The device flow.** An `oidc` provider offers the device flow (`mesh login --device`) when the issuer's discovery lists a device endpoint. Some issuers list it for every client: in Keycloak the endpoint is realm-wide, but a client may use the grant only with *OAuth 2.0 Device Authorization Grant* turned on. For such a client, set `device: false` on the provider: `/auth/providers` then lists only `redirect`, and `POST /auth/<id>/device` answers 400. Without it, the first device login the issuer refuses answers 400 with the issuer's error (for example `unauthorized_client`), and the provider stops listing `device` until the hub restarts. The browser login with a pasted code works over SSH, so most teams do not need the device flow.
+
 **Tokens.**
 - Device tokens (CLI and daemon) and web sessions expire as configured.
 - `mesh hub revoke --user alice` or `--machine m-…` revokes them.
