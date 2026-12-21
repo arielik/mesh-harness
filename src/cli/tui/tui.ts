@@ -11,7 +11,7 @@ import { NOTHING_WAITS, waiting, type ForYouInput, type WaitingEntry } from "../
 import type { Invalidation, LocalEvent } from "../../protocol/local-events.ts";
 import { BEL, BellWatch } from "./bell.ts";
 import { LoginCancelled } from "../login.ts";
-import { listFolders, startCommandSession, startFolderSession } from "../new-session.ts";
+import { listFolders, startDebriefSession, startFolderSession } from "../new-session.ts";
 import { refusalText, restartRefusal, restartSession } from "../restart.ts";
 import { selfArgv } from "../reexec.ts";
 import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type EmptyMemo, type Picker } from "./columns.ts";
@@ -187,8 +187,8 @@ export interface TuiOptions {
   events?: EventsOptions | false | undefined;
   /** RL-60: brings a session to the front (`jump` above); tests inject a fake. */
   jump?: typeof jump | undefined;
-  /** RL-62 REQ-62-18: runs `mesh debrief <step>` in a new tmux session (the N path); tests inject a fake. */
-  startCommand?: typeof startCommandSession | undefined;
+  /** RL-62 REQ-62-18: starts a debrief in a new tmux session `debrief-<rand4>` with Claude in it; tests inject a fake. */
+  startCommand?: typeof startDebriefSession | undefined;
   /** RL-62 REQ-62-18: the argv that runs this mesh (default: this process's node and script). */
   meshArgv?: readonly string[] | undefined;
 }
@@ -1916,8 +1916,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       }
     };
     /**
-     * RL-62 REQ-62-18: `y` inside an opened debrief: `mesh debrief <step>` in a new tmux session (the N path), then the
-     * client switches to it. Outside tmux the status shows the command to run. Review r1 S-2: `mesh debrief <step>
+     * RL-62 REQ-62-18: `y` inside an opened debrief: `mesh debrief <step> --session debrief-<rand4> --no-tui --no-bind`
+     * makes a new tmux session with the Claude debrief session in it (startDebriefSession), then the client switches
+     * to it. Outside tmux the status shows the command to run. Review r1 S-2: `mesh debrief <step>
      * --check` runs first, here; a refusal (not yours, not ready, hub error) goes to the status line and no window
      * opens, and its warnings (pre-read not marked, skill out of date) follow the "started" status.
      */
@@ -1944,12 +1945,12 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       const warnings = said.filter((l) => l.startsWith("warning:")).map((l) => l.slice("warning:".length).trim());
       const warned = warnings.length ? ` · warning: ${warnings.join("; ")}` : "";
       try {
-        const start = opts.startCommand ?? startCommandSession;
-        const r = await start({ slug: "debrief", dir: opts.home ?? opts.cwd ?? process.cwd(), argv: [...self, "debrief", step], server, env: opts.env, ...(opts.runner ? { runner: opts.runner } : {}) });
+        const start = opts.startCommand ?? startDebriefSession;
+        const r = await start({ step, self, cwd: opts.cwd ?? process.cwd(), server, env: opts.env, ...(opts.runner ? { runner: opts.runner } : {}) });
         const j = await jumpToPane(r.pane, tmux);
         status = (j.ok ? `started mesh debrief ${step} in ${r.session}${opts.env.MESH_TUI_TMUX === "1" ? "; prefix + m comes back" : ""}` : `started mesh debrief ${step} in ${r.session}; could not switch to it (tmux: ${cleanLine(j.error)}); attach with: tmux attach -t ${r.session}`) + warned;
       } catch (e) {
-        status = `could not start mesh debrief ${step}: ${daemonErrorText(e)}; run it yourself: mesh debrief ${step}`;
+        status = `could not start mesh debrief ${step}: ${cleanLine(e instanceof Error ? e.message : String(e))}; run it yourself: mesh debrief ${step}`;
       }
       draw();
     };

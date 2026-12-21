@@ -779,7 +779,13 @@ same rule and path, or the same rule and symbol in another file). **Mark as read
 
 **Running it.** `mesh debrief <step>` checks that you are the assignee and the step is ready (or
 yours already), warns when you have not marked the pre-read or the `mesh-debrief` skill is missing,
-then runs `mesh run <repo> --step <step>` with a prompt that names the skill. The `mesh-debrief`
+then runs `mesh run <repo> --step <step>` with a prompt that names the skill. It picks the checkout
+of the step's repo as the daemon does for a run (the `checkouts` map of `daemon.json`, then a main
+checkout, then the least depth, then the newest HEAD), so a second clone or worktree with the same
+folder name does not stop it. In the terminal UI, `y` inside an opened debrief runs
+`mesh debrief <step> --session debrief-<random> --no-tui --no-bind`: the new tmux session
+`debrief-<random>` has the Claude debrief session as its only window, and the UI switches you to it.
+When that session ends, tmux moves you to another session (`detach-on-destroy off`). The `mesh-debrief`
 skill (installed by `mesh setup`) has the session call `mesh_context` (its `debrief items` input
 lists the items most severe first, with evidence locations and near-matches; the report is another
 input, both fenced as untrusted data), show each item with its evidence read from the repo, ask the
