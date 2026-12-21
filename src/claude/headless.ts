@@ -37,7 +37,8 @@ export interface HeadlessRunner {
    * and leftover members of the group (e.g. a background process the run started) keep running.
    */
   reapGroup?(pid: number, runId: string): Promise<void>;
-  git(cwd: string, args: readonly string[]): Promise<RunResult>;
+  /** RL-65: `o.env` is added to the daemon's environment; `o.timeoutMs` replaces the default 120 s limit. */
+  git(cwd: string, args: readonly string[], o?: { env?: Record<string, string>; timeoutMs?: number }): Promise<RunResult>;
 }
 
 /** The waiter, run as `node -e WAITER '<json spec>'`. */
@@ -208,7 +209,7 @@ export const processRunner: HeadlessRunner = {
     signalAll(runGroupMembers(pid, runId), "SIGKILL");
   },
 
-  git(cwd, args) {
-    return run("git", args, { cwd, timeoutMs: 120_000 });
+  git(cwd, args, o) {
+    return run("git", args, { cwd, timeoutMs: o?.timeoutMs ?? 120_000, ...(o?.env ? { env: o.env } : {}) });
   },
 };

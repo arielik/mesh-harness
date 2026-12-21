@@ -205,3 +205,101 @@ export function periodMs(when: PulseWhen, from: number): number | undefined {
 export function scheduleText(when: PulseWhen): string {
   return "every" in when ? `every ${when.every}` : `cron "${when.cron}" ${when.tz}`;
 }
+
+// ---------- RL-65 Part C: spread pulse slots ----------
+
+/** RL-65: what the spread reads of a pulse. */
+export interface SpreadPulse {
+  id: string;
+  when: PulseWhen;
+  windowMs: number;
+  enabled: boolean;
+  deletedAt?: number | undefined;
+}
+
+/** A shifted slot: its instant and the offset from its base slot time. */
+export interface SpreadSlot {
+  at: number;
+  spreadMs: number;
+}
+
+const SPREAD_STEP_MS = 5 * MIN;
+const SPREAD_RANKS = 12;
+/** The largest offset: (12 - 1) × 5 min. */
+export const SPREAD_MAX_MS = (SPREAD_RANKS - 1) * SPREAD_STEP_MS;
+/** A pulse whose next base slot is sooner than this after T is never spread at T. */
+const SPREAD_GAP_MS = HOUR;
+
+const pulseNumber = (id: string): number => {
+  const m = /(\d+)$/.exec(id);
+  return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
+};
+const byPulseId = (a: string, b: string): number => pulseNumber(a) - pulseNumber(b) || (a < b ? -1 : a > b ? 1 : 0);
+
+/** RL-65 REQ-PS-2: `q` has the base slot time `t` and its next base slot is at least 1 hour later. */
+function spreadMember(q: SpreadPulse, t: number): boolean {
+  if (nextSlot(q.when, t - 1) !== t) return false;
+  const next = nextSlot(q.when, t);
+  return next === undefined || next - t >= SPREAD_GAP_MS;
+}
+
+/**
+ * RL-65 REQ-PS-1: the offset of `p` at its base slot time `t`: `(k mod 12) × 5 min` for its rank `k`
+ * (numeric pulse id order) in the spread group of `t` (the enabled, not deleted pulses of `pulses`,
+ * and `p` itself), capped at half its window rounded down to a whole minute; 0 outside a group.
+ */
+export function spreadOffset(p: SpreadPulse, pulses: readonly SpreadPulse[], t: number): number {
+  if (!spreadMember(p, t)) return 0;
+  let k = 0;
+  for (const q of pulses) {
+    if (q.id === p.id || !q.enabled || q.deletedAt !== undefined) continue;
+    if (byPulseId(q.id, p.id) < 0 && spreadMember(q, t)) k++;
+  }
+  const cap = Math.floor(p.windowMs / 2 / MIN) * MIN;
+  return Math.min((k % SPREAD_RANKS) * SPREAD_STEP_MS, cap);
+}
+
+/** The earliest shifted slot after `after`, over the base slot times after `after` − 55 min. */
+function shiftedAfter(p: SpreadPulse, pulses: readonly SpreadPulse[], after: number): SpreadSlot | undefined {
+  let best: SpreadSlot | undefined;
+  let t = nextSlot(p.when, after - SPREAD_MAX_MS - 1);
+  while (t !== undefined && (best === undefined || t < best.at)) {
+    const spreadMs = spreadOffset(p, pulses, t);
+    if (t + spreadMs > after && (best === undefined || t + spreadMs < best.at)) best = { at: t + spreadMs, spreadMs };
+    t = nextSlot(p.when, t);
+  }
+  return best;
+}
+
+/** RL-65 REQ-PS-6: the first shifted slot instant of `p` after `after` (ms), or undefined. */
+export function nextSpreadSlot(p: SpreadPulse, pulses: readonly SpreadPulse[], after: number): number | undefined {
+  return shiftedAfter(p, pulses, after)?.at;
+}
+
+/** The offset of a stored shifted instant (the base slot time it was shifted from), else 0. */
+function offsetOf(p: SpreadPulse, pulses: readonly SpreadPulse[], at: number): number {
+  const s = shiftedAfter(p, pulses, at - 1);
+  return s?.at === at ? s.spreadMs : 0;
+}
+
+/**
+ * RL-65 REQ-PS-5, REQ-PS-6: the due shifted slots `from ≤ at ≤ now`, the latest `keep` of them,
+ * ascending. `from` (the stored `nextAt`) is always the first; the rest follow by `nextSpreadSlot`.
+ */
+export function dueSpreadSlots(p: SpreadPulse, pulses: readonly SpreadPulse[], from: number, now: number, keep = 11): SpreadSlot[] {
+  const out: SpreadSlot[] = [];
+  if (from > now) return out;
+  out.push({ at: from, spreadMs: offsetOf(p, pulses, from) });
+  let cur = from;
+  if ("every" in p.when) {
+    // A long gap: only the latest `keep` slots are kept, so start near the end.
+    const period = parseDurationSpec(p.when.every);
+    const start = now - (keep + 1) * period - SPREAD_MAX_MS;
+    if (start > cur) cur = start;
+  }
+  for (let s = shiftedAfter(p, pulses, cur); s !== undefined && s.at <= now; s = shiftedAfter(p, pulses, s.at)) {
+    out.push(s);
+    if (out.length > keep) out.shift();
+  }
+  return out;
+}

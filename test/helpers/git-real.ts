@@ -1,7 +1,9 @@
 // RL-52 real git repos for tests, in temporary folders only: a bare origin with commits at fixed
 // committer dates, clones and worktrees of it, remote-tracking refs moved with `update-ref`, and the
-// origin URL set to `https://example.org/team/<name>.git` so the repo id is not `local/...`. No
-// test that uses this runs `git fetch`, and none reads or writes under the person's folders.
+// origin URL set to `https://example.org/team/<name>.git` so the repo id is not `local/...`. RL-65: the
+// daemon fetches a checkout before a headless run; a clone refuses the https transport, so such a fetch
+// fails at once and never reaches the network (a test that wants a fetch maps the URL to the local origin
+// with `url.<origin>.insteadOf`). No test reads or writes under the person's folders.
 
 import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -76,6 +78,7 @@ export function cloneTo(origin: string, dest: string, name: string, at?: string)
   execFileSync("git", ["clone", "-q", origin, dest], { env: GIT_ENV, stdio: ["ignore", "pipe", "pipe"] });
   if (at) g(dest, ["reset", "-q", "--hard", at]);
   g(dest, ["remote", "set-url", "origin", `https://example.org/team/${name}.git`]);
+  g(dest, ["config", "protocol.https.allow", "never"]);
   return dest;
 }
 

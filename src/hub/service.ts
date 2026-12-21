@@ -89,6 +89,8 @@ import {
   instantiate,
   manualSlot,
   nextSlot,
+  nextSpreadSlot,
+  dueSpreadSlots,
   parseCron,
   parseDurationSpec,
   periodMs,
@@ -308,7 +310,7 @@ import { AGENT_NAME_RE, ALL_TOPIC, TargetRepo, CATALOG_REPO_MAX, HEADLESS_DEFAUL
 import { FIGURE_EVENTS, goalCard, rollup, stepWindow, turnsSinceCommit } from "../core/efficiency.ts";
 import { AlertWebhook, type AlertItem, type AlertWebhookResult } from "../protocol/index.ts";
 import { attentionAct, attentionKey, gateRejectCommand } from "../protocol/index.ts";
-import { HubStore, type AlertEpisodeRow, type EventRow, type FleetPauseRow, type HubSession, type MachineRow, type NewEvent, type StoredProfile, type UserRow } from "../store/index.ts";
+import { HubStore, type AlertEpisodeRow, type EventRow, type FleetPauseRow, type HubSession, type MachineRow, type MachineUsageLimit, type NewEvent, type StoredProfile, type UserRow } from "../store/index.ts";
 import { LocalHintBus, type HintBus } from "./bus.ts";
 import type { HubConfig } from "./config.ts";
 
@@ -1096,6 +1098,8 @@ export class HubService {
     const guard = await this.headlessGuard(s, machine, goal);
     if (!guard.ok) return;
     if (s.policy?.mode === "headless" && (await this.holdForPause([s.id]))) return;
+    // RL-65 REQ-UH-7: no headless stick offer to a machine under a usage hold; the step waits in its held list.
+    if (s.policy?.mode === "headless" && (await this.holdForUsage(machine, s.id))) return;
     const byMachine = stick.byMachine ? await this.store.getMachine(stick.byMachine) : undefined;
     await this.offerStep(s, { machine, session }, { userId: stick.by, sid: stick.bySid, machine: byMachine }, { stick: true, goal, snapshot: guard.snapshot });
   }
@@ -1174,6 +1178,9 @@ export class HubService {
       // RL-24: no headless offer while the fleet is paused.
       const paused = step.policy?.mode === "headless" || run !== undefined ? await this.store.getFleetPause() : undefined;
       if (paused) throw HubService.fleetPaused(paused);
+      // RL-65 REQ-UH-7: no headless run is assigned to a machine under a usage hold.
+      const limited = step.policy?.mode === "headless" || run !== undefined ? this.usageHoldOf(target.machine) : undefined;
+      if (limited) throw this.usageLimitedError(target.machine, limited);
       const caller = await this.callerMachine(actor, req.sid);
       this.refuseForeign(caller, req.sid);
       const by = { userId: actor.userId, sid: req.sid, machine: caller.machine, via: actor.via, proposedBy: actor.proposedBy };
@@ -1490,13 +1497,28 @@ export class HubService {
   async runReport(
     actor: Actor,
     id: string,
-    b: { state: "started" | "finished"; runId: string; round?: number | undefined; telemetry?: RunTelemetry | undefined; branch?: string | undefined; commit?: string | undefined },
+    b: {
+      state: "started" | "finished";
+      runId: string;
+      round?: number | undefined;
+      telemetry?: RunTelemetry | undefined;
+      branch?: string | undefined;
+      commit?: string | undefined;
+      usageLimit?: { resetsAt: number; held: boolean } | undefined;
+    },
   ): Promise<Step> {
     // RL-13: a commit belongs to a round, set by the report of a finished run.
     if (b.commit !== undefined && (b.state !== "finished" || b.round === undefined)) throw new HubError(400, "commit needs a finished report with a round");
+    // RL-65 REQ-UH-10: a usage limit comes with the finished report only.
+    if (b.usageLimit !== undefined && b.state !== "finished") throw new HubError(400, "usageLimit needs a finished report");
     return await this.goalTx(async () => {
       const step = await this.stepOr404(id);
       const admin = actor.roles.includes("admin");
+      if (b.usageLimit !== undefined) {
+        // RL-65 REQ-UH-10: only the run's machine reports its usage limit.
+        const rec = await this.store.currentRunRecord(step.id);
+        if (!rec || rec.runId !== b.runId || rec.machine === null || rec.machine !== actor.machineId) throw new HubError(403, `${b.runId}: only the run's machine reports its usage limit`);
+      }
       if (b.state === "started") {
         if (step.state !== "claimed" && step.state !== "paused") throw new HubError(409, `${step.id} is ${step.state}; only a held step starts a run`);
         if (step.holderUser !== actor.userId && !admin) throw new HubError(403, `${step.id} is held by ${step.holderUser}`);
@@ -1547,8 +1569,121 @@ export class HubService {
         step: step.id,
         payload: { runId: b.runId, ...(b.round !== undefined ? { round: b.round } : {}), ...(b.branch ? { branch: b.branch } : {}), ...(b.commit ? { commit: b.commit } : {}), ...(b.telemetry ?? {}) },
       });
+      if (b.usageLimit !== undefined && actor.machineId) out = await this.usageLimited(actor, out, b.runId, b.round, b.usageLimit);
       return out;
     });
+  }
+
+  // ---------- usage hold (RL-65 Part B) ----------
+
+  /** RL-65: the machine's usage hold, when it is in force. */
+  private usageHoldOf(m: MachineRow | undefined, now = this.now()): MachineUsageLimit | undefined {
+    return m?.usageLimit !== undefined && m.usageLimit.until > now ? m.usageLimit : undefined;
+  }
+
+  /** RL-65 REQ-UH-7: the 409 of a headless assign to a machine under a usage hold. */
+  private usageLimitedError(m: MachineRow, hold: MachineUsageLimit): HubError {
+    return refuse(409, "usage-limited", `${machineName(m)} is held by a Claude usage limit until ${new Date(hold.until).toISOString()}`);
+  }
+
+  /** RL-65 (inside `goalTx`): add a step to the held list of a machine's usage hold; false when no hold is in force. */
+  private async holdForUsage(m: MachineRow, stepId: string): Promise<boolean> {
+    const hold = this.usageHoldOf(m);
+    if (!hold) return false;
+    if (!hold.held.includes(stepId)) await this.store.setMachineUsageLimit(m.id, { ...hold, held: [...hold.held, stepId] });
+    return true;
+  }
+
+  /**
+   * RL-65 REQ-UH-5, REQ-UH-6 (inside `goalTx`): a finished run of this machine hit the Claude usage limit.
+   * Set or extend the machine's hold; with `held`, give the step back (ready, no holder, offer withdrawn,
+   * `usageHold`), without a round or a failure.
+   */
+  private async usageLimited(actor: Actor, step: Step, runId: string, round: number | undefined, u: { resetsAt: number; held: boolean }): Promise<Step> {
+    const machineId = actor.machineId as string;
+    const now = this.now();
+    const until = Math.min(u.resetsAt * 1000, now + 7 * DAY_MS);
+    let machine = await this.store.getMachine(machineId);
+    if (!machine) return step;
+    if (until > now) {
+      const cur = this.usageHoldOf(machine, now);
+      const next: MachineUsageLimit = cur ? { ...cur, until: Math.max(cur.until, until) } : { until, since: now, runId, held: [] };
+      if (!cur || next.until !== cur.until) {
+        await this.store.setMachineUsageLimit(machineId, next);
+        await this.emit({ type: "machine.usage_limited", user: actor.userId, goal: step.goal, step: step.id, payload: { machine: machineId, until: next.until, runId, step: step.id } });
+        machine = { ...machine, usageLimit: next };
+      }
+    }
+    const s = (await this.store.getStep(step.id)) ?? step;
+    const offer = s.offer;
+    // The run's own session (a `print` session of this machine) may hold the step; no other session.
+    const holder = s.holderSid !== undefined ? await this.store.getSession(s.holderSid) : undefined;
+    const runHolder = s.holderSid === undefined || (holder?.machineId === machineId && holder.session.kind === "print");
+    const ours = u.held && round === undefined && s.state === "claimed" && s.holderMachine === machineId && runHolder && offer?.state === "accepted" && offer.to.machine === machineId;
+    if (!ours) return s;
+    const hold = this.usageHoldOf(machine, now);
+    const next: Step = { ...s, state: "ready", offer: { ...offer, state: "withdrawn", decidedAt: now }, updatedAt: now };
+    for (const k of ["holderUser", "holderSid", "holderMachine", "claimedAt", "pausedAt"] as const) delete next[k];
+    if (hold) next.usageHold = { machine: machineId, until: hold.until, runId };
+    else delete next.usageHold;
+    await this.saveStepFrom(next, s);
+    await this.emit({ type: "step.offer_withdrawn", user: actor.userId, goal: s.goal, step: s.id, payload: { machine: machineId, reason: "usage limit" } });
+    const goal = await this.store.getGoal(s.goal);
+    if (!hold) {
+      if (goal) await this.emitReady(goal.id, s.id);
+      return (await this.store.getStep(s.id)) ?? next;
+    }
+    await this.store.addNote({ step: s.id, user: actor.userId, text: `Held: Claude usage limit on ${machineName(machine)} until ${new Date(hold.until).toISOString()}; it is offered again after that`, at: now });
+    await this.emit({ type: "step.noted", user: actor.userId, goal: s.goal, step: s.id });
+    await this.emit({ type: "run.usage_held", user: actor.userId, goal: s.goal, step: s.id, payload: { runId, machine: machineId, until: hold.until } });
+    await this.holdForUsage(machine, s.id);
+    // A pulse slot whose run step is held is pending again (its window can still run out).
+    if (goal?.refs?.pulse !== undefined && goal.refs.slot !== undefined && (await this.runStepOf(goal)) === s.id) {
+      const slot = await this.store.getSlot(goal.refs.pulse, goal.refs.slot);
+      if (slot?.state === "fired" && slot.startedAt !== undefined) {
+        const { startedAt: _st, ...rest } = slot;
+        await this.store.saveSlot(rest);
+      }
+    }
+    return next;
+  }
+
+  /**
+   * RL-65 REQ-UH-8 (tick, one transaction per machine): end each usage hold whose time has come: clear it,
+   * remove `usageHold` from its held steps, offer again by stick each one still ready in an open goal (not a
+   * pulse goal's run step: the slot's next attempt offers it), and emit `machine.usage_resumed`.
+   */
+  private async usageHoldTick(now: number): Promise<void> {
+    for (const seen of await this.store.listMachines()) {
+      if (seen.usageLimit === undefined || seen.usageLimit.until > now) continue;
+      try {
+        await this.goalTx(async () => {
+          const m = await this.store.getMachine(seen.id);
+          const hold = m?.usageLimit;
+          if (!m || !hold || hold.until > now) return;
+          await this.store.setMachineUsageLimit(m.id, undefined);
+          let offered = 0;
+          for (const id of hold.held) {
+            let s = await this.store.getStep(id);
+            if (!s) continue;
+            if (s.usageHold !== undefined) {
+              const { usageHold: _u, ...rest } = s;
+              const cleared: Step = { ...rest, updatedAt: now };
+              await this.saveStepFrom(cleared, s);
+              s = cleared;
+            }
+            const goal = await this.store.getGoal(s.goal);
+            if (s.state !== "ready" || !goal?.stick || goal.state === "done" || goal.state === "dropped") continue;
+            if (goal.refs?.pulse !== undefined && (await this.runStepOf(goal)) === s.id) continue;
+            await this.stickOffer(goal, s);
+            if ((await this.store.getStep(s.id))?.offer?.state === "offered") offered++;
+          }
+          await this.emit({ type: "machine.usage_resumed", payload: { machine: m.id, held: offered } });
+        });
+      } catch (e) {
+        process.stderr.write(`hub tick failed: ${errorText(e)}\n`);
+      }
+    }
   }
 
   /** RL-54: `POST /v1/steps/:id/activity`: the run's machine pushes activity entries of the step's current run. */
@@ -3258,6 +3393,7 @@ export class HubService {
           lastSeen: m.lastSeen,
           headless: m.headless === true,
           repos: (m.repos ?? []).map((r) => r.name),
+          ...(this.usageHoldOf(m, now) ? { usageLimit: { until: (m.usageLimit as MachineUsageLimit).until, since: (m.usageLimit as MachineUsageLimit).since } } : {}),
         });
       }
       out.sort((a, b) => Number(b.online) - Number(a.online) || cmp(a.owner, b.owner) || cmp(a.name, b.name));
@@ -4968,6 +5104,7 @@ export class HubService {
         labels: m.labels ?? [],
         ...(m.accept ? { accept: m.accept } : {}),
         ...(holder?.id === m.id && m.aide ? { aide: { since: m.aide.since } } : {}),
+        ...(this.usageHoldOf(m, now) ? { usageLimit: { until: (m.usageLimit as MachineUsageLimit).until, since: (m.usageLimit as MachineUsageLimit).since } } : {}),
         current: m.id === viewer.machineId,
         sessions: sessions
           .filter((hs) => hs.machineId === m.id)
@@ -5242,8 +5379,7 @@ export class HubService {
       // RL-5 (R-6): roster keys pinned when the pulse is saved.
       const { agents } = await this.pinAgents(plan.steps);
       const t = HubService.timings(when, body.window, body.maxGoalAge, now);
-      const nextAt = body.enabled ? nextSlot(when, now) : undefined;
-      const p = await this.store.createPulse({
+      const created = await this.store.createPulse({
         owner: actor.userId,
         title: body.title ?? `${body.preset.name} on ${repoName(body.params.repo as string)}`,
         when,
@@ -5260,11 +5396,15 @@ export class HubService {
         maxGoalAgeMs: t.maxGoalAgeMs,
         missed: body.missed,
         enabled: body.enabled,
-        ...(nextAt !== undefined ? { nextAt } : {}),
+        ...(body.skipUndebriefed !== undefined ? { skipUndebriefed: body.skipUndebriefed } : {}),
         version: 1,
         createdAt: now,
         updatedAt: now,
       });
+      // RL-65 REQ-PS-6: the spread ranks by pulse id, so `nextAt` is set once the id is known.
+      const nextAt = created.enabled ? nextSpreadSlot(created, await this.store.listPulses(), now) : undefined;
+      const p: Pulse = nextAt !== undefined ? { ...created, nextAt } : created;
+      if (nextAt !== undefined) await this.store.savePulse(p);
       await this.emit({ type: "pulse.created", user: actor.userId, payload: { pulse: p.id, title: p.title, preset: p.preset.name, sha256: p.preset.sha256, schedule: scheduleText(p.when), ...pinsOf(p), ...viaOf(actor) } });
       return { view: await this.pulseView(p), pulse: p };
     });
@@ -5363,9 +5503,7 @@ export class HubService {
       if (body.topics !== undefined) next.topics = await this.knownTopics(body.topics);
       if (body.when !== undefined) {
         const { nextAt: _old, ...rest } = next;
-        const when = this.scheduleOf(body.when, now);
-        const at = next.enabled ? nextSlot(when, now) : undefined;
-        next = { ...rest, when, ...(at !== undefined ? { nextAt: at } : {}) };
+        next = { ...rest, when: this.scheduleOf(body.when, now) };
       }
       if (body.title !== undefined) next.title = body.title;
       if (body.target !== undefined) next.target = body.target;
@@ -5373,9 +5511,14 @@ export class HubService {
       if (body.missed !== undefined) next.missed = body.missed;
       if (body.window !== undefined) next.window = body.window;
       if (body.maxGoalAge !== undefined) next.maxGoalAge = body.maxGoalAge;
+      if (body.skipUndebriefed !== undefined) next.skipUndebriefed = body.skipUndebriefed;
       await this.checkTargetForPerson(actor, next.target);
       const t = HubService.timings(next.when, next.window, next.maxGoalAge, now);
       next = { ...next, windowMs: t.windowMs, maxGoalAgeMs: t.maxGoalAgeMs, updatedAt: now };
+      if (body.when !== undefined && next.enabled) {
+        const at = nextSpreadSlot(next, await this.store.listPulses(), now);
+        if (at !== undefined) next.nextAt = at;
+      }
       await this.store.savePulse(next);
       await this.emit({ type: "pulse.updated", user: actor.userId, payload: {
           pulse: p.id,
@@ -5413,8 +5556,9 @@ export class HubService {
       if (p.enabled) throw new HubError(409, `pulse ${p.id} is not paused`);
       const now = this.now();
       const { pausedReason: _r, nextAt: _n, ...rest } = p;
-      const at = nextSlot(p.when, now);
-      const next: Pulse = { ...rest, enabled: true, ...(at !== undefined ? { nextAt: at } : {}), updatedAt: now };
+      const on: Pulse = { ...rest, enabled: true, updatedAt: now };
+      const at = nextSpreadSlot(on, await this.store.listPulses(), now);
+      const next: Pulse = { ...on, ...(at !== undefined ? { nextAt: at } : {}) };
       await this.store.savePulse(next);
       await this.emit({ type: "pulse.resumed", user: actor.userId, payload: { pulse: p.id, ...viaOf(actor), ...markOf(actor) } });
       return await this.pulseView(next);
@@ -7275,6 +7419,8 @@ export class HubService {
     if (!rs) return false;
     if (rs.policy?.mode === "headless") {
       if (rs.state === "done" || rs.state === "failed") return true;
+      // RL-65: a run step a usage hold gave back has not started (its window can still run out).
+      if (rs.state === "ready" && rs.usageHold !== undefined) return false;
       return (await this.store.eventsFor({ step: rs.id })).some((e) => e.type === "run.started");
     }
     return rs.state === "claimed" || rs.state === "paused" || rs.state === "done" || rs.state === "failed";
@@ -8256,7 +8402,19 @@ export class HubService {
     const paused = await this.store.getFleetPause();
     if (s.until !== undefined && now >= s.until) {
       const last = s.tried.at(-1);
-      const reason: SlotReason = paused ? "fleet_paused" : !last ? "no_machine" : last.outcome === "capacity" ? "capacity" : last.outcome === "accepted" ? "expired" : "not_accepted";
+      // RL-65 REQ-UH-9: a slot whose run step a usage hold gave back, or whose attempt left out a held machine.
+      const limited = rs?.usageHold !== undefined || (s.limited !== undefined && last?.outcome !== "accepted");
+      const reason: SlotReason = paused
+        ? "fleet_paused"
+        : limited
+          ? "usage_limit"
+          : !last
+            ? "no_machine"
+            : last.outcome === "capacity"
+              ? "capacity"
+              : last.outcome === "accepted"
+                ? "expired"
+                : "not_accepted";
       if (rs?.offer?.state === "offered") await this.withdrawOffer({ userId: p.owner }, rs, "pulse: slot missed");
       await this.dropGoal(goal.id, "missed", now);
       s = { ...s, state: "missed", reason, decidedAt: now };
@@ -8305,6 +8463,11 @@ export class HubService {
       if (!machine) continue;
       const guard = await this.headlessGuard(step, machine, goal);
       if (!guard.ok) continue;
+      // RL-65 REQ-UH-7, REQ-UH-9: a machine under a usage hold is left out, and the slot records it.
+      if (step.policy?.mode === "headless" && this.usageHoldOf(machine, now)) {
+        s = { ...s, limited: machine.id };
+        continue;
+      }
       const offered = await this.offerStep(step, { machine }, { userId: p.owner }, { stick: false, goal, snapshot: guard.snapshot, deadline: Math.min(now + expiry, s.until ?? Number.MAX_SAFE_INTEGER) });
       s = { ...s, tried: [...s.tried, { machine: machine.id, at: now }] };
       await this.setStick((await this.store.getGoal(goal.id)) ?? goal, { to: offered.offer?.to ?? { machine: machine.id }, by: p.owner });
@@ -8318,12 +8481,13 @@ export class HubService {
    * window is over, abandon started goals past `maxGoalAge`, skip on overlap, else create the goal
    * and make one attempt.
    */
-  private async fireSlot(p: Pulse, slotId: string, at: number, now: number, o: { manual?: boolean; by?: string; via?: string | undefined; proposedBy?: string | undefined; catchUp?: boolean; trial?: boolean }): Promise<PulseSlot> {
+  private async fireSlot(p: Pulse, slotId: string, at: number, now: number, o: { manual?: boolean; by?: string; via?: string | undefined; proposedBy?: string | undefined; catchUp?: boolean; trial?: boolean; spreadMs?: number }): Promise<PulseSlot> {
     const base: PulseSlot = {
       pulse: p.id,
       slot: slotId,
       at,
       state: "fired",
+      ...(o.spreadMs ? { spreadMs: o.spreadMs } : {}),
       ...(o.manual ? { manual: true as const, ...(o.by !== undefined ? { by: o.by } : {}) } : {}),
       ...(o.catchUp ? { catchUp: true as const } : {}),
       ...(o.trial ? { trial: true as const } : {}),
@@ -8346,6 +8510,16 @@ export class HubService {
       await this.dropGoal(g.id, "abandoned", now);
       await this.store.saveSlot({ ...s, state: "abandoned", reason: "max_goal_age", decidedAt: now });
       await this.emit({ type: "pulse.abandoned", goal: g.id, payload: { pulse: p.id, slot: s.slot } });
+    }
+    // RL-65 REQ-DS-1: a finding-audit pulse skips a scheduled slot while its previous goal's debrief is open.
+    if (p.skipUndebriefed === true && !o.manual && !o.trial) {
+      const open = await this.openDebriefOfPrevious(p, slotId);
+      if (open) {
+        const skipped: PulseSlot = { ...base, state: "skipped", reason: "debrief_open", debrief: open.debrief };
+        await this.store.saveSlot(skipped);
+        await this.emit({ type: "pulse.skipped", payload: { pulse: p.id, slot: slotId, reason: "debrief_open", debrief: open.debrief, goal: open.goal } });
+        return skipped;
+      }
     }
     // Overlap. RL-15: a trial fire applies `skip` under `queue` and `supersede`.
     const policy = o.trial && (p.overlap === "queue" || p.overlap === "supersede") ? "skip" : p.overlap;
@@ -8422,6 +8596,19 @@ export class HubService {
       }
     }
     return slot;
+  }
+
+  /**
+   * RL-65: the open debrief (ready, claimed, paused or parked) of the previous goal of a slot (the goal of
+   * the pulse's newest other slot that has a goal and is not a trial), when that goal is open.
+   */
+  private async openDebriefOfPrevious(p: Pulse, slotId: string): Promise<{ goal: string; debrief: string } | undefined> {
+    const prev = (await this.store.listSlots({ pulse: p.id })).find((s) => s.slot !== slotId && s.goal !== undefined && s.trial !== true);
+    const g = prev?.goal !== undefined ? await this.store.getGoal(prev.goal) : undefined;
+    if (!g || g.state === "done" || g.state === "dropped") return undefined;
+    const open = new Set(["ready", "claimed", "paused", "parked"]);
+    const d = (await this.store.listSteps({ goal: g.id })).filter((s) => isDebrief(s.policy) && open.has(s.state)).sort((a, b) => cmp(a.id, b.id))[0];
+    return d ? { goal: g.id, debrief: d.id } : undefined;
   }
 
   /**
@@ -8928,26 +9115,6 @@ export class HubService {
     }
   }
 
-  /** The due slot times `nextAt <= t <= now`, the latest 11 of them, ascending. */
-  private static dueSlots(when: PulseWhen, from: number, now: number): number[] {
-    const KEEP = 11;
-    if ("every" in when) {
-      const period = parseDurationSpec(when.every);
-      const count = Math.floor((now - from) / period) + 1;
-      const out: number[] = [];
-      for (let k = Math.max(0, count - KEEP); k < count; k++) out.push(from + k * period);
-      return out;
-    }
-    const out: number[] = [];
-    let t: number | undefined = from;
-    while (t !== undefined && t <= now) {
-      out.push(t);
-      if (out.length > KEEP) out.shift();
-      t = nextSlot(when, t);
-    }
-    return out;
-  }
-
   /**
    * Fire one due pulse (inside its own `goalTx`): re-read it; pause it when its owner is no longer a
    * member; record `hub_down` slots; fire the latest due slot when within its window (or catch up);
@@ -8965,14 +9132,19 @@ export class HubService {
       await this.emit({ type: "pulse.paused", payload: { pulse: p.id, reason } });
       return;
     }
-    const due = HubService.dueSlots(p.when, p.nextAt, now);
-    const last = due.at(-1) as number;
+    // RL-65 REQ-PS-5: the due slots at their shifted instants (`spreadMs` recorded when not 0).
+    const pulses = await this.store.listPulses();
+    const due = dueSpreadSlots(p, pulses, p.nextAt, now);
+    const lastSlot = due.at(-1) as { at: number; spreadMs: number };
+    const last = lastSlot.at;
+    const spread = (ms: number) => (ms !== 0 ? { spreadMs: ms } : {});
     const inWindow = now - last < p.windowMs;
     const fires = inWindow || p.missed === "catch-up-once";
     const down = (fires ? due.slice(0, -1) : due).slice(-10);
-    for (const t of down) {
+    for (const d of down) {
+      const t = d.at;
       const slot = new Date(t).toISOString();
-      if (await this.store.addSlot({ pulse: p.id, slot, at: t, state: "missed", reason: "hub_down", tried: [], decidedAt: now })) {
+      if (await this.store.addSlot({ pulse: p.id, slot, at: t, state: "missed", reason: "hub_down", ...spread(d.spreadMs), tried: [], decidedAt: now })) {
         await this.emit({ type: "pulse.missed", payload: { pulse: p.id, slot, reason: "hub_down", tried: 0 } });
       }
     }
@@ -8980,18 +9152,18 @@ export class HubService {
       const slot = new Date(last).toISOString();
       if (error !== undefined) {
         const message = error.slice(0, 500);
-        if (await this.store.addSlot({ pulse: p.id, slot, at: last, state: "missed", reason: "error", error: message, tried: [], decidedAt: now })) {
+        if (await this.store.addSlot({ pulse: p.id, slot, at: last, state: "missed", reason: "error", ...spread(lastSlot.spreadMs), error: message, tried: [], decidedAt: now })) {
           await this.emit({ type: "pulse.missed", payload: { pulse: p.id, slot, reason: "error", tried: 0, error: message } });
         }
       } else {
         // RL-24: while the fleet is paused the slot that would fire is skipped instead (no goal, no catch-up later).
         const paused = await this.store.getFleetPause();
-        if (paused) await this.skipForPause(paused, { pulse: p.id, slot, at: last, state: "skipped", reason: "fleet_paused", ...(inWindow ? {} : { catchUp: true as const }), tried: [], decidedAt: now }, "add");
-        else await this.fireSlot(p, slot, last, now, inWindow ? {} : { catchUp: true });
+        if (paused) await this.skipForPause(paused, { pulse: p.id, slot, at: last, state: "skipped", reason: "fleet_paused", ...spread(lastSlot.spreadMs), ...(inWindow ? {} : { catchUp: true as const }), tried: [], decidedAt: now }, "add");
+        else await this.fireSlot(p, slot, last, now, { ...(inWindow ? {} : { catchUp: true }), spreadMs: lastSlot.spreadMs });
       }
     }
     const { nextAt: _old, ...rest } = p;
-    const next = nextSlot(p.when, now);
+    const next = nextSpreadSlot(p, pulses, now);
     await this.store.savePulse({ ...rest, ...(next !== undefined ? { nextAt: next } : {}) });
   }
 
@@ -9381,6 +9553,8 @@ export class HubService {
     await this.debriefSlaTick(now);
     // RL-31: skip_on_fail stages that did not start or stayed paused too long.
     await this.stageSkipTick(now);
+    // RL-65: usage holds that ended, before the pulse slots are advanced.
+    await this.usageHoldTick(now);
     // RL-3: end or retry pending pulse slots first, then fire due pulses. RL-15: queued slots in between.
     await this.advancePending(now);
     await this.releaseQueued(now);
@@ -9658,6 +9832,7 @@ export function describeEvent(type: string, subject: string | undefined, payload
     case "pulse.fired":
       return `pulse ${String(payload.pulse)} fired ${String(payload.slot)}${s ? ` → ${s}` : ""}`;
     case "pulse.skipped":
+      if (payload.reason === "debrief_open") return `pulse ${String(payload.pulse)} skipped ${String(payload.slot)} (debrief ${String(payload.debrief)} still open)`;
       return `pulse ${String(payload.pulse)} skipped ${String(payload.slot)} (${String(payload.running)} still running)`;
     case "pulse.missed":
       return `pulse ${String(payload.pulse)} missed ${String(payload.slot)} (${String(payload.reason)})`;

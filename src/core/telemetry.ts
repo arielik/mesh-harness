@@ -208,6 +208,24 @@ export function renderTail(stream: string, stderr: string, exit: RunExit): strin
 }
 
 /**
+ * RL-65 Part B: a usage-limit run: its last result is `is_error` with `api_error: "usage_limit_reached"`
+ * (the RL-58 classification) and its stream carries a `rate_limit_info.resetsAt` number (the reset
+ * time, unix seconds, the last one). `turns`: the RL-58 turn count. Undefined for any other run.
+ */
+export function usageLimitOf(stream: string): { resetsAt: number; turns: number } | undefined {
+  const evs = events(stream);
+  const last = evs.filter((e) => e.type === "result").at(-1);
+  if (!last || last.is_error !== true || last.api_error !== "usage_limit_reached") return undefined;
+  const resetsAt = evs
+    .map((e) => (isObj(e.api_error_params) && isObj(e.api_error_params.rate_limit_info) ? e.api_error_params.rate_limit_info.resetsAt : undefined))
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+    .at(-1);
+  if (resetsAt === undefined) return undefined;
+  const turns = typeof last.num_turns === "number" ? last.num_turns : evs.filter((e) => e.type === "assistant" && isObj(e.message) && e.message.model !== "<synthetic>").length;
+  return { resetsAt, turns };
+}
+
+/**
  * RL-58 REQ-NY-3, REQ-NY-4: the cause of a run whose last result is a Claude API error mesh can name:
  * the usage limit (with its reset time, from the last `rate_limit_info.resetsAt` in the stream) or an
  * expired login on `machine`; else undefined. A run of more than one turn (`num_turns` of the result, else

@@ -15,7 +15,7 @@ const USAGE = [
   '  mesh pulse add --preset <name> --repo <repo> [--params k=v,k2=v2] (--every <dur> [--at <ISO>] | --cron "<5 fields>" [--tz <zone>])',
   '                 [--title "…"] [--topics a,b] [--labels a,b] [--machines a,b] [--window <dur>]',
   "                 [--overlap skip|allow|queue|supersede]",
-  "                 [--max-goal-age <dur>] [--missed record|catch-up-once] [--paused]",
+  "                 [--max-goal-age <dur>] [--missed record|catch-up-once] [--skip-undebriefed on|off] [--paused]",
   "  mesh pulse ls [--mine] [--json]",
   "  mesh pulse show <id> [--json]",
   "  mesh pulse update <id> [any add flag except --paused]",
@@ -23,7 +23,7 @@ const USAGE = [
   "  mesh pulse fire <id> [--trial]   # --trial: a trial run, left out of statistics, calibration and runs; never blocks a slot",
 ].join("\n");
 
-const VALUE_FLAGS = ["preset", "repo", "params", "every", "at", "cron", "tz", "title", "topics", "labels", "machines", "window", "overlap", "max-goal-age", "missed"];
+const VALUE_FLAGS = ["preset", "repo", "params", "every", "at", "cron", "tz", "title", "topics", "labels", "machines", "window", "overlap", "max-goal-age", "missed", "skip-undebriefed"];
 
 const iso = (t: number | undefined) => (t === undefined ? "-" : new Date(t).toISOString());
 const list = (v: string | undefined) => (v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
@@ -127,6 +127,12 @@ function commonFields(a: Args, c: CliEnv): Record<string, unknown> {
   if (a.str("overlap") !== undefined) out.overlap = a.str("overlap");
   if (a.str("max-goal-age") !== undefined) out.maxGoalAge = a.str("max-goal-age");
   if (a.str("missed") !== undefined) out.missed = a.str("missed");
+  // RL-65 REQ-DS-0: mark a finding-audit pulse (its slot skips while the last debrief is open).
+  const skip = a.str("skip-undebriefed");
+  if (skip !== undefined) {
+    if (skip !== "on" && skip !== "off") throw new Usage("--skip-undebriefed takes on or off");
+    out.skipUndebriefed = skip === "on";
+  }
   void c;
   return out;
 }
@@ -155,6 +161,7 @@ function showText(d: PulseDetail): string[] {
     `schedule: ${d.schedule}, next ${iso(p.nextAt)}`,
     `preset: ${p.preset.name} ${p.preset.sha256.slice(0, 12)}${src}, params ${params || "-"}`,
     `target: ${target || "any machine that auto-accepts"}`,
+    ...(p.skipUndebriefed ? ["skip-undebriefed: on (a scheduled slot skips while the debrief of the previous goal is open)"] : []),
     "slots:",
   ];
   for (const s of d.slots) {
