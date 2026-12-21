@@ -96,8 +96,8 @@ When you are joined, the hub keeps and shows to the team:
 - **Your machines** (`mesh machines`, `mesh fleet`): your machines and what each session does.
 - **Offers** (`mesh assign`, `mesh offers`, `mesh accept`): you can hand a step to another machine,
   yours or a teammate's.
-- **Attention** (`mesh attention`, `mesh questions`, `mesh stuck`): what waits on you; admins also
-  see the team form (`mesh attention --team`).
+- **Needs you** (`mesh needs-you`, `mesh questions`, `mesh stuck`): what waits on you; admins also
+  see the team form (`mesh needs-you --team`).
 - **Pulses, runs and debriefs** (`mesh pulse`, `mesh runs`, `mesh debriefs`): scheduled work that the
   hub assigns to runner machines.
 - **The aide pin**: when the hub has the feature `aide-pin`, one aide across all your machines, not

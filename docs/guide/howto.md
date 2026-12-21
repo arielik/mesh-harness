@@ -78,15 +78,17 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
   sessions that match (`/ api · 3 of 12` above the columns); ↑↓ move, ⏎ keeps the find, Esc or
   Ctrl+C clears it. With a find kept, Esc or ← clears it.
 - **i** moves the cursor to the next thing that waits on you: a session that needs you (the one that
-  has waited longest first), then the FOR YOU rows in their order, then an unread `✓` session
+  has waited longest first), then the Needs-you rows in their order, then an unread `✓` session
   (oldest stop first); press it again for the one after, and it wraps around. With nothing waiting
   the status line says `nothing waits on you`.
-- **FOR YOU** (0.1.80 and later) is the first group of the list: what waits on you that is not a
-  session. Plan approvals and gates (`◇`), hub questions (`?`), offers to this machine and your
+- **Needs you** is the first part of the list, in two groups. `NEEDS YOU · DECIDE` (0.1.80 and
+  later) holds what waits on you that is not a session; `NEEDS YOU · SESSIONS` holds the sessions that
+  need you. The same list, outside the terminal UI, is `mesh needs-you` ([status reads](status.md)).
+  In `NEEDS YOU · DECIDE`: Plan approvals and gates (`◇`), hub questions (`?`), offers to this machine and your
   debriefs (`→`), the aide's proposals and pending instructions (`◆`), failed, parked or paused steps
-  and messages that could not be delivered (`✗`). A session that needs you is never a FOR YOU row
-  (it is under NEEDS YOU), and the header counts each thing once: `3 need you · 6 for you`. The
-  cursor goes through FOR YOU and the sessions as one list (in the band layout too: ↓ from the band
+  and messages that could not be delivered (`✗`). A session that needs you is never a `NEEDS YOU · DECIDE`
+  row (it is under `NEEDS YOU · SESSIONS`), and the header counts each thing once: `needs you (3) ·
+  decide (6)`. The cursor goes through `NEEDS YOU · DECIDE` and the sessions as one list (in the band layout too: ↓ from the band
   goes on into the sessions). No key decides on a closed row:
   - **⏎** (or Space) opens the item in place (in the detail layout the panel shows it and says
     `open`): its full text, and the hint line shows only the keys it offers.
@@ -108,11 +110,12 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
     undoes it. It goes through `/local/act` like the other decisions. A hub without `step-close`
     (older than 0.1.79) is refused and the status line shows the `mesh step close` line to run. The
     hint line shows `x close` only on the items it applies to.
-  - **z** on a closed FOR YOU row snoozes it for an hour, in this TUI only (`tui-snooze.json` next to
-    the seen file); the head counts them (`FOR YOU (5) · 1 snoozed`).
-  - **Older items** (0.1.81 and later): items older than the `For you` setting (7 days by default)
+  - **z** on a closed `NEEDS YOU · DECIDE` row snoozes it for an hour, in this TUI only
+    (`tui-snooze.json` next to the seen file); the head counts them (`NEEDS YOU · DECIDE (5) · 1
+    snoozed`). An item snoozed on the hub (`mesh needs-you snooze`) is not listed at all.
+  - **Older items** (0.1.81 and later): items older than the `Needs-you age` setting (7 days by default)
     fold into one last row of the group, `… 12 older · ⏎ shows them`; ⏎ on it shows them for this
-    run. They still count: `18 for you (12 older)` in the header, `FOR YOU (18, 12 older)` on the
+    run. They still count: `decide (18)` in the header, `NEEDS YOU · DECIDE (18, 12 older)` on the
     head. The bell and `i` skip them. Only the age counts (a debrief's age is from when its round
     began; a debrief from a hub older than 0.1.81 has no time and never folds).
   - **o** moves the cursor to the first offer. **O** opens the offers and debriefs panel of earlier
@@ -130,7 +133,7 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
 - **`prefix + J`** (or `mesh jump --next` from a shell) goes to the pane of the next session that
   waits on you (permission, question, input), the one that has waited longest first, then the unread
   `✓` sessions (once the list has run and kept its seen file); from that pane it goes on to the next
-  and wraps around, and the session it lands on counts as read. When the next thing is a FOR YOU item
+  and wraps around, and the session it lands on counts as read. When the next thing is a Needs-you item
   (read from the daemon when it answers within 300 ms), it has no pane: the status line names it and
   says to open mesh to decide it. When `mesh` or `mesh run` sets up the tmux session `mesh`,
   it binds `J` on that tmux server, so the key works in every session of the server (as `prefix + m`
@@ -174,8 +177,8 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
     or down, `d` restores the defaults, ⏎ saves the choice, Esc, `q` or `c` cancels.
   - **CTX**: `percent` (default) or `tokens`.
   - **Layout**: `auto` (default), `list`, `band` or `detail`. `list` is the list alone. `band` pins
-    FOR YOU under the header (at most a third of the height, `… N more` past that; one line
-    `─ FOR YOU · nothing waits on you ─` when empty). `detail` adds a read-only panel that follows
+    `NEEDS YOU · DECIDE` under the header (at most a third of the height, `… N more` past that; one
+    line `─ NEEDS YOU · nothing waits on you ─` when empty). `detail` adds a read-only panel that follows
     the cursor: what the row waits for, its last message in full, step and goal, messages to it,
     context, run, Claude version, Remote Control, autopilot, and a live preview of its pane (the last
     lines, read only while shown, at most twice a second). From 180 columns the panel is at the right
@@ -189,9 +192,11 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
     next `t`), ↑ fills in your last question. With `off`, `t` opens the prompt on the hint line.
   - **Bell**: `off` (default), `needs-you` or `for-you`. With `needs-you` the list rings the
     terminal bell once when a session starts to need you (tmux then flags the window); `for-you`
-    also rings for a new FOR YOU item. What already waits when the list starts does not ring.
-  - **For you** (0.1.81 and later, `"forYouAge"` in the file): `1d`, `3d`, `7d` (default), `30d`
-    or `all`. FOR YOU items older than this fold into one row (above); `all` folds nothing.
+    also rings for a new `NEEDS YOU · DECIDE` item. What already waits when the list starts does not
+    ring.
+  - **Needs-you age** (0.1.81 and later, `"forYouAge"` in the file): `1d`, `3d`, `7d` (default),
+    `30d` or `all`. `NEEDS YOU · DECIDE` items older than this fold into one row (above); `all` folds
+    nothing.
 
   Two keys are in the file only: `"mouse": "on"` (off by default; with it a click selects a row, a
   click on the selected row jumps, the wheel moves, and a plain drag no longer selects text) and
@@ -931,7 +936,7 @@ mesh take G3.web           # continue bob's paused step (after the take-over del
 mesh answer 5 "yes, keep v1 until March"
 ```
 
-All of these also work in the web: on the Goal page, click the step. Gates waiting for you, parked steps and agents' questions appear on the Live page under "Needs attention".
+All of these also work in the web: on the Goal page, click the step. Gates waiting for you, parked steps and agents' questions appear on the Live page under "Needs you" (with a [dashboard URL](install.md#installing-a-team-hub), the Live page links to the mesh dashboard instead).
 
 ## 8. Work while the hub is down
 

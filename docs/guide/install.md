@@ -59,6 +59,8 @@ The hub is the same `mesh` binary (`mesh hub`). Pick how to run it:
 
 A hub that started on SQLite moves to Postgres once with `mesh hub migrate`. Details in [operations](operations.md#running-the-hub).
 
+**A link to the mesh-ai dashboard** (RL-64). When your team runs the mesh-ai dashboard, set its base URL in the hub config, `dashboard_url: https://dash.example` (an `http` or `https` URL; a trailing `/` is removed), or in the environment, `MESH_HUB_DASHBOARD_URL`, which wins over the file. Another value stops the hub at start with an error that names `dashboard_url`. With it, the hub's web UI after sign-in shows Live (Needs you), Goals, Mine (Agents) and Roster as one link each to the dashboard, and its nav links there; the sign-in page and the goal page stay (the goal page adds a link to the goal in the dashboard). `GET /v1/live` carries it as `dashboardUrl`. Without it the web UI keeps its views.
+
 Uninstall: `mesh setup --uninstall` restores your settings file byte for byte and removes the MCP server, the skill and, if you installed it, the OpenCode plugin. Then `npm uninstall -g --prefix ~/.local mesh-harness` removes the command.
 
 ## OpenCode

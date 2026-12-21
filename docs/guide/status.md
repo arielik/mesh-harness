@@ -24,7 +24,7 @@ A command prints at most 20 rows. When there are more, the last line tells you h
 command prints all of them:
 
 ```
-… 10 more: mesh attention --json
+… 10 more: mesh needs-you --json
 ```
 
 `N+` (for example `… 3+ more`) means the hub cut its own answer, so there can be more than N.
@@ -38,14 +38,15 @@ With `--json`, each command prints the data of the read (the hub's answer, or th
 below) instead of the text. The data is not cleaned and not cut. The JSON escapes control and bidi
 characters as `\uXXXX`, so a terminal never runs them; `JSON.parse` gives the same values.
 
-### mesh attention
+### mesh needs-you
 
-What waits on you: plans and gates to approve, open questions, sessions that need you, offers,
+Needs you: what waits on you: plans and gates to approve, open questions, sessions that need you, offers,
 overdue debriefs, failed, parked, paused and stalled steps. Grouped by kind, newest first in each
 kind. The count after a kind is the count of that kind, also when the list is cut.
+`mesh attention` is its alias (the same command, flags and output).
 
 ```
-$ mesh attention
+$ mesh needs-you
 approval (2)
   G2.gate  8h  Gate R1 for G2 "work goal" waits for a decision
   G1  9h  Plan v2 for G1 "plan goal" awaits approval
@@ -55,9 +56,44 @@ needs_you (1)
   s-ny  31m  svc: permission
 ```
 
-`mesh attention --team` shows every open item of the team, one row per item:
+`mesh needs-you --team` shows every open item of the team, one row per item:
 `<kind> <step or goal> <who> <age> <text>`. Only an admin can read the team form; a member gets
 `the team form is for admins` (exit 1). With no item: `Nothing needs you.`
+
+#### Snooze an item
+
+A snooze puts a Needs-you item aside until a time (hub feature `attention-snooze`). It is kept on the
+hub for the whole team: the item leaves every Needs-you list (yours, the team form, the terminal UI, the
+dashboard) until the snooze ends, and it is back at once when you unsnooze it.
+
+```
+$ mesh needs-you snooze G2.fail --until 4h
+G2.fail snoozed until 2026-11-20 16:00; mesh needs-you unsnooze G2.fail undoes it
+$ mesh needs-you unsnooze G2.fail
+G2.fail is back in Needs you
+```
+
+- `<id>` is what the list shows for the item: a step id, a goal id, `#<question>`, or at least 8
+  characters of a session id. A value with `:` is sent as the item's key (`failed:G2:G2.fail:-`, or a
+  key of the team form). An id that names no item prints `no Needs-you item <id>` (exit 1); an id that
+  names more than one prints `<id> names <n> items; use a key:` and the keys (exit 2).
+- `--until <when>`: `<n>m`, `<n>h` or `<n>d` from now, or an ISO 8601 date-time
+  (`2026-12-24T09:00`); default `1d`, at most 30 days. Another value prints the usage line (exit 2) and
+  calls no hub.
+- A snooze is per subject: the plan of a goal, a gate, a question, a step's failure (park, pause,
+  stall, offer, overdue debrief), a session. Snoozing the team key of a thing also hides your personal
+  item of it, and the other way round. A second snooze of the same subject moves its end.
+- You may snooze an item that is in your list, an item of the team form that waits on you, and, as an
+  admin, any item of the team form. An item that waits on nobody (for example `ready-unclaimed`) is
+  for admins only.
+- When the hub left snoozed items out, the list ends with `<k> snoozed: mesh needs-you --snoozed`.
+  `mesh needs-you --snoozed` lists them too, each line ending with
+  ` · snoozed until <YYYY-MM-DD HH:MM> by @<user>` (your local time).
+- A hub refusal prints the hub's error (exit 1). A hub without `attention-snooze` prints
+  `the hub is older than this command (no attention-snooze); upgrade the hub` (exit 1).
+- The routes are `POST /v1/attention/snooze` and `POST /v1/attention/unsnooze` ([auth](auth.md));
+  `GET /v1/attention` and `GET /v1/live` take `snoozed=exclude` (default) or `include`.
+- The `z` key of the terminal UI is still a snooze of one hour in that terminal only.
 
 ### mesh questions
 
@@ -206,7 +242,7 @@ The hub calls of one read run at most 4 at a time. One read has a deadline of 20
 
 | View | Arguments | Source | Command |
 |---|---|---|---|
-| attention | team | `GET /v1/attention` (`?team=1`) | `mesh attention [--team]` |
+| attention | team, snoozed | `GET /v1/attention` (`?team=1`, `?snoozed=include`) | `mesh needs-you [--team] [--snoozed]` |
 | questions | - | `GET /v1/questions?state=open` | `mesh questions` |
 | stuck | repo | `GET /v1/stuck` and the parked, paused, failed and gate items of `GET /v1/attention` | `mesh stuck [--repo R]` |
 | sessions | - | `/local/sessions` | `mesh ls --json` |

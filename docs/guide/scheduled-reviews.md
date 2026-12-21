@@ -619,7 +619,7 @@ On the web:
   Revert).
 - **Goals → G7**, a step's panel: summary, holder, rounds; for a failed step the reason and a
   **Resume** button; for a debrief the pre-read.
-- **Needs attention** (home): a failed step of a goal you own, with its reason.
+- **Needs you** (home): a failed step of a goal you own, with its reason.
 - **Roster**: agents by name and version, flags, and **Stats** per agent.
 
 Per-run numbers (`round.telemetry`: model, agent key and hash, profile, turns, tokens, cost estimate,
@@ -958,7 +958,7 @@ Pull-request intake will build on this route.
 ### A run fails at start
 
 The step is `failed` at once and no tokens are spent. `mesh show` marks it `✗ … failed`; the reason
-is on the step's panel (and under **Needs attention**) and in the runner's daemon log:
+is on the step's panel (and under **Needs you**) and in the runner's daemon log:
 
 ```
 run g2-audit-mwdr26f7: headless run of G2.audit did not start: agent broken has invalid front matter: front matter is not valid YAML: Nested mappings are not allowed in compact mappings at line 2, column 14
