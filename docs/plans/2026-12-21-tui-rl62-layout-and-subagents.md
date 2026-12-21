@@ -1099,3 +1099,7 @@ BACKLOG.md row (mesh-ai format `| ID | Item | Sev | Source | Status |`):
 ## Ledger (build)
 
 - 2026-12-21 11:53 wave 0 started: WP-P (agent af02bf4f63a0cda2a, branch feat/rl62-wpp) and WP0 (agent ab81a6f98b4d99d8b, branch feat/rl62-wp0), worktree isolation, base main a0df984. Integration branch: feat/rl62 (from main). Merge order: WP-P, WP0; then wave 1 (WP1, WP3, WP4 in parallel; WP2 after WP3 merges).
+- 2026-12-21 12:02 wave 0 merged (WP-P 182a1f9, WP0 725df60).
+- 2026-12-21 13:30 workflow rl62-build done: WP1, WP3, WP4, WP2, WP6A, WP5, WP6B built and merged into feat/rl62; full check green (lint, tsc main+web, depcruise, 5250 tests, build, startup smoke); diff review r1 (2 must, 4 should, 11 nit; docs/plans/reviews/2026-12-21-rl62-diff-r1.md) fixed in ddd0c76..72e5822, suite 5263 passed.
+- 2026-12-21 13:31 smoke in a private tmux (-L rl62smoke, view only) against the live 0.1.82 daemon at 200x52 and 120x40: FOR YOU, SESSIONS and the DEBRIEFS pane draw; debrief SOURCE/SEVERITY show "—" and ABOUT "N findings to review" until the hub runs 0.1.83 (fallback works).
+- Next (WP7): version 0.1.83, merge feat/rl62 into main, push main and tag, hub deploy, mesh upgrade of ghost and ghost2.
