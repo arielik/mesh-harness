@@ -138,7 +138,7 @@ export const HUB_MIGRATIONS: readonly string[] = [
    CREATE TABLE IF NOT EXISTS run_activity (step TEXT NOT NULL, run_id TEXT NOT NULL, seq INTEGER NOT NULL, value TEXT NOT NULL,
      PRIMARY KEY (step, run_id, seq));`,
   // RL-64: one snooze per Needs-you subject (`attentionSubject`); a past `until` hides nothing.
-  `CREATE TABLE IF NOT EXISTS attention_snooze (subject TEXT PRIMARY KEY, key TEXT NOT NULL, until INTEGER NOT NULL,
+  `CREATE TABLE IF NOT EXISTS attention_snooze (subject TEXT PRIMARY KEY, key TEXT NOT NULL, until_at INTEGER NOT NULL,
      by_user TEXT NOT NULL, at INTEGER NOT NULL);`,
 ];
 
@@ -243,7 +243,7 @@ export const HUB_MIGRATIONS_PG: readonly string[] = [
    CREATE INDEX IF NOT EXISTS run_record_started ON run_record (started_at);
    CREATE TABLE IF NOT EXISTS run_activity (step TEXT NOT NULL, run_id TEXT NOT NULL, seq BIGINT NOT NULL, value TEXT NOT NULL,
      PRIMARY KEY (step, run_id, seq));`,
-  `CREATE TABLE IF NOT EXISTS attention_snooze (subject TEXT PRIMARY KEY, key TEXT NOT NULL, until BIGINT NOT NULL,
+  `CREATE TABLE IF NOT EXISTS attention_snooze (subject TEXT PRIMARY KEY, key TEXT NOT NULL, until_at BIGINT NOT NULL,
      by_user TEXT NOT NULL, at BIGINT NOT NULL);`,
 ];
 
@@ -2018,15 +2018,15 @@ export class HubStore {
 
   /** RL-64: the snoozes whose `until` is later than `now`, by subject. */
   async activeSnoozes(now: number): Promise<Map<string, AttentionSnoozeRow>> {
-    const rows = await this.db.all<{ subject: string; key: string; until: number; by_user: string; at: number }>("SELECT * FROM attention_snooze WHERE until > ?", now);
-    return new Map(rows.map((r) => [r.subject, { subject: r.subject, key: r.key, until: Number(r.until), by: r.by_user, at: Number(r.at) }]));
+    const rows = await this.db.all<{ subject: string; key: string; until_at: number; by_user: string; at: number }>("SELECT * FROM attention_snooze WHERE until_at > ?", now);
+    return new Map(rows.map((r) => [r.subject, { subject: r.subject, key: r.key, until: Number(r.until_at), by: r.by_user, at: Number(r.at) }]));
   }
 
   /** RL-64: write the snooze of a subject (replacing one there), and delete the snoozes that ended before `s.at`. */
   async saveSnooze(s: AttentionSnoozeRow): Promise<void> {
-    await this.db.run("DELETE FROM attention_snooze WHERE until <= ?", s.at);
+    await this.db.run("DELETE FROM attention_snooze WHERE until_at <= ?", s.at);
     await this.db.run(
-      "INSERT INTO attention_snooze (subject, key, until, by_user, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(subject) DO UPDATE SET key = excluded.key, until = excluded.until, by_user = excluded.by_user, at = excluded.at",
+      "INSERT INTO attention_snooze (subject, key, until_at, by_user, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(subject) DO UPDATE SET key = excluded.key, until_at = excluded.until_at, by_user = excluded.by_user, at = excluded.at",
       s.subject,
       s.key,
       s.until,
@@ -2035,11 +2035,9 @@ export class HubStore {
     );
   }
 
-  /** RL-64: delete the snooze of a subject; whether there was one that had not ended at `now`. */
+  /** RL-64: delete the snooze of a subject that has not ended at `now`; whether there was one (an ended one is left, nothing is written). */
   async deleteSnooze(subject: string, now: number): Promise<boolean> {
-    const had = await this.db.get<{ x: number }>("SELECT 1 AS x FROM attention_snooze WHERE subject = ? AND until > ?", subject, now);
-    await this.db.run("DELETE FROM attention_snooze WHERE subject = ?", subject);
-    return had !== undefined;
+    return (await this.db.run("DELETE FROM attention_snooze WHERE subject = ? AND until_at > ?", subject, now)).changes > 0;
   }
 
   async getIdem(key: string, userId: string): Promise<unknown> {
