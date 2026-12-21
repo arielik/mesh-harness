@@ -71,8 +71,9 @@ mesh login --hub https://hub.example.com --provider <id> --name auto   # also na
 
 - With OIDC, `mesh login` opens your browser at the identity provider. Sign in there.
 - Over SSH, or with `--no-browser`, `mesh login` prints a URL. Open it on any machine and sign in.
-  The page shows a one-time code. Paste the code into the terminal. `--device` uses the device
-  flow, if the provider has it.
+  The page shows a one-time code. Paste the code into the terminal. This works over SSH; you do not
+  need `--device`. `--device` uses the device flow, only when the hub lists it for the provider
+  (`curl -s <hub>/auth/providers`).
 - If the hub has more than one provider and you do not give `--provider`, `mesh login` stops and
   lists the provider ids.
 - The running daemon reads the new login by itself. You do not restart it.

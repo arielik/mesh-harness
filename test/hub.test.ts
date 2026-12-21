@@ -247,6 +247,38 @@ describe("OIDC through the hub (task 2.8)", () => {
     expect(r.status).toBe(200);
     expect(r.json.token).toMatch(/^mh_d_/);
   });
+
+  it("a device login the identity provider refuses is a clear 400, and the provider stops offering the flow", async () => {
+    const before = await call("GET", "/auth/providers");
+    expect(before.json.providers.find((p: Json) => p.id === "kanidm").flows).toEqual(["redirect", "device"]);
+    mock.deviceRefused = true;
+    try {
+      const start = await call("POST", "/auth/kanidm/device", undefined, { hostname: "box" });
+      expect(start.status).toBe(400);
+      expect(start.json.error).toContain("the identity provider refuses the device login for this hub (unauthorized_client");
+      expect(start.json.error).toContain("sign in without --device");
+    } finally {
+      mock.deviceRefused = false;
+    }
+    const after = await call("GET", "/auth/providers");
+    expect(after.json.providers.find((p: Json) => p.id === "kanidm").flows).toEqual(["redirect"]);
+    // The browser login still works.
+    expect((await call("GET", "/auth/kanidm/start?client=web")).status).toBe(302);
+  });
+
+  it("device: false in the hub config: the provider offers no device flow and says so", async () => {
+    const c = buildHubConfig(
+      {
+        listen: "127.0.0.1:0",
+        db: ":memory:",
+        auth: { providers: [{ id: "sso", kind: "oidc", preset: "keycloak", issuer: mock.issuer, client_id: "mesh", allow_insecure: true, device: false, roles: {} }] },
+      },
+      { baseDir: "/", env: {} },
+    );
+    const p = c.providers[0];
+    expect(p?.flows()).toEqual(["redirect"]);
+    await expect(p?.start("device", { state: "", nonce: "", pkceChallenge: "", redirectUri: "" })).rejects.toMatchObject({ status: 400, message: expect.stringContaining("sign in without --device") });
+  });
 });
 
 describe("goals, plans and steps", () => {

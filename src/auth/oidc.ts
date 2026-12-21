@@ -17,6 +17,11 @@ export interface OidcConfig {
   groupNormalize: ("strip_domain" | "lowercase")[];
   /** Allow http:// issuers (tests, local IdPs). */
   allowInsecure?: boolean | undefined;
+  /**
+   * Offer the device flow (default true). Set false when the client may not use it: an issuer such as Keycloak
+   * lists its device endpoint for the whole realm, also for a client that may not use the grant.
+   */
+  device?: boolean | undefined;
 }
 
 /** Presets fill defaults for well-known IdPs; they are configuration, not code paths. */
@@ -56,6 +61,8 @@ export class OidcProvider implements AuthProvider {
   private config: Promise<client.Configuration> | undefined;
   /** Clock for device-flow expiry and pacing (tests). */
   private readonly now: () => number;
+  /** The identity provider refused a device login for this client: stop offering the flow until the hub restarts. */
+  private deviceRefused = false;
 
   constructor(cfg: OidcConfig, now: () => number = () => Date.now()) {
     this.cfg = cfg;
@@ -81,7 +88,7 @@ export class OidcProvider implements AuthProvider {
   }
 
   flows(): FlowKind[] {
-    return ["redirect", "device"];
+    return this.cfg.device === false || this.deviceRefused ? ["redirect"] : ["redirect", "device"];
   }
 
   async supportsDevice(): Promise<boolean> {
@@ -104,8 +111,20 @@ export class OidcProvider implements AuthProvider {
       return { kind: "redirect", url: url.href };
     }
     if (flow === "device") {
-      if (!(await this.supportsDevice())) throw new AuthError(`${this.cfg.issuer} does not offer the device flow`, 400);
-      const resp = await client.initiateDeviceAuthorization(c, { scope });
+      if (this.cfg.device === false) throw new AuthError(`provider ${this.id} does not offer the device flow; sign in without --device`, 400);
+      if (!(await this.supportsDevice())) throw new AuthError(`${this.cfg.issuer} does not offer the device flow; sign in without --device`, 400);
+      let resp: Awaited<ReturnType<typeof client.initiateDeviceAuthorization>>;
+      try {
+        resp = await client.initiateDeviceAuthorization(c, { scope });
+      } catch (e) {
+        // The issuer answered with an OAuth error (Keycloak: unauthorized_client when the client may not use the
+        // grant). Say so, and stop offering the flow; an unreachable issuer may come back.
+        if (e instanceof client.ResponseBodyError) {
+          this.deviceRefused = true;
+          throw new AuthError(`the identity provider refuses the device login for this hub (${e.error}${e.error_description ? `: ${e.error_description}` : ""}); sign in without --device`, 400);
+        }
+        throw new AuthError(`device login failed: cannot reach the identity provider ${this.cfg.issuer}: ${e instanceof Error ? e.message : String(e)}`, 502);
+      }
       const interval = resp.interval ?? 5;
       const now = this.now();
       const state: DeviceState = { deviceCode: resp.device_code, expiresAt: now + resp.expires_in * 1000, interval, nextPollAt: now + interval * 1000 };
