@@ -311,7 +311,7 @@ describe("RL-51 split a debrief when a decider decided only part of it", { timeo
     expect((v.items as Json[]).map((x) => x.fp).sort()).toStrictEqual([...LEFT3].sort());
     for (const x of v.items as Json[]) expect(x.escalation, x.fp).toStrictEqual({ reason: REASON[x.fp], step: G.s("deputy") });
     expect((await preRead(D)).split).toMatchObject({ residual: R, decided: 8, left: 3 });
-    expect(await listed(R)).toMatchObject({ step: R, residualOf: D, items: 3 });
+    expect(await listed(R)).toMatchObject({ step: R, residualOf: D, items: 3, source: { kind: "residual" } });
     expect(await listed(D)).toBeUndefined();
     // The decided part runs with no person.
     expect((await k.step(G.file)).state).toBe("ready");
