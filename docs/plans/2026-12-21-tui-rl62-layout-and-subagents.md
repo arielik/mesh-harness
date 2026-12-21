@@ -1,6 +1,6 @@
 # RL-62: TUI layout fixes, a debrief pane and sub-session trees (plan, target 0.1.83)
 
-Status: **amended after review r1, awaiting owner.** Draft 2026-12-21, reviewed by the critic the same day
+Status: **approved by the owner 2026-12-21** (see "Owner decisions" below; they override the text after them). Draft 2026-12-21, reviewed by the critic the same day
 (`docs/plans/reviews/2026-12-21-tui-rl62-critique.md`, C-1..C-18) and amended here (§R). Base: `main` b80ec56
 (0.1.82). No source file was changed to write this plan.
 
@@ -15,6 +15,17 @@ Every mockup line has exactly its stated width and each mockup exactly its state
 and checked them (one column per code point, as `cpWidth` counts these glyphs).
 
 ---
+
+## Owner decisions (2026-12-21)
+
+- **Plan approved.** Build in the waves of §7.
+- **Open question 4: yes.** The aide line is hidden while the aide is stopped or down; the header says `aide stopped` / `aide down`.
+- **O9 withdrawn (pane safety): accepted as is, nothing to do.** A child keeps the pane it records, exactly as in 0.1.82.
+  Withdrawn: REQ-62-21, REQ-62-22, the "Pane safety (O9)" rule in §3.7, the `paneOf` field (WP-P does not add it), the
+  pane-rule parts of WP2 (`applyHook` pane rule, delivery.ts, jump-pane.ts, restart.ts), the PANE fact in the Detail,
+  the safety tests in §8, and the C-2 refusal of `⏎` on a child whose parent ended. Kept from C-2: a live child of an
+  ended parent leaves the tree and shows `↳ of <parent> (ended)`. Where REQ-62-11 names `paneOf`, read it as
+  "a linked child" only if a child has no pane of its own; otherwise a child previews like any session.
 
 ## R. Review amendments (2026-12-21)
 
@@ -915,7 +926,7 @@ Draft questions 2 (folded or open) and 9 (O11) are closed by the review (C-7, C-
 | 1 | The `derived-from` record is not a documented Claude Code format, and 2.1.238 does not write it. | It is no longer the first signal: the first-hook hints are (C-1). The transcript still matters for children first seen after they ended and after a daemon restart. Parse defensively (unknown `v` ignored). WP0 finds the first version that writes it. If it goes away, a later RL can add a hooks-v4 header fed by a SessionStart `CLAUDE_ENV_FILE` export (Appendix B). |
 | 2 | How long do ended children stay? | 10 min under the parent; not configurable (fewer settings). |
 | 3 | A child that needs you: in the tree or lifted out? | Lifted into NEEDS YOU with `↳ of <parent>`. Attention beats structure. |
-| 4 | The aide line when the aide is stopped. | Hidden, with no `t asks`; the header says `aide stopped`. This narrows v2 item 5 ("never disappears") to states where `t` does something. **Owner to confirm.** |
+| 4 | The aide line when the aide is stopped. | Hidden, with no `t asks`; the header says `aide stopped`. This narrows v2 item 5 ("never disappears") to states where `t` does something. **Owner: yes (2026-12-21).** |
 | 5 | The debrief pane with no debriefs. | Hidden; the header says `debriefs (0)`. A one-line empty pane would be the empty-column problem again. |
 | 6 | Should old debriefs fold (`forYouAge`)? | No, not in the pane: it is where they are meant to be seen. Sorting puts the worst first. |
 | 7 | `y` starts a debrief from the TUI: new behaviour. | Yes, only inside the opened debrief (v2 M2). It is the CLI command the panel already tells you to type, run through the same path as `N`. |
