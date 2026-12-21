@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createKeyQueue, createKeyReader, ESCAPE_HINT_KEY, escapeTimeHint, escapeTimeText, isPaste, PASTE_END, PASTE_START, pasteText, splitKeys, tmuxEscapeTime } from "./keys.ts";
+import { createKeyQueue, createKeyReader, ESCAPE_HINT_KEY, escapeTimeHint, escapeTimeNotice, escapeTimeText, isPaste, PASTE_END, PASTE_START, pasteText, splitKeys, tmuxEscapeTime } from "./keys.ts";
 
 const ESC = "\x1b";
 const UP = "\x1b[A";
@@ -193,8 +193,10 @@ describe("RL-59 WP1 tmux escape-time", () => {
     expect(await escapeTimeHint({ configDir: dir, runner: fake("500"), inTmux: false })).toBeUndefined();
     expect(await escapeTimeHint({ configDir: dir, runner: fake("10"), inTmux: true })).toBeUndefined();
     const h = await escapeTimeHint({ configDir: dir, runner: fake("500"), inTmux: true });
-    expect(h?.text).toBe(escapeTimeText(500));
-    expect(h?.text).toContain("set -s escape-time 10");
+    // RL-62 REQ-62-32: the TUI shows the short form; mesh doctor keeps the full text.
+    expect(h?.text).toBe(escapeTimeNotice(500));
+    expect(h?.text).toBe("tmux escape-time is 500 ms: Esc is slow · mesh doctor shows the fix");
+    expect(escapeTimeText(500)).toContain("set -s escape-time 10");
     h?.markShown();
     const saved = JSON.parse(readFileSync(join(dir, "tui.json"), "utf8")) as Record<string, unknown>;
     expect(saved).toEqual({ columns: ["name", "status"], [ESCAPE_HINT_KEY]: true });

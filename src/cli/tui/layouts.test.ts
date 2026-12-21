@@ -8,7 +8,7 @@ import { VtScreen } from "../../../test/helpers/vt-screen.ts";
 import type { AideTurn, AideView, DaemonClient } from "../client.ts";
 import type { Message, Session } from "../../protocol/index.ts";
 import type { ActivityFeedView } from "../../protocol/views.ts";
-import { AIDE_ANSWER_MS, AIDE_TYPING_HINTS, aideLineState, aideLineText, AideLineTurns, renderAideLine, renderAidePrompt } from "./aideline.ts";
+import { AIDE_ANSWER_MS, AIDE_TYPING_HINTS, aideLineHidden, aideLineState, aideLineText, AideLineTurns, renderAideLine, renderAidePrompt } from "./aideline.ts";
 import {
   ACTIVITY_MS,
   ActivityPoller,
@@ -23,13 +23,15 @@ import {
   PREVIEW_MIN_MS,
   PREVIEW_RETRY_MS,
   PreviewPoller,
+  previewable,
+  sessionKeys,
   type ForYouRow,
   type LayoutFrame,
   type PollClock,
 } from "./layouts.ts";
-import { claudeNotice, listChrome, type View } from "./render.ts";
+import { claudeNotice, guardWidth, listChrome, type View } from "./render.ts";
 import { Screen, visibleWidth } from "./screen.ts";
-import { settingsKey } from "./settings.ts";
+import { DEFAULT_SETTINGS, settingsKey } from "./settings.ts";
 import { createTheme } from "./theme.ts";
 import { runTui, type TuiOptions } from "./tui.ts";
 
@@ -64,7 +66,7 @@ function sess(i: number, o: Partial<Session> = {}): Session {
 /** The v2 mockup's rows: 3 need you, 3 working, 1 quiet, 3 idle, 2 ended. */
 function mockSessions(): Session[] {
   return [
-    sess(1, { name: "auth-fix", repo: { id: "a", name: "api-server" }, cwd: "/home/dev01/src/api-server", state: "needs_you", needs: "permission", lastMessage: "I added the middleware and want to run the auth tests before I commit. If they pass I will open the MR.", step: "G12.api", ctxTokens: 76_000, model: "claude-opus-4-7", effort: "high", permissionMode: "default", turns: 14, claudeVersion: "2.1.353", remoteControl: true, autopilot: "nudge", nudges: 0 }),
+    sess(1, { name: "auth-fix", repo: { id: "a", name: "api-server" }, cwd: "/home/dev01/src/api-server", pane: "%3", state: "needs_you", needs: "permission", lastMessage: "I added the middleware and want to run the auth tests before I commit. If they pass I will open the MR.", step: "G12.api", ctxTokens: 76_000, model: "claude-opus-4-7", effort: "high", permissionMode: "default", turns: 14, claudeVersion: "2.1.353", remoteControl: true, autopilot: "nudge", nudges: 0 }),
     sess(2, { name: "ui-polish", state: "needs_you", needs: "question", lastMessage: "keep the v4 fallback or drop it?", ctxTokens: 142_000, claudeVersion: "2.1.347", claudeOutdated: true }),
     sess(3, { name: "tf-plan", state: "needs_you", needs: "input" }),
     sess(4, { name: "ratelimit", state: "working", turns: 7, shells: 2 }),
@@ -152,7 +154,9 @@ describe("RL-59 T4 aide line", () => {
     expect(ans).toMatchObject({ kind: "answer", id: 14 });
     const text = aideLineText(ans, 140);
     expect(text).toMatch(/^◆ #14 \d\d:\d\d 3 sessions wait on you; the oldest is auth-fix \(12m, permission\)\. +t asks$/);
-    expect(visibleWidth(text)).toBe(140);
+    // RL-62 REQ-62-35: `◆` counts 2 where ambiguous glyphs are wide, so the line is one column short of 140.
+    expect(guardWidth(text)).toBe(140);
+    expect(visibleWidth(text)).toBe(139);
     // 30 minutes after the answer ended: idle.
     expect(aideLineState(a, { last: answered }, (answered.endedAt as number) + AIDE_ANSWER_MS + 1)).toMatchObject({ kind: "idle", state: "idle" });
     expect(aideLineText({ kind: "idle", state: "idle", queued: 0 }, 100)).toMatch(/^◆ aide idle +t asks$/);
@@ -169,8 +173,9 @@ describe("RL-59 T4 aide line", () => {
     // Exact width at every size, and in colour; a long answer is cut, never wrapped.
     const long = { ...answered, answer: "x".repeat(500) };
     for (const width of [40, 100, 140, 200]) {
-      expect(visibleWidth(aideLineText(aideLineState(a, { last: long }, NOW), width))).toBe(width);
-      expect(visibleWidth(renderAideLine(aideLineState(a, { last: long }, NOW), width, createTheme({ COLORTERM: "truecolor" })))).toBe(width);
+      // RL-62 REQ-62-35: exact with `◆` counted 2.
+      expect(guardWidth(aideLineText(aideLineState(a, { last: long }, NOW), width))).toBe(width);
+      expect(guardWidth(renderAideLine(aideLineState(a, { last: long }, NOW), width, createTheme({ COLORTERM: "truecolor" })))).toBe(width);
       expect(visibleWidth(renderAidePrompt("y".repeat(300), width, createTheme({ COLORTERM: "truecolor" })))).toBeLessThanOrEqual(width);
     }
   });
@@ -266,7 +271,7 @@ describe("RL-59 T4 layouts at 100x30, 140x40, 200x50", () => {
   });
 
   it("test_RL59_T4_detail_right_at_200x50: list 120, divider, panel 79; rules ┬ and ┴; activity under the panel", () => {
-    const f = composeLayout({ view: view(200, 50), layout: "detail", forYou, activity: { feed: activity }, preview: { sid: "s001", lines: ["$ pnpm test --filter auth", "\x1b[32m✓ 12 passed\x1b[0m"], pane: "%3" } });
+    const f = composeLayout({ view: view(200, 50), layout: "detail", forYou, activity: { feed: activity }, previewOn: true, preview: { sid: "s001", lines: ["$ pnpm test --filter auth", "\x1b[32m✓ 12 passed\x1b[0m"], pane: "%3" } });
     expect(f.panel).toBe("right");
     const byName = Object.fromEntries(f.regions.map((r) => [r.name, r]));
     expect(f.regions.map((r) => r.name)).toEqual(["head", "top", "list", "divider", "detail", "preview", "activity", "bottom", "chrome"]);
@@ -343,7 +348,7 @@ describe("RL-59 T4 layouts at 100x30, 140x40, 200x50", () => {
     expect(nextLayout("band", 200)).toBe("detail");
     expect(nextLayout("detail", 100)).toBe("list");
     // ⏎ on Layout in the settings panel saves the layout of this run.
-    expect(settingsKey({ cursor: 2 }, { columns: [], ctx: "percent", layout: "band", aide: "line", bell: "off", forYouAge: "7d", mouse: "off", ctxWindow: {} }, ENTER)).toEqual({ kind: "set", change: { layout: "band" } });
+    expect(settingsKey({ cursor: 2 }, { ...DEFAULT_SETTINGS, columns: [], layout: "band" }, ENTER)).toEqual({ kind: "set", change: { layout: "band" } });
   });
 
   it("test_RL59_T4_small_terminals: band and detail fall back to the list when they cannot fit", () => {
@@ -359,7 +364,7 @@ describe("RL-59 T4 regions cost nothing when unchanged", () => {
     const out = { columns: 200, rows: 50, write: (d: string) => writes.push(d) };
     const screen = new Screen(out, { sync: false });
     const v = view(200, 50);
-    const paint = (vv: View) => screen.paint({ regions: composeLayout({ view: vv, layout: "detail", forYou, activity: { feed: activity }, preview: { sid: "s001", lines: ["ok"] } }).regions });
+    const paint = (vv: View) => screen.paint({ regions: composeLayout({ view: vv, layout: "detail", forYou, activity: { feed: activity }, previewOn: true, preview: { sid: "s001", lines: ["ok"] } }).regions });
     expect(paint(v)).toBeGreaterThan(0);
     // The same frame: nothing written; the keyed regions are skipped without comparing their lines.
     const skipped = screen.stats.skipped;
@@ -633,13 +638,15 @@ describe("RL-59 T4 keys through runTui", () => {
     const sent = s.f.calls.filter((c) => c.name === "aideAsk").map((c) => c.args);
     await s.stop();
     expect(before[28]).toMatch(/^◆ #14 \d\d:\d\d two reviews wait on you +t asks$/);
-    expect(before[29]).toContain("t ask aide");
+    // RL-62 REQ-62-5: `t` is not on the hint line: the aide line ends with `t asks`.
+    expect(before[29]).toContain("⏎ jump · s say · i next");
+    expect(before[29]).not.toContain("t ask");
     expect(asking[28]).toMatch(/^◆ ask › ▌ +⏎ sends · Esc$/);
     expect(asking[29]).toBe(AIDE_TYPING_HINTS);
     // Nothing moved: the list above is the same.
     expect(asking.slice(0, 27)).toEqual(before.slice(0, 27));
     expect(back[28]).toMatch(/^◆ #14/);
-    expect(back[29]).toContain("t ask aide");
+    expect(back[29]).toContain("⏎ jump");
     expect(draft).toMatch(/^◆ ask › hi▌/);
     expect(left[28]).toMatch(/^◆ #14/);
     expect(up).toMatch(/^◆ ask › what waits on me\?▌/);
@@ -684,7 +691,8 @@ describe("RL-59 T4 keys through runTui", () => {
   });
 
   it("test_RL59_T4_auto_wide_reads_preview: auto at 200 columns draws Detail at the right and reads the selected pane", async () => {
-    const s = await start([200, 50]);
+    // RL-62 REQ-62-10: only with the preview setting on.
+    const s = await start([200, 50], { settings: { preview: "on" } });
     await sleep(300);
     const screen = s.t.screen();
     const previews = s.f.calls.filter((c) => c.name === "preview").map((c) => c.args[0]);
@@ -715,5 +723,170 @@ describe("RL-59 T4 keys through runTui", () => {
     await s.stop();
     expect(before).not.toContain("◆ #14");
     expect(asking).toContain("ask aide: ▌");
+  });
+});
+
+describe("RL-62 WP4 preview setting, KEYS fact, aide line", () => {
+  it("test_RL62_REQ10_preview_off_by_default: no preview region, shows.preview 0, the rows go to the detail", () => {
+    expect(DEFAULT_SETTINGS.preview).toBe("off");
+    const off = composeLayout({ view: view(200, 50), layout: "detail", forYou, activity: { feed: activity }, preview: { sid: "s001", lines: ["ok"], pane: "%3" } });
+    const on = composeLayout({ view: view(200, 50), layout: "detail", forYou, activity: { feed: activity }, previewOn: true, preview: { sid: "s001", lines: ["ok"], pane: "%3" } });
+    expect(off.regions.map((r) => r.name)).not.toContain("preview");
+    expect(off.shows.preview).toBe(0);
+    expect(checkFrame(off, 200, 50).join("\n")).not.toContain("PREVIEW");
+    const detailH = (f: LayoutFrame) => f.regions.find((r) => r.name === "detail")?.height ?? 0;
+    const previewH = on.regions.find((r) => r.name === "preview")?.height ?? 0;
+    expect(previewH).toBeGreaterThan(0);
+    expect(detailH(off)).toBe(detailH(on) + previewH);
+  });
+
+  it("test_RL62_REQ10_bottom_panel_as_high_as_its_content: at most a third of the height; the rest goes to the list", () => {
+    const off = composeLayout({ view: view(140, 40), layout: "detail", forYou, activity: { feed: activity } });
+    const on = composeLayout({ view: view(140, 40), layout: "detail", forYou, activity: { feed: activity }, previewOn: true, preview: { sid: "s001", lines: ["$ make test"], pane: "%3" } });
+    const panel = (f: LayoutFrame) => f.regions.find((r) => r.name === "panel");
+    const list = (f: LayoutFrame) => f.regions.find((r) => r.name === "list");
+    expect(off.panel).toBe("bottom");
+    const offPanel = panel(off)!;
+    expect(offPanel.height).toBeLessThanOrEqual(Math.floor(40 / 3));
+    // Its last line is the activity line: nothing empty below the content.
+    expect(offPanel.lines.at(-1)).toMatch(/^ {2}ACTIVITY/);
+    expect(offPanel.lines.join("\n")).not.toContain("PREVIEW");
+    expect(off.shows.preview).toBe(0);
+    expect(list(off)!.height).toBeGreaterThan(list(on)!.height ?? 0);
+    expect(panel(on)!.lines.join("\n")).toContain("PREVIEW");
+    checkFrame(off, 140, 40);
+  });
+
+  it("test_RL62_REQ11_no_preview_for_ended_or_paneless: with the setting on, an ended or pane-less session shows no PREVIEW part", () => {
+    expect(previewable(sess(1, { pane: "%1" }))).toBe(true);
+    expect(previewable(sess(1, { pane: "%1", state: "ended" }))).toBe(false);
+    expect(previewable(sess(1))).toBe(false);
+    for (const [sid, w, h] of [["s011", 200, 50], ["s004", 200, 50], ["s011", 140, 40], ["s004", 140, 40]] as const) {
+      const f = composeLayout({ view: view(w, h, { selected: sid }), layout: "detail", forYou, activity: { feed: activity }, previewOn: true, preview: { sid, lines: ["x"], error: NO_PANE } });
+      const text = checkFrame(f, w, h).join("\n");
+      expect(text, `${sid} at ${w}`).not.toContain("PREVIEW");
+      expect(text).not.toContain(NO_PANE);
+      expect(f.shows.preview).toBe(0);
+    }
+  });
+
+  it("test_RL62_REQ34_ended_keys_fact: an ENDED session shows the resume line, no Remote Control or autopilot", () => {
+    const f = composeLayout({ view: view(200, 50, { selected: "s011", row: "ended" }), layout: "detail", forYou, activity: { feed: activity } });
+    const panel = checkFrame(f, 200, 50).map((l) => l.slice(121)).join("\n");
+    expect(panel).toContain("ENDED");
+    expect(panel.replace(/\s+/g, " ")).toContain("KEYS ⏎ shows how to resume · resume: claude --resume c11 (in ~/src/repo11)");
+    expect(panel).not.toContain("Remote Control");
+    expect(panel).not.toContain("autopilot");
+    expect(panel).not.toContain("L labels");
+    expect(sessionKeys(sess(3, { state: "ended", claudeSessionIds: [] }), "ended", "/home/dev01")).toBe("⏎ shows how to resume · no Claude session id was recorded; start claude in ~/src/repo3");
+  });
+
+  it("test_RL62_REQ5_keys_fact_follows_the_hint_line: a live session names only its row's keys", () => {
+    const live = composeLayout({ view: view(200, 50, { row: "session" }), layout: "detail", forYou, activity: { feed: activity } });
+    const panel = checkFrame(live, 200, 50).map((l) => l.slice(121)).join("\n");
+    expect(panel).toContain("KEYS           ⏎ jump · s say");
+    for (const k of ["a autopilot", "L labels", "n next step"]) expect(panel).not.toContain(k);
+    expect(sessionKeys(sess(2, { claudeOutdated: true, suspended: true }), "session")).toBe("⏎ jump · s say · x kill · U restart");
+    expect(sessionKeys(sess(2), "parent-open")).toBe("⏎ jump · ← fold · s say");
+    expect(sessionKeys(sess(2), "parent-folded")).toBe("⏎ jump · → unfold · s say");
+    expect(sessionKeys(sess(2), "child")).toBe("⏎ jump to its parent");
+  });
+
+  it("test_RL62_REQ31_aide_line_hidden_when_stopped_or_down: no line and no t asks; an answer still shows", () => {
+    const base = { enabled: true, turnsToday: 0, packs: [], openProposals: 0 } as unknown as AideView;
+    for (const state of ["stopped", "down"] as const) {
+      const st = aideLineState({ ...base, state } as AideView, {}, NOW);
+      expect(aideLineHidden(st), state).toBe(true);
+    }
+    for (const state of ["idle", "working", "starting", "off"] as const) expect(aideLineHidden(aideLineState({ ...base, state } as AideView, {}, NOW)), state).toBe(false);
+    // An answer from the last 30 min shows even when the aide stopped since.
+    const answered = { id: 3, at: NOW - 90_000, origin: "person", question: "q", answer: "the answer", state: "answered", views: [], endedAt: NOW - 60_000 } as AideTurn;
+    const st = aideLineState({ ...base, state: "stopped", lastTurn: { id: 3, state: "answered", endedAt: answered.endedAt, origin: "person" } } as AideView, { last: answered }, NOW);
+    expect(st.kind).toBe("answer");
+    expect(aideLineHidden(st)).toBe(false);
+  });
+
+  it("test_RL62_REQ31_tui_stopped_aide: no aide line, no t asks; the header's right part says aide stopped", async () => {
+    const t = fakeTerminal(120, 30);
+    const f = fakeClient(mockSessions());
+    Object.assign(f.client, { aide: async () => ({ enabled: true, state: "stopped", turnsToday: 0, packs: [], openProposals: 0 }) });
+    const done = runTui(f.client, { header: "mesh test", env: {}, layout: "list" });
+    done.catch(() => undefined);
+    await sleep(250);
+    const screen = t.screen();
+    t.input.write("\x03");
+    await Promise.race([done.catch(() => 0), sleep(500)]);
+    const lines = screen.split("\n");
+    expect(screen).not.toContain("t asks");
+    expect(screen).not.toContain("◆ aide stopped");
+    expect(lines[0]).toMatch(/^mesh test · needs you \(3\) · for you \(0\) · offers \(0\) · debriefs \(0\) +aide stopped$/);
+    expect(guardWidth(lines[0] ?? "")).toBeLessThanOrEqual(120);
+  });
+
+  it("test_RL62_REQ8_header_right_part_only_while_the_aide_line_is_hidden", async () => {
+    const s = await start([120, 30], { layout: "list" });
+    const screen = s.t.screen().split("\n");
+    await s.stop();
+    // The aide line shows (an answer): the header has no aide part.
+    expect(screen[28]).toMatch(/^◆ #14/);
+    expect(screen[0]).toBe("mesh test · needs you (3) · for you (0) · offers (0) · debriefs (0)");
+  });
+
+  it("test_RL62_REQ10_preview_setting_through_the_c_panel: turned on in c, Detail reads the preview", async () => {
+    const saved: unknown[] = [];
+    const s = await start([200, 50], { saveSettings: (x) => saved.push(x) });
+    await sleep(150);
+    const before = s.f.count("preview");
+    await s.t.press("c", "j", "j", "j", "j", "j", "j", " ", "c");
+    await sleep(700);
+    const after = s.f.count("preview");
+    const screen = s.t.screen();
+    await s.stop();
+    expect(before).toBe(0);
+    expect(saved).toContainEqual({ preview: "on" });
+    expect(after).toBeGreaterThan(0);
+    expect(screen).toContain("─ PREVIEW · %1 · live");
+  });
+
+  it("test_RL62_REQ10_tui_preview_off_makes_no_preview_request", async () => {
+    const s = await start([200, 50]);
+    await sleep(300);
+    const screen = s.t.screen();
+    const n = s.f.count("preview");
+    await s.stop();
+    expect(screen.split("\n")[1]).toContain("┬");
+    expect(screen).not.toContain("PREVIEW");
+    expect(n).toBe(0);
+  });
+
+  it("test_RL62_REQ34_enter_on_ended_puts_the_resume_line_in_the_status: it never jumps", async () => {
+    const jump = vi.fn(async () => ({ ok: true, message: "" }));
+    const sessions = [sess(1, { name: "live", state: "idle", pane: "%1" }), sess(2, { name: "gone", state: "ended", endedReason: "other", pane: "%2", cwd: "/home/dev01/src/gone" })];
+    const s = await start([120, 30], { layout: "list", jump, home: "/home/dev01" }, sessions);
+    // The ended row is the last one.
+    await s.t.press("j", "j", "j");
+    const hints = s.t.line(29);
+    await s.t.press(ENTER);
+    const screen = s.t.screen();
+    await s.stop();
+    expect(hints).toContain("⏎ how to resume · i next · / find · ? keys · q quit");
+    expect(jump).not.toHaveBeenCalled();
+    expect(screen).toContain("resume: claude --resume c2 (in ~/src/gone)");
+  });
+
+  it("test_RL62_REQ32_escape_notice_in_the_notice_slot_for_a_while_never_in_status", async () => {
+    const markShown = vi.fn();
+    const s = await start([120, 30], { layout: "list", escapeNoticeMs: 400, escapeHint: async () => ({ text: "tmux escape-time is 500 ms: Esc is slow · mesh doctor shows the fix", markShown }) });
+    const shown = s.t.screen().split("\n");
+    await sleep(600);
+    const later = s.t.screen();
+    await s.stop();
+    // The notice slot: above the aide line and the hints; the hints are the last line (no status under them).
+    const at = shown.findIndex((l) => l.startsWith("tmux escape-time is 500 ms: Esc is slow · mesh doctor shows the fix"));
+    expect(at).toBeGreaterThan(0);
+    expect(shown[at + 1]).toMatch(/^◆ #14/);
+    expect(shown[29]).toContain("? keys · q quit");
+    expect(markShown).toHaveBeenCalledTimes(1);
+    expect(later).not.toContain("tmux escape-time");
   });
 });

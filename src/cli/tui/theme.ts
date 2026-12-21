@@ -74,6 +74,7 @@ export type IconName =
   | "upkeep"
   | "question"
   | "offer"
+  | "debrief"
   | "cursor";
 
 export const ICONS: Record<IconName, { glyph: string; ascii: string; role: Role }> = {
@@ -88,6 +89,8 @@ export const ICONS: Record<IconName, { glyph: string; ascii: string; role: Role 
   upkeep: { glyph: "▲", ascii: "^", role: "good" },
   question: { glyph: "?", ascii: "?", role: "warn" },
   offer: { glyph: "→", ascii: ">", role: "accent" },
+  /** RL-62 REQ-62-33: a debrief (`?` stays for hub questions). */
+  debrief: { glyph: "≡", ascii: "=", role: "accent" },
   cursor: { glyph: "›", ascii: ">", role: "accent" },
 };
 

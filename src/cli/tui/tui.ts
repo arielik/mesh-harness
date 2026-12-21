@@ -15,10 +15,10 @@ import { listFolders, startFolderSession } from "../new-session.ts";
 import { refusalText, restartRefusal, restartSession } from "../restart.ts";
 import { selfArgv } from "../reexec.ts";
 import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type Picker } from "./columns.ts";
-import { createKeyQueue, createKeyReader, isPaste, PASTE_OFF, PASTE_ON, pasteText } from "./keys.ts";
+import { createKeyQueue, createKeyReader, ESCAPE_NOTICE_MS, isPaste, PASTE_OFF, PASTE_ON, pasteText } from "./keys.ts";
 import { isMouse, MOUSE_OFF, MOUSE_ON, parseMouse, type MouseEvent } from "./mouse.ts";
 import { renderKeys, renderSettings } from "./overlays.ts";
-import { AIDE_TYPING_HINTS, AideLineTurns, aideLineState, renderAideLine, renderAidePrompt } from "./aideline.ts";
+import { AIDE_TYPING_HINTS, AideLineTurns, aideLineHidden, aideLineState, renderAideLine, renderAidePrompt } from "./aideline.ts";
 import { ActivityPoller, composeLayout, detailPanelWidth, drawnLayout, nextLayout, PreviewPoller, previewVersion, type ForYouRow } from "./layouts.ts";
 import { actOutcome, buildForYou, freshRows, itemKeys, OLDER_KEY, olderRow, itemPages, openHints, openLines, pagerLines, proposalTextPages, renderPager, SnoozeStore, type ForYouItem, type PagerState } from "./foryou.ts";
 import { Screen, statsEnabled, visibleWidth, type Region } from "./screen.ts";
@@ -67,12 +67,14 @@ import {
   renderPicker,
   renderPulses,
   renderWatch,
+  resumeLine,
   PULSES_FOOTER,
   updateNotice,
   useColor,
   watchRoom,
   whoOf,
   type GoalRow,
+  type HintContext,
   type LoginCase,
   type LoginInput,
   type NewPanelState,
@@ -162,9 +164,11 @@ export interface TuiOptions {
   stateDir?: string | undefined;
   /**
    * RL-59 WP1: the one-time hint about a slow tmux `escape-time` (`escapeTimeHint` of keys.ts, set by the
-   * `tui` command); shown on the status line when it is free, then marked shown.
+   * `tui` command); RL-62 REQ-62-32: shown in the notice slot for 20 s (never in the status), then marked shown.
    */
   escapeHint?: (() => Promise<{ text: string; markShown(): void } | undefined>) | undefined;
+  /** RL-62 REQ-62-32: how long the escape-time notice shows (default ESCAPE_NOTICE_MS; tests shorten it). */
+  escapeNoticeMs?: number | undefined;
   /** RL-59 T1: the saved settings (tui.json); `columns` above wins over `settings.columns`. */
   settings?: Partial<TuiSettings> | undefined;
   /** RL-59 T1: save a setting the `c` panel changed (tui.json, other keys kept). */
@@ -357,6 +361,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   /** RL-45 REQ-TU-4: `lastTurn` of the last reply (`id:state`); null until the first reply (the baseline). */
   let aideBase: string | null = null;
   let aideNoticeUntil = 0;
+  /** RL-62 REQ-62-32: the tmux escape-time notice, until it times out. */
+  let tmuxNotice: string | undefined;
   /** RL-45 REQ-TU-3: the `T` panel, its data, its cursor (0: the top line) and scroll (lines above the end). */
   let aideOpen = false;
   let aideTurnList: AideTurn[] = [];
@@ -428,6 +434,23 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   const aideSession = (): Session | undefined => data.sessions.find((s) => s.state !== "ended" && (isAide(s) || (aide?.sid !== undefined && s.sid === aide.sid)));
   /** RL-45 REQ-TU-4: `aide()` answers and the state is not `off`, or a role session is live. */
   const aideShown = (): boolean => aide !== undefined && (aide.state !== "off" || aideSession() !== undefined);
+
+  /**
+   * RL-62 REQ-62-5: the hint context of the row under the cursor. A FOR YOU item; an ended session; a running child
+   * (`⏎` reaches its parent's pane when it runs in it); else a live session. WP5 adds the debrief rows and WP6b the
+   * parent rows, with the keys (`b`, `→`, `←`) they name.
+   */
+  const hintRowOf = (onItem: boolean, s: Session | undefined): HintContext | undefined => {
+    if (onItem) return "item";
+    if (!s) return undefined;
+    if (s.state === "ended") return "ended";
+    const parent = settings.subSessions !== "flat" && s.parent !== undefined ? data.sessions.find((p) => p.sid === s.parent) : undefined;
+    if (parent) {
+      const loose = parent.state === "ended" || s.parentVia === "environ-unverified" || s.parentVia === "transcript-unverified";
+      return !loose && s.pane !== undefined && s.pane === parent.pane ? "child" : "child-loose";
+    }
+    return "session";
+  };
 
   const draw = () => {
     if (paused || stopped) return;
@@ -522,11 +545,18 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     if (opened) opened.page = Math.min(opened.page, openPages - 1);
     // RL-57 REQ-V-7: the older-Claude notice, on the session list only (U acts there).
     const outdatedNotice = claudeNotice(outdatedCount(data.sessions), installedOf(daemonStatus)?.version, width, color);
-    // RL-59 T4: the aide line (setting `aide: line`); `t` turns it into the prompt.
+    // RL-59 T4: the aide line (setting `aide: line`); `t` turns it into the prompt. RL-62 REQ-62-31: none while
+    // the aide is stopped or down with no recent answer (the prompt still takes the line when `t` opens it).
+    const aideSt = aide ? aideLineState(aide, aideTurns, now) : undefined;
     const aideLineOn = settings.aide === "line" && aide !== undefined && aideShown();
     const inLine = aideLineOn && prompt?.kind === "aide";
-    const aideLine = !aide || !aideLineOn ? undefined : inLine && prompt ? renderAidePrompt(prompt.value, width, theme) : renderAideLine(aideLineState(aide, aideTurns, now), width, theme);
-    const frame = composeLayout({ layout: drawnLayout(layout, width), forYou: fyRows, activity: activityPoll.state, preview: previewPoll.state, installed: installedOf(daemonStatus)?.version, view: {
+    const aideLine = !aide || !aideLineOn || !aideSt ? undefined : inLine && prompt ? renderAidePrompt(prompt.value, width, theme) : aideLineHidden(aideSt) ? undefined : renderAideLine(aideSt, width, theme);
+    // RL-62 REQ-62-8: the header names the aide's state only while the aide line does not show.
+    const headAide = aideLine === undefined && aide && aideShown() ? aideHeaderPart(aide, now) : undefined;
+    // RL-62 REQ-62-5: what the row under the cursor is, for the hint line and the Detail's KEYS fact.
+    const selSession = onItem ? undefined : list.find((s) => s.sid === selected);
+    const row = hintRowOf(onItem, selSession);
+    const frame = composeLayout({ layout: drawnLayout(layout, width), forYou: fyRows, activity: activityPoll.state, preview: previewPoll.state, previewOn: settings.preview === "on", installed: installedOf(daemonStatus)?.version, view: {
       sessions: data.sessions,
       messages: data.messages,
       selected,
@@ -537,14 +567,17 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       status,
       input: prompt && !inLine ? { label: prompt.label, value: prompt.value } : undefined,
       color,
-      offers: offers.length + debriefs.length,
+      offers: offers.length,
+      debriefs: debriefs.length,
       loginKey: opts.login !== undefined && currentLogin() !== undefined,
       killKey: list.find((s) => s.sid === selected)?.suspended === true,
       columns,
       home: opts.home,
-      aide: aidePart,
+      aide: headAide,
       aideKeys: aidePart !== undefined,
       ...extra,
+      tmuxNotice,
+      row,
       claudeNotice: outdatedNotice,
       upgradeKey: outdatedNotice !== undefined,
       theme,
@@ -2491,6 +2524,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           const run = runs.filter((r) => s.claudeSessionIds.includes(r.sessionId)).at(-1);
           if (run) return openWatch(run);
         }
+        // RL-62 REQ-62-34 (O7): Enter on an ended session says how to resume it; it never jumps (a pane can be reused).
+        if (s.state === "ended" && !isAide(s)) {
+          status = resumeLine(s, opts.home);
+          return draw();
+        }
         // RL-55 REQ-FU-8: Enter on an ended aide goes to the live aide, if there is one.
         const target = isAide(s) && s.state === "ended" ? aideSession() : s;
         if (!target) status = `the aide is ${aide?.state ?? "unknown"}`;
@@ -2569,11 +2607,17 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       );
     });
     opts.forYou?.(setForYou);
+    // RL-62 REQ-62-32: the escape-time hint goes in the notice slot for 20 s, once; never in the status.
     void opts.escapeHint?.().then(
       (h) => {
-        if (!h || stopped || status !== undefined) return;
-        status = h.text;
+        if (!h || stopped) return;
+        tmuxNotice = h.text;
         h.markShown();
+        const t = setTimeout(() => {
+          tmuxNotice = undefined;
+          draw();
+        }, opts.escapeNoticeMs ?? ESCAPE_NOTICE_MS);
+        t.unref?.();
         draw();
       },
       () => undefined,

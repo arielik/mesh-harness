@@ -15,7 +15,7 @@ import type { ActivityFeedView, ActivityItem, PreviewView } from "../../protocol
 import { messageStage } from "../../core/index.ts";
 import type { Message, Session } from "../../protocol/index.ts";
 import { cell, claudeCell, ctxPercent, ctxWindowOf, textWidth, tokens } from "./columns.ts";
-import { age, cleanLine, detail, forYouCount, forYouLine, forYouView, groupOf, listChrome, listHeadLine, renderList, since, themeOf, tildePath, wrapText, type ForYouRow, type ListFrame, type View } from "./render.ts";
+import { age, cleanLine, detail, forYouCount, forYouLine, forYouView, groupOf, listChrome, listHeadLine, renderList, resumeLine, since, themeOf, tildePath, wrapText, type ForYouRow, type HintContext, type ListFrame, type View } from "./render.ts";
 
 export { forYouLine, forYouView, type ForYouRow };
 import type { Region } from "./screen.ts";
@@ -69,6 +69,13 @@ export interface LayoutInput {
   preview?: PreviewState | undefined;
   /** The installed Claude Code version, for the detail's CLAUDE line. */
   installed?: string | undefined;
+  /** RL-62 REQ-62-10: the `preview` setting is `on` (default off: no preview region, so no preview read). */
+  previewOn?: boolean | undefined;
+}
+
+/** RL-62 REQ-62-11: a session whose pane can be previewed: live, with a pane of its own (not ended, not headless). */
+export function previewable(s: Session): boolean {
+  return s.state !== "ended" && s.pane !== undefined && s.pane !== "";
 }
 
 export interface LayoutFrame extends ListFrame {
@@ -233,14 +240,28 @@ export function sessionFacts(s: Session, c: DetailContext, short = false): [stri
   const run = [s.model?.replace(/^claude-/, ""), s.effort && `effort ${s.effort}`, s.permissionMode && `mode ${s.permissionMode}`, `${s.turns} turns`, `up ${age(c.now - s.startedAt)}`, short && `context ${context}`].filter(Boolean);
   out.push(["RUN", run.join(" · ")]);
   const version = s.claudeVersion ? (s.claudeOutdated ? `${claudeCell(s)} (${c.installed ?? "a newer one"} installed: U restarts it)` : `${s.claudeVersion}${c.installed && c.installed === s.claudeVersion ? " (latest)" : ""}`) : "version unknown";
-  const rc = s.state === "ended" || s.remoteControl === undefined ? "unknown" : s.remoteControl ? "on" : "off";
-  out.push(["CLAUDE", `${version} · Remote Control ${rc} · autopilot ${s.autopilot ?? "nudge"}, ${s.nudges ?? 0} sent`]);
+  // RL-62 REQ-62-34 (O7): an ended session has no Remote Control and no autopilot to speak of.
+  if (s.state === "ended") out.push(["CLAUDE", version]);
+  else {
+    const rc = s.remoteControl === undefined ? "unknown" : s.remoteControl ? "on" : "off";
+    out.push(["CLAUDE", `${version} · Remote Control ${rc} · autopilot ${s.autopilot ?? "nudge"}, ${s.nudges ?? 0} sent`]);
+  }
   return out;
 }
 
-/** The keys that act on the selected session (the panel takes none: it names them). */
-function sessionKeys(s: Session): string {
-  return ["⏎ jump", "s say", "a autopilot", "L labels", "n next step", s.suspended ? "x kill" : "", s.claudeOutdated ? "U restart" : ""].filter(Boolean).join(" · ");
+/**
+ * RL-62 REQ-62-5, REQ-62-34: the KEYS fact of the selected session: the keys of its hint line that act on the row (the
+ * panel takes none: it names them). An ended session: how to resume it (`⏎` puts that in the status, never jumps).
+ */
+export function sessionKeys(s: Session, row: HintContext | undefined, home?: string): string {
+  if (s.state === "ended" || row === "ended") return `⏎ shows how to resume · ${resumeLine(s, home)}`;
+  const keys =
+    row === "child"
+      ? ["⏎ jump to its parent"]
+      : row === "child-loose"
+        ? ["⏎ jump"]
+        : ["⏎ jump", row === "parent-open" ? "← fold" : row === "parent-folded" ? "→ unfold" : "", "s say"];
+  return [...keys, s.suspended ? "x kill" : "", s.claudeOutdated ? "U restart" : ""].filter(Boolean).join(" · ");
 }
 
 /** A labelled fact as lines at a width: the label dim, the text wrapped under itself (at most `max` lines). */
@@ -270,7 +291,7 @@ export function detailBody(v: View, item: ForYouRow | undefined, s: Session | un
     const pct = label === "CONTEXT" ? ctxPercent(s, c.ctxWindow) : undefined;
     out.push(...factLines(label, text, width, label === "LAST" ? (bottom ? 2 : 4) : label === "MESSAGES" && !bottom ? 3 : bottom ? 1 : 2, th, pct));
   }
-  if (!bottom) out.push(...factLines("KEYS", sessionKeys(s), width, 2, th));
+  if (!bottom) out.push(...factLines("KEYS", sessionKeys(s, v.row, v.home), width, 2, th));
   return out;
 }
 
@@ -372,7 +393,8 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
     const top = th.fg("rule", r.repeat(L) + (th.ascii ? "+" : "┬")) + ruleLine(title.left, title.right, pw, th);
     const bottom = th.fg("rule", r.repeat(L) + (th.ascii ? "+" : "┴") + r.repeat(pw));
     const actH = Math.min(16, Math.max(4, Math.floor(midH / 3)));
-    const prevH = s ? Math.min(16, Math.max(0, midH - actH - 14)) : 0;
+    // RL-62 REQ-62-10/11: a preview only with the setting on, and only of a pane that can be previewed.
+    const prevH = s && inp.previewOn && previewable(s) ? Math.min(16, Math.max(0, midH - actH - 14)) : 0;
     const previewH = prevH >= 4 ? prevH : 0;
     const detailH = midH - actH - previewH;
     const body = sized(detailBody(v, item, s, c, pw, false, th), detailH);
@@ -389,13 +411,16 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
     return { ...f, sidAt: placeSids(f.sidAt, midRow, H), layout: "detail", panel: "right", regions, shows: { activity: true, preview: s && previewH ? previewH - 1 : 0 } };
   }
 
-  // Below 180 columns: the panel at the bottom, full width (S7).
-  const panelH = Math.min(14, Math.max(5, Math.floor(H / 3)));
+  // Below 180 columns: the panel at the bottom, full width (S7). RL-62 REQ-62-10: with no preview it is only as
+  // high as its content (rule, facts, the activity line), at most the cap; the rest goes to the list.
+  const content = detailBody(v, item, s, c, W, true, th);
+  const withPreview = s !== undefined && inp.previewOn === true && previewable(s);
+  const cap = Math.min(14, Math.max(5, Math.floor(H / 3)));
+  const panelH = withPreview ? cap : Math.min(cap, content.length + 2);
   const panelRow = chromeRow - panelH;
   const listH = panelRow - 1;
   if (listH < 4) return asList();
   const f = renderList({ ...lv, bare: true, height: listH });
-  const content = detailBody(v, item, s, c, W, true, th);
   const room = panelH - 1;
   const lines = content.slice(0, room);
   let activity = false;
@@ -404,7 +429,7 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
     lines.push(activityOneLine(inp.activity, W, th));
     activity = true;
   }
-  if (s && room - lines.length >= 3) {
+  if (s && withPreview && room - lines.length >= 3) {
     preview = room - lines.length - 1;
     lines.push(...previewLines(inp.preview, s, W, room - lines.length, true, th));
   }
