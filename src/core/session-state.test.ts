@@ -242,6 +242,22 @@ describe("RL-62 REQ-62-30: CTX per transcript", () => {
     expect(only(applyTranscriptMtime(sessions, "sid-1", 30, { tokens: undefined, path: T2 }).sessions).ctxTokens).toBeUndefined();
   });
 
+  it("review r1 S-1: a late SessionEnd of /clear does not take the old transcript back", () => {
+    let sessions = run([hook("SessionStart", 0, { transcriptPath: T1 })]);
+    sessions = applyTranscriptMtime(sessions, "sid-1", 10, { tokens: 52_000, path: T1 }).sessions;
+    sessions = applyHook(sessions, hook("SessionStart", 21, { claudeSessionId: "c2", source: "clear", transcriptPath: T2 }), ctx(21)).sessions;
+    // The old conversation's SessionEnd arrives after the new one's SessionStart (async hooks).
+    sessions = applyHook(sessions, hook("SessionEnd", 22, { reason: "clear", transcriptPath: T1 }), ctx(22)).sessions;
+    const s = only(sessions);
+    expect(s.transcriptPath).toBe(T2);
+    expect(s.ctxTokens).toBeUndefined();
+    // In order, the SessionEnd before the SessionStart also leaves the new path in place.
+    let inOrder = run([hook("SessionStart", 0, { transcriptPath: T1 })]);
+    inOrder = applyHook(inOrder, hook("SessionEnd", 20, { reason: "clear", transcriptPath: T1 }), ctx(20)).sessions;
+    inOrder = applyHook(inOrder, hook("SessionStart", 21, { claudeSessionId: "c2", source: "clear", transcriptPath: T2 }), ctx(21)).sessions;
+    expect(only(inOrder).transcriptPath).toBe(T2);
+  });
+
   it("a SessionStart with source clear resets even on the same path; a resume does not", () => {
     let sessions = run([hook("SessionStart", 0, { transcriptPath: T1 })]);
     sessions = applyTranscriptMtime(sessions, "sid-1", 10, { tokens: 52_000, path: T1 }).sessions;

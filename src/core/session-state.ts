@@ -178,13 +178,16 @@ export function applyHook(sessions: Session[], ev: HookEvent, ctx: Ctx): Result 
 
   if (ev.agent === "opencode") s.agent = "opencode";
   if (ev.pluginVersion !== undefined) s.pluginVersion = ev.pluginVersion;
-  if (ev.kind !== "SessionEnd" || ev.reason !== "clear") addClaudeId(s, ev.claudeSessionId);
+  // A SessionEnd of `/clear` names the old conversation (its id and transcript); async hooks can bring it
+  // after the new conversation's SessionStart, so it must not take either back (review r1 S-1).
+  const clearEnd = ev.kind === "SessionEnd" && ev.reason === "clear";
+  if (!clearEnd) addClaudeId(s, ev.claudeSessionId);
   if (ev.pid !== undefined) s.pid = ev.pid;
   // RL-37: a hook ran, so the process runs again (fg).
   delete s.suspended;
   if (ev.pane !== undefined) s.pane = ev.pane;
   if (ev.tmuxSocket !== undefined) s.tmuxSocket = ev.tmuxSocket;
-  if (ev.transcriptPath !== undefined) s.transcriptPath = ev.transcriptPath;
+  if (ev.transcriptPath !== undefined && !clearEnd) s.transcriptPath = ev.transcriptPath;
   // RL-62 REQ-62-30: the context in use belongs to the transcript it was read from; a new one
   // (`/clear` writes a new file) or a SessionStart after `/clear` starts again at "—".
   if (s.ctxPath !== undefined && s.transcriptPath !== undefined && s.transcriptPath !== s.ctxPath) clearCtx(s);
