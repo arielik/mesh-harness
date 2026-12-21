@@ -240,7 +240,9 @@ import type {
   ConsumedItem,
   DebriefItem,
   DebriefList,
+  DebriefSource,
   DebriefSummary,
+  DebriefTopItem,
   DebriefView,
   DecidedView,
   DisposeRequest,
@@ -281,6 +283,7 @@ import type {
   ReopenItemResult,
   ReviewUpload,
   StoredRecord,
+  Severity,
   StoredReview,
   StoredReviewItem,
   FireResult,
@@ -526,6 +529,17 @@ const DEBRIEF_VIAS: ReadonlySet<string> = new Set(["debrief-session", "auto-acce
 
 function byItemOrder(a: ItemRow, b: ItemRow): number {
   return SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || a.first.at - b.first.at || (a.fp < b.fp ? -1 : a.fp > b.fp ? 1 : 0);
+}
+
+/**
+ * RL-62: the agent of a debrief's run (the raising stage): the record's deciding agent, else the
+ * newest run's agent key, else the stage's agent.
+ */
+function debriefAgent(run: Step | undefined, record: StoredReview | undefined): string | undefined {
+  if (record?.decider.kind === "agent") return record.decider.key;
+  if (!run) return undefined;
+  const runs = (run.rounds ?? []).filter((r) => r.telemetry?.agentKey !== undefined);
+  return runs.at(-1)?.telemetry?.agentKey ?? run.policy?.agent;
 }
 
 /** RL-15/RL-29: the fps of a carry entry: at most 1000, the most severe kept (item order), stored sorted. */
@@ -2222,12 +2236,12 @@ export class HubService {
     step: Step,
     goal: Goal,
     steps: readonly Step[],
-  ): Promise<{ run?: Step; lineage?: string; items: DebriefItem[]; report?: { artifact: StoredArtifact; content: string | null } }> {
+  ): Promise<{ run?: Step; record?: StoredReview; lineage?: string; items: DebriefItem[]; report?: { artifact: StoredArtifact; content: string | null } }> {
     const { run, record } = await this.runRecordOf(step, steps);
     if (!run) return { items: [] };
     const lineage = record?.lineage ?? lineageOf(goal, run);
     const report = await this.runReportOf(run);
-    const out = { run, lineage, ...(report ? { report } : {}) };
+    const out = { run, ...(record ? { record } : {}), lineage, ...(report ? { report } : {}) };
     // RL-15: the debrief set: the run's record and the items carried from superseded goals.
     const set = await this.debriefSet(step, goal, steps);
     if (!record && !set.fps.size) return { ...out, items: [] };
@@ -2398,9 +2412,40 @@ export class HubService {
       }
       mine.sort((a, b) => cmp(a.id, b.id));
       const debriefs: DebriefSummary[] = [];
+      const now = this.now();
+      // RL-62: one plan read per goal and one pulse read per pulse in this call.
+      const plans = new Map<string, Promise<Plan[]>>();
+      const pulses = new Map<string, Promise<string | undefined>>();
+      const plansOf = (id: string): Promise<Plan[]> => {
+        if (!plans.has(id)) plans.set(id, this.store.listPlans(id));
+        return plans.get(id) as Promise<Plan[]>;
+      };
+      const pulseTitleOf = (id: string): Promise<string | undefined> => {
+        // A title the hub made up at create (`<preset> on <repo>`) is not a title: it would only repeat the preset and repo.
+        if (!pulses.has(id)) pulses.set(id, this.store.getPulse(id).then((p) => (p && p.title !== `${p.preset.name} on ${repoName(p.params.repo as string)}` ? p.title : undefined)));
+        return pulses.get(id) as Promise<string | undefined>;
+      };
       for (const s of mine) {
         const g = (await goalOf(s.goal)) as Goal;
-        const d = await this.debriefData(s, g, await this.store.listSteps({ goal: g.id }));
+        const steps = await this.store.listSteps({ goal: g.id });
+        const d = await this.debriefData(s, g, steps);
+        // RL-62 REQ-62-19: where it came from, what it holds and when it is due.
+        const pulse = g.refs?.pulse;
+        const pulseTitle = pulse !== undefined ? await pulseTitleOf(pulse) : undefined;
+        const agent = debriefAgent(d.run, d.record);
+        const source: DebriefSource = {
+          kind: s.residual ? "residual" : pulse !== undefined ? "pulse" : "goal",
+          ...(pulse !== undefined ? { pulse } : {}),
+          ...(pulseTitle ? { pulseTitle } : {}),
+          ...(g.preset?.name ? { preset: g.preset.name } : {}),
+          ...(agent ? { agent } : {}),
+          ...(g.refs?.slot !== undefined ? { slot: g.refs.slot } : {}),
+        };
+        const severity: Partial<Record<Severity, number>> = {};
+        for (const i of d.items) severity[i.severity] = (severity[i.severity] ?? 0) + 1;
+        // The items come in item order (worst severity first, then oldest).
+        const top: DebriefTopItem[] = d.items.slice(0, 3).map((i) => ({ severity: i.severity, title: i.title }));
+        const sla = s.policy?.mode === "debrief" && s.policy.sla !== undefined ? slaState(s, new Map(steps.map((x) => [x.id, x] as const)), await plansOf(g.id), now) : undefined;
         debriefs.push({
           step: s.id,
           goal: s.goal,
@@ -2412,6 +2457,12 @@ export class HubService {
           // RL-60: when its round began (else its last change), so the TUI can fold old debriefs.
           at: s.roundStartedAt ?? s.updatedAt,
           ...(s.residual ? { residualOf: s.residual.of } : {}),
+          source,
+          goalTitle: g.title,
+          severity,
+          top,
+          round: (s.rounds?.length ?? 0) + 1,
+          ...(sla ? { dueAt: sla.dueAt } : {}),
         });
       }
       const since = this.now() - 7 * DAY_MS;
