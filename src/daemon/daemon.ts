@@ -18,6 +18,8 @@ import {
   applyTranscriptMtime,
   applyLaunch,
   applyLaunchScreen,
+  applyParent,
+  applySubagents,
   isHidden,
   decide,
   parseLabel,
@@ -156,6 +158,7 @@ import { run as runTmux, type Runner } from "../mux/exec.ts";
 import { ActivityFeed, Preview, type ActivityFeedView, type PreviewView } from "./views.ts";
 import type { LiveView } from "../protocol/index.ts";
 import { EventStream, type EventStreamOptions } from "./events.ts";
+import { HEAD_BYTES, HEAD_RECORDS, parseTranscriptHead, readHints, resolveParent, runningSubagents, SUBAGENT_MAX_MS, type LineageFs, type TranscriptHead } from "./lineage.ts";
 import type { Invalidation } from "../protocol/local-events.ts";
 
 export interface DaemonDeps {
@@ -281,7 +284,15 @@ export interface DaemonDeps {
   aidePinWaitMs?: number;
   /** RL-59 WP7: runs `tmux capture-pane` for `GET /local/views/preview` (tests: a fake). Default: the real tmux. */
   previewRunner?: Runner;
+  /**
+   * RL-62 REQ-62-20: `/proc` and transcript-head reads that link a session to the session that started
+   * it (src/up.ts gives `nodeLineageFs()`). Without it no session is linked.
+   */
+  lineage?: LineageFs;
 }
+
+/** RL-62: the first-hook lineage read should stay under this (plan §3.7; WP0 measured about 0.1-1.6 ms). */
+const LINEAGE_BUDGET_MS = 5;
 
 /** `kill -0`: EPERM means the process exists but belongs to someone else. */
 export function pidAlive(pid: number): boolean {
@@ -1019,7 +1030,11 @@ export class Daemon {
       if (ms > 0) this.timers.push(setInterval(() => void Promise.resolve(fn()).catch((e) => this.deps.log(`error: ${String(e)}`)), ms));
     };
     every(this.intervals.reconcileMs, () => this.reconcile());
-    every(this.intervals.transcriptMs, () => this.checkTranscripts());
+    every(this.intervals.transcriptMs, () => {
+      this.checkTranscripts();
+      // RL-62 REQ-62-20: resolve stored lineage hints, read transcript heads.
+      this.checkLineage();
+    });
     every(this.intervals.tickMs, () => this.tick());
     every(this.intervals.deliveryMs, () => this.deliverPending());
     every(this.intervals.deliveryMs * 3, () => this.link?.pullInbox());
@@ -2516,6 +2531,8 @@ export class Daemon {
       // A subagent never changes its session's state; it is captured for the ledger only.
       try {
         this.captureSubagent(kind, ev);
+        // RL-62 REQ-62-24: the session's running Task subagents.
+        this.refreshSubagents();
       } catch (e) {
         this.deps.log(`subagent capture failed: ${String(e)}`);
       }
@@ -2571,6 +2588,12 @@ export class Daemon {
     const result = applyHook(this.sessions, ev, this.ctx());
     this.commit(result);
     const sid = result.changed[0] as string;
+    // RL-62 REQ-62-20, 37: the lineage signals, while the process surely runs.
+    try {
+      this.readLineage(sid, ev);
+    } catch (e) {
+      this.deps.log(`lineage read failed: ${String(e)}`);
+    }
     this.store.appendHookEvent(sid, ev);
     // RL-1: the session of a headless run holds the run's step at once, whatever the hub bind answers.
     if (ev.kind === "SessionStart" && this.runs) {
@@ -2745,6 +2768,74 @@ export class Daemon {
     }
   }
 
+  // ---------- RL-62 lineage and Task subagents ----------
+
+  /** Sessions whose first-hook lineage read was done (or tried) by this daemon. */
+  private readonly lineageTried = new Set<string>();
+  /** REQ-62-23: whether a session's command line had `-p`/`--print` at its first hook. */
+  private readonly lineagePrint = new Map<string, boolean>();
+  /** Transcript heads read; `done`: not read again (20 records seen, all found, or the session ended). */
+  private readonly lineageHeads = new Map<string, TranscriptHead & { done: boolean }>();
+
+  /**
+   * RL-62 REQ-62-20, 37: on a session's first hook, read its environment and ppid chain (synchronously:
+   * a short `claude -p` may end seconds later), store them as `lineageHints` and try to link at once.
+   */
+  private readLineage(sid: string, ev: HookEvent): void {
+    const fs = this.deps.lineage;
+    if (!fs || ev.pid === undefined || ev.agent === "opencode" || this.lineageTried.has(sid)) return;
+    const s = this.sessions.find((x) => x.sid === sid);
+    if (!s || s.lineageHints !== undefined || s.state === "ended" || s.pid !== ev.pid) return;
+    this.lineageTried.add(sid);
+    const t0 = performance.now();
+    // The chain stops at the daemon: its headless runs are its own children.
+    const read = readHints(ev.pid, fs, process.pid);
+    const ms = performance.now() - t0;
+    if (ms > LINEAGE_BUDGET_MS) this.deps.log(`lineage read of pid ${ev.pid} took ${ms.toFixed(1)} ms`);
+    if (!read) return;
+    if (read.print !== undefined) this.lineagePrint.set(sid, read.print);
+    const link = s.parent === undefined ? resolveParent({ ...s, lineageHints: read.hints }, this.sessions, this.deps.now()) : undefined;
+    this.commit(applyParent(this.sessions, sid, { hints: read.hints, parent: link?.parent, parentVia: link?.via, print: read.print === true }));
+  }
+
+  /**
+   * RL-62 REQ-62-20, 23, 38 (the 30 s sweep): for each session with no parent, resolve its stored hints
+   * against the sessions known now and read its transcript head for a `derived-from` record; for a
+   * linked child not yet `print`, its head's `entrypoint`. A head is read until 20 records were seen
+   * (the negative cache), the parent and entrypoint were found, or once after the session ended.
+   */
+  checkLineage(): void {
+    const fs = this.deps.lineage;
+    const now = this.deps.now();
+    for (const s of this.sessions) {
+      if (s.agent === "opencode" || s.launching || isHidden(s)) continue;
+      if (s.parent !== undefined && s.kind === "print") continue;
+      let head = this.lineageHeads.get(s.sid);
+      if (fs && !head?.done) {
+        const path = s.transcriptPath ?? transcriptGuess(s);
+        const text = path ? fs.head(path, HEAD_BYTES) : undefined;
+        if (text !== undefined) {
+          const h = parseTranscriptHead(text);
+          head = { ...h, done: h.records >= HEAD_RECORDS || (h.parentClaudeId !== undefined && h.entrypoint !== undefined) || s.state === "ended" };
+          this.lineageHeads.set(s.sid, head);
+        }
+      }
+      const cur = this.sessions.find((x) => x.sid === s.sid) ?? s;
+      const link = cur.parent === undefined ? resolveParent(cur, this.sessions, now, head?.parentClaudeId) : undefined;
+      const print = this.lineagePrint.get(s.sid) === true || head?.entrypoint === "sdk-cli";
+      if (link || (print && cur.parent !== undefined)) this.commit(applyParent(this.sessions, s.sid, { parent: link?.parent, parentVia: link?.via, print }));
+    }
+    const known = new Set(this.sessions.map((s) => s.sid));
+    for (const m of [this.lineageHeads, this.lineagePrint]) for (const sid of m.keys()) if (!known.has(sid)) m.delete(sid);
+  }
+
+  /** RL-62 REQ-62-24: each session's running Task subagents, from the `AgentRun` store. */
+  private refreshSubagents(): void {
+    const now = this.deps.now();
+    const runs = this.store.agentRunsSavedSince(now - SUBAGENT_MAX_MS);
+    this.commit(applySubagents(this.sessions, runningSubagents(runs, this.sessions, now)));
+  }
+
   /** RL-57: what each session's version was read from (pid, transcript); read again when it changes. */
   private readonly versionReadKey = new Map<string, string>();
   private installedRead: Promise<void> | undefined;
@@ -2839,6 +2930,8 @@ export class Daemon {
     const now = this.deps.now();
     this.checkOpenCodeServers();
     this.commit(applyTick(this.sessions, this.ctx(), this.runs?.liveRunSids()));
+    // RL-62 REQ-62-24: the 6 h cap and ended sessions.
+    this.refreshSubagents();
     this.autopilot();
     // RL-46 REQ-PR-8: open proposals past their time expire.
     this.proposals?.expire();

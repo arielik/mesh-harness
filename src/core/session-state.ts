@@ -5,7 +5,7 @@
 // busy/waiting/idle, spike S7). Sessions are bound by Claude pid so /clear, startup id switches and
 // resume keep one stable `sid` (spike S9).
 
-import type { AgentEntry, HookEvent, Needs, Repo, Session, SessionKind } from "../protocol/index.ts";
+import type { AgentEntry, HookEvent, LineageHints, Needs, ParentVia, Repo, Session, SessionKind, SessionSubagents } from "../protocol/index.ts";
 
 export interface Rules {
   /** Idle with an unfinished step for this long → stalled. */
@@ -525,6 +525,56 @@ export function applyTranscriptMtime(sessions: Session[], sid: string, mtime: nu
   }
   if (s.transcriptMtime === cur.transcriptMtime && s.ctxTokens === cur.ctxTokens && s.ctxPath === cur.ctxPath) return { sessions, changed: [] };
   return { sessions: put(sessions, s, i), changed: [sid] };
+}
+
+/** RL-62: what the daemon learnt of a session's lineage (src/daemon/lineage.ts). */
+export interface ParentUpdate {
+  /** The signals read on its first hook; stored once. */
+  hints?: LineageHints | undefined;
+  /** The session that started it, and how that was found. */
+  parent?: string | undefined;
+  parentVia?: ParentVia | undefined;
+  /** REQ-62-23: its transcript says `entrypoint: sdk-cli`, or its command line has `-p`/`--print`. */
+  print?: boolean | undefined;
+}
+
+/**
+ * RL-62 REQ-62-20, 23: store a session's lineage hints (once), its parent (once set it stays; never
+ * itself) and, for a linked child that runs `claude -p`, `kind: print` (`applyEntry` keeps `print` for
+ * the same pid, though `claude agents` lists a `-p` process as interactive).
+ */
+export function applyParent(sessions: Session[], sid: string, u: ParentUpdate): Result {
+  const i = sessions.findIndex((s) => s.sid === sid);
+  const cur = sessions[i];
+  if (i < 0 || !cur) return { sessions, changed: [] };
+  const s: Session = { ...cur };
+  if (u.hints !== undefined && s.lineageHints === undefined) s.lineageHints = u.hints;
+  if (u.parent !== undefined && u.parent !== sid && s.parent === undefined) {
+    s.parent = u.parent;
+    if (u.parentVia !== undefined) s.parentVia = u.parentVia;
+  }
+  if (u.print === true && s.parent !== undefined) s.kind = "print";
+  if (s.lineageHints === cur.lineageHints && s.parent === cur.parent && s.parentVia === cur.parentVia && s.kind === cur.kind) return { sessions, changed: [] };
+  return { sessions: put(sessions, s, i), changed: [sid] };
+}
+
+/**
+ * RL-62 REQ-62-24: set each session's running Task subagents (`bySid`, from `runningSubagents`);
+ * sessions absent from it, and ended ones, have none.
+ */
+export function applySubagents(sessions: Session[], bySid: ReadonlyMap<string, SessionSubagents>): Result {
+  const changed: string[] = [];
+  const next = sessions.map((cur) => {
+    const want = cur.state === "ended" ? undefined : bySid.get(cur.sid);
+    const same = want === undefined ? cur.subagents === undefined : cur.subagents !== undefined && cur.subagents.running === want.running && cur.subagents.types.join("\n") === want.types.join("\n");
+    if (same) return cur;
+    const s: Session = { ...cur };
+    if (want === undefined) delete s.subagents;
+    else s.subagents = { running: want.running, types: [...want.types] };
+    changed.push(s.sid);
+    return s;
+  });
+  return { sessions: changed.length ? next : sessions, changed };
 }
 
 /** RL-7: what the daemon knows of a headless run when it registers or binds the run's session. */

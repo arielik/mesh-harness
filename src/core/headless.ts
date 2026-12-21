@@ -7,9 +7,11 @@ import { HEADLESS_DEFAULTS, type StepPolicy } from "../protocol/index.ts";
 
 /**
  * RL-7: the terminal- and session-binding variables mesh's hooks and plugins read. They are removed
- * from the environment of a headless run, so its hooks never report the daemon's tmux pane.
+ * from the environment of a headless run, so its hooks never report the daemon's tmux pane. RL-62
+ * (WP0 finding 10): also the Claude Code session variables, so a daemon started from a Claude Bash tool
+ * does not make its runs look like children of that session.
  */
-export const HEADLESS_ENV_UNSET = ["TMUX", "TMUX_PANE", "MESH_AUTOPILOT", "CLAUDE_PID"] as const;
+export const HEADLESS_ENV_UNSET = ["TMUX", "TMUX_PANE", "MESH_AUTOPILOT", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_CHILD_SESSION"] as const;
 
 /** A step id as a ref/path segment: lowercased, runs outside [a-z0-9] → "-" (G17.audit → g17-audit). */
 export function stepSlug(id: string): string {
