@@ -268,6 +268,42 @@ describe("RL-62 REQ-62-18 the opened debrief", () => {
     expect(after).toContain("started mesh debrief G169.debrief in debrief-ab12");
   });
 
+  it("review r1 S-2: y runs mesh debrief --check first; a refusal goes to the status and opens no window", async () => {
+    const startCommand = vi.fn(async () => ({ session: "debrief-ab12", pane: "%42" })) as unknown as TuiOptions["startCommand"];
+    const checks: string[][] = [];
+    const runner: Runner = async (cmd, args) => {
+      if (args.includes("--check")) {
+        checks.push([cmd, ...args]);
+        return { code: 1, stdout: "", stderr: "warning: the mesh-debrief skill is not installed or out of date; run: mesh setup\nG169.debrief is a debrief for bob; only they can run it\n" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const s = await start(fakeClient(), { startCommand, runner, env: { TMUX: "/tmp/tmux-test/default,1,0" }, meshArgv: ["/node", "/mesh.mjs"], home: "/home/dev01" });
+    await onDebrief(s);
+    await s.t.press(ENTER, "y");
+    await sleep(100);
+    const screen = s.t.screen();
+    await s.stop();
+    expect(checks).toEqual([["/node", "/mesh.mjs", "debrief", "G169.debrief", "--check"]]);
+    expect(startCommand).not.toHaveBeenCalled();
+    expect(screen).toContain("mesh debrief G169.debrief: G169.debrief is a debrief for bob; only they can run it");
+    expect(screen).not.toContain("started mesh debrief");
+  });
+
+  it("review r1 S-2: the check's warnings follow the started status", async () => {
+    const startCommand = vi.fn(async () => ({ session: "debrief-ab12", pane: "%42" })) as unknown as TuiOptions["startCommand"];
+    const runner: Runner = async (_cmd, args) =>
+      args.includes("--check") ? { code: 0, stdout: "", stderr: "warning: you have not marked the pre-read of G169.debrief as read (web step panel); starting anyway\n" } : { code: 0, stdout: "", stderr: "" };
+    const s = await start(fakeClient(), { startCommand, runner, env: { TMUX: "/tmp/tmux-test/default,1,0" }, meshArgv: ["/node", "/mesh.mjs"], home: "/home/dev01" });
+    await onDebrief(s);
+    await s.t.press(ENTER, "y");
+    await sleep(100);
+    const screen = s.t.screen().replace(/\s+/g, " ");
+    await s.stop();
+    expect(startCommand).toHaveBeenCalledTimes(1);
+    expect(screen).toContain("started mesh debrief G169.debrief in debrief-ab12 · warning: you have not marked the pre-read");
+  });
+
   it("test_RL62_y_outside_tmux_shows_the_command", async () => {
     const startCommand = vi.fn() as unknown as TuiOptions["startCommand"];
     const s = await start(fakeClient(), { startCommand });

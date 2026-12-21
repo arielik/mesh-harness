@@ -141,6 +141,20 @@ describe("AC-15 mesh debrief", () => {
     expect(await k.step(ids.D)).toMatchObject({ state: "claimed", holderUser: "alice" });
   });
 
+  it("RL-62 review r1 S-2: --check prints the warnings and refusals, then stops (no claim, no window)", async () => {
+    const { k, ids } = await fixture();
+    const f = fakeRunner();
+    const res = await k.r.cli(k.c.alice, ["debrief", ids.D, "--check"], { runner: f.runner, cwd: k.c.alice.repoDir });
+    expect(res.code, res.err).toBe(0);
+    expect(res.err).toContain(WARN_READ(ids.D));
+    expect(res.err).toContain(WARN_SKILL);
+    expect(f.calls.filter((c) => c.cmd === "tmux")).toStrictEqual([]);
+    expect((await k.step(ids.D)).state).toBe("ready");
+    const bob = await k.r.cli(k.c.bob, ["debrief", ids.D, "--check"], { runner: f.runner, cwd: k.c.bob.repoDir });
+    expect(bob.code).toBe(1);
+    expect(bob.err).toContain(`${ids.D} is a debrief for alice; only they can run it`);
+  });
+
   it("test_AC15_session_flag_and_no_warnings", async () => {
     const { k, ids } = await fixture();
     // Control: with a read in this round and the skill installed, no warning lines.
