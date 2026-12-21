@@ -375,6 +375,16 @@ export interface MachineRow {
   runActivity?: boolean;
   /** RL-48 REQ-PIN-1: the aide pin of its person is on this row (the hub's clock at the claim or the move). */
   aide?: { since: number };
+  /** RL-65: its Claude login is limited until `until`; `held`: the steps held back for it. */
+  usageLimit?: MachineUsageLimit;
+}
+
+/** RL-65: a machine's usage hold (`machine.extra.usageLimit`). */
+export interface MachineUsageLimit {
+  until: number;
+  since: number;
+  runId: string;
+  held: string[];
 }
 
 /** Facts a sync reports about its machine (MM-1; `accept`: MM-3; `headless`: RL-1). */
@@ -489,7 +499,7 @@ type MachineDbRow = {
   extra?: string | null;
 };
 /** The JSON column `machine.extra`: per-machine facts beyond the indexed columns. */
-type MachineExtra = { repos?: Repo[]; reposAt?: number; labels?: string[]; accept?: string[]; headless?: boolean; remoteStop?: boolean; teamOffers?: boolean; runStop?: boolean; runPush?: boolean; runActivity?: boolean; aide?: { since: number } };
+type MachineExtra = { repos?: Repo[]; reposAt?: number; labels?: string[]; accept?: string[]; headless?: boolean; remoteStop?: boolean; teamOffers?: boolean; runStop?: boolean; runPush?: boolean; runActivity?: boolean; aide?: { since: number }; usageLimit?: MachineUsageLimit };
 const machineExtra = (raw: string | null | undefined): MachineExtra => (raw ? (JSON.parse(raw) as MachineExtra) : {});
 const machineFrom = (r: MachineDbRow): MachineRow => {
   const x = machineExtra(r.extra);
@@ -513,6 +523,7 @@ const machineFrom = (r: MachineDbRow): MachineRow => {
     ...(typeof x.runPush === "boolean" ? { runPush: x.runPush } : {}),
     ...(typeof x.runActivity === "boolean" ? { runActivity: x.runActivity } : {}),
     ...(typeof x.aide?.since === "number" ? { aide: { since: x.aide.since } } : {}),
+    ...(typeof x.usageLimit?.until === "number" ? { usageLimit: { until: x.usageLimit.until, since: x.usageLimit.since, runId: x.usageLimit.runId, held: [...(x.usageLimit.held ?? [])] } } : {}),
   };
 };
 
@@ -817,6 +828,17 @@ export class HubStore {
       const rest = machineExtra(r.extra);
       delete rest.aide;
       await this.db.run("UPDATE machine SET extra = ? WHERE id = ?", json(aide ? { ...rest, aide: { since: aide.since } } : rest), id);
+    });
+  }
+
+  /** RL-65: set or (undefined) remove the usage hold of a machine; every other key of `extra` stays. An unknown id changes nothing. */
+  async setMachineUsageLimit(id: string, limit: MachineUsageLimit | undefined): Promise<void> {
+    await this.tx(async () => {
+      const r = await this.db.get<{ extra: string | null }>(`SELECT extra FROM machine WHERE id = ?${this.db.dialect.forUpdate}`, id);
+      if (!r) return;
+      const rest = machineExtra(r.extra);
+      delete rest.usageLimit;
+      await this.db.run("UPDATE machine SET extra = ? WHERE id = ?", json(limit ? { ...rest, usageLimit: limit } : rest), id);
     });
   }
 

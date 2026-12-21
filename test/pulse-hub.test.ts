@@ -183,7 +183,8 @@ describe("AC-06 create", () => {
   it("test_AC06_at_future", async () => {
     await start();
     expect((await k.pulseOk("ann", body({ when: { every: "7d", at: NOW + 2 * DAY } }))).nextAt).toBe(NOW + 2 * DAY);
-    expect((await k.pulseOk("ann", body({ when: { every: "7d", at: NOW + 30 * DAY } }))).nextAt).toBe(NOW + 30 * DAY);
+    // RL-65: its slots fall on p-1's (28 days apart), so the spread moves them by 5 minutes.
+    expect((await k.pulseOk("ann", body({ when: { every: "7d", at: NOW + 30 * DAY } }))).nextAt).toBe(NOW + 30 * DAY + 5 * MIN);
     const past = await k.pulseOk("ann", body({ when: { every: "7d", at: NOW - DAY } }));
     expect(past.nextAt).toBe(NOW + 6 * DAY);
     expect(past.when).toStrictEqual({ every: "7d", anchor: NOW - DAY });
@@ -1679,6 +1680,8 @@ describe("AC-29 errors and topics", () => {
     await k.pulseOk("ann", body({ topics: ["t"] }));
     await k.pulseOk("ann", body());
   }
+  /** RL-65: p-2's slots fall on p-1's, so the spread fires them 5 minutes later. */
+  const P2 = T0 + 5 * MIN;
   /** goal inserts for p-1's goals throw. */
   const failGoals = () =>
     k.storeWrap({
@@ -1704,7 +1707,8 @@ describe("AC-29 errors and topics", () => {
     expect(keys(td[0].payload)).toStrictEqual(["goals", "topic"]);
     await k.tickAt(T0);
     await firedGoal("p-1", iso(T0));
-    await firedGoal("p-2", iso(T0));
+    await k.tickAt(P2);
+    await firedGoal("p-2", iso(P2));
   });
 
   it("test_AC29_fire_error", async () => {
@@ -1719,7 +1723,8 @@ describe("AC-29 errors and topics", () => {
     expect(ev).toHaveLength(1);
     expect(ev[0].payload).toStrictEqual({ pulse: "p-1", slot: iso(T0), reason: "error", tried: 0, error: BOOM.slice(0, 500) });
     expect((await k.pulseOf("p-1")).nextAt).toBe(T0 + DAY);
-    await firedGoal("p-2", iso(T0));
+    await k.tickAt(P2);
+    await firedGoal("p-2", iso(P2));
   });
 
   it("test_AC29_no_retry", async () => {
@@ -1753,9 +1758,10 @@ describe("AC-29 errors and topics", () => {
     });
     await k.tickAt(T0);
     expect(await k.slotsOf("p-1")).toStrictEqual([]);
-    await firedGoal("p-2", iso(T0));
+    await k.tickAt(P2);
+    await firedGoal("p-2", iso(P2));
     undo();
-    await k.tickAt(T0 + MIN);
+    await k.tickAt(P2 + MIN);
     await firedGoal("p-1", iso(T0));
   });
 });

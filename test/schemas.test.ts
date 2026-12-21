@@ -687,7 +687,7 @@ describe("RL-6 AC-16 checks, schema, routes", () => {
 
   it("test_AC16_version", () => {
     // RL-12 AC-12: the release is v0.1.31 (was v0.1.30).
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.82");
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.83");
   });
 
   it("test_AC07_route_table", () => {
@@ -783,7 +783,7 @@ describe("RL-9 AC-18/AC-19 routes and schema", () => {
   });
 
   it("test_AC19_version", () => {
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.82"); // RL-12 AC-12 (was 0.1.30)
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.83"); // RL-12 AC-12 (was 0.1.30)
   });
 
   it("test_AC19_schema_version", () => {
@@ -822,7 +822,7 @@ describe("RL-10 AC-12/AC-13 routes and schema", () => {
   });
 
   it("test_AC13_version", () => {
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.82"); // RL-12 AC-12 (was 0.1.30)
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.83"); // RL-12 AC-12 (was 0.1.30)
   });
 
   it("test_AC13_schema_version", () => {
@@ -886,6 +886,18 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
       for (const x of Object.values(v as Record<string, unknown>)) steps(x);
     };
     steps(doc);
+    // RL-65 adds the optional `skipUndebriefed` of a pulse, the slot reasons `usage_limit` and `debrief_open`,
+    // and the optional `usageLimit` of the body of POST /v1/steps/{id}/run.
+    const rl65 = (v: unknown): void => {
+      if (!v || typeof v !== "object") return;
+      const o = v as { properties?: Record<string, unknown>; enum?: unknown[] };
+      if (o.properties) delete o.properties.skipUndebriefed;
+      if (Array.isArray(o.enum) && o.enum.includes("fleet_paused")) o.enum = o.enum.filter((x) => x !== "usage_limit" && x !== "debrief_open");
+      for (const x of Object.values(v as Record<string, unknown>)) rl65(x);
+    };
+    rl65(doc);
+    const run = paths["/v1/steps/{id}/run"] as { post: { requestBody: { content: Record<string, { schema: { properties: Record<string, unknown> } }> } } };
+    delete run.post.requestBody.content["application/json"]?.schema.properties.usageLimit;
     const { createHash } = await import("node:crypto");
     expect(createHash("sha256").update(JSON.stringify(doc)).digest("hex")).toBe(BEFORE);
   });
@@ -908,6 +920,9 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
     after.splice(after.indexOf("step-assign-for") + 1, 0, "step-close");
     // RL-62 WP-P adds `debrief-source` (sorted: after `debrief-sla`).
     after.splice(after.indexOf("debrief-sla") + 1, 0, "debrief-source");
+    // RL-65 REQ-RL65-1 adds `debrief-skip`, `pulse-spread` and `usage-hold` (the list stays sorted).
+    after.push("debrief-skip", "pulse-spread", "usage-hold");
+    after.sort();
     expect([...HUB_FEATURES]).toEqual(after);
   });
 });

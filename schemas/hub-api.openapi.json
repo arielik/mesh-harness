@@ -2785,6 +2785,9 @@
                     "default": true,
                     "type": "boolean"
                   },
+                  "skipUndebriefed": {
+                    "type": "boolean"
+                  },
                   "checkedAgents": {
                     "maxItems": 50,
                     "type": "array",
@@ -3489,7 +3492,9 @@
                               "hub_down",
                               "max_goal_age",
                               "error",
-                              "fleet_paused"
+                              "fleet_paused",
+                              "usage_limit",
+                              "debrief_open"
                             ]
                           },
                           "by": {
@@ -4162,7 +4167,9 @@
                                   "hub_down",
                                   "max_goal_age",
                                   "error",
-                                  "fleet_paused"
+                                  "fleet_paused",
+                                  "usage_limit",
+                                  "debrief_open"
                                 ]
                               }
                             },
@@ -6617,6 +6624,9 @@
                       "record",
                       "catch-up-once"
                     ]
+                  },
+                  "skipUndebriefed": {
+                    "type": "boolean"
                   },
                   "checkedAgents": {
                     "maxItems": 50,
@@ -12184,6 +12194,23 @@
                   "commit": {
                     "type": "string",
                     "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                  },
+                  "usageLimit": {
+                    "type": "object",
+                    "properties": {
+                      "resetsAt": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "held": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "resetsAt",
+                      "held"
+                    ]
                   }
                 },
                 "required": [

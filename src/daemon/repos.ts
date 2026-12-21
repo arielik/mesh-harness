@@ -426,3 +426,128 @@ export async function checkStale(dir: string, git: GitRun, cfg: StaleCheckout, r
   if (cfg.action === "off") return { refuse: false };
   return staleVerdict(dir, await checkoutBehind(dir, git, remoteName), cfg);
 }
+
+// ---------- RL-65 Part A: the checkout update ----------
+
+/** RL-65 REQ-CU-6: what the checkout update did (`checkoutPick.update`). */
+export type CheckoutUpdate = "ff" | "current" | "not-ff" | "fetch-failed" | "ff-failed";
+
+/** RL-65 REQ-CU-1: the time limit of the fetch. */
+export const CHECKOUT_FETCH_MS = 30_000;
+/** RL-65 REQ-CU-4: an update that ended less than this long ago is reused. */
+export const CHECKOUT_UPDATE_REUSE_MS = 60_000;
+
+/** A git runner that takes extra environment variables and a time limit. */
+export type GitRunWith = (cwd: string, args: readonly string[], o?: { env?: Record<string, string>; timeoutMs?: number }) => Promise<{ code: number; stdout: string; stderr: string }>;
+
+export interface CheckoutUpdateDeps {
+  git: GitRunWith;
+  remoteName(dir: string): string | undefined;
+  /** A live session of this machine has its working folder in `dir`. */
+  sessionIn(dir: string): boolean;
+  /** The daemon's environment (`GIT_SSH_COMMAND` is read from it). */
+  env(): Readonly<Record<string, string | undefined>>;
+  now(): number;
+  log(line: string): void;
+}
+
+const firstLine = (s: string): string => s.split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";
+const short = (sha: string | undefined): string => (sha ? sha.slice(0, 12) : "?");
+
+/** RL-65: the default-branch ref of a checkout: `<remote>/HEAD`'s target, else `<remote>/main`, else `<remote>/master`. */
+async function defaultBranchRef(dir: string, remote: string, git: GitRunWith): Promise<{ ref: string; name: string } | undefined> {
+  const resolves = async (ref: string) => {
+    const r = await git(dir, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
+    return r.code === 0 && OBJECT_ID.test(r.stdout.trim());
+  };
+  const sym = await git(dir, ["symbolic-ref", "-q", `refs/remotes/${remote}/HEAD`]);
+  const target = sym.stdout.trim();
+  if (sym.code === 0 && target.startsWith(`refs/remotes/${remote}/`) && (await resolves(target))) return { ref: target, name: target.slice("refs/remotes/".length) };
+  for (const b of ["main", "master"]) {
+    const ref = `refs/remotes/${remote}/${b}`;
+    if (await resolves(ref)) return { ref, name: `${remote}/${b}` };
+  }
+  return undefined;
+}
+
+/**
+ * RL-65 REQ-CU-1 to REQ-CU-3, REQ-CU-5: fetch the remote of `dir` (no prompt, 30 s), then fast-forward its
+ * checked-out branch to the default-branch ref when every condition holds. Fail soft: each refusal or
+ * failure logs one line and the run goes on from HEAD. Never pulls, resets, rebases, stashes or checks out.
+ */
+export async function updateCheckout(dir: string, d: CheckoutUpdateDeps): Promise<CheckoutUpdate> {
+  const run = async (args: string[], o?: { env?: Record<string, string>; timeoutMs?: number }) => {
+    try {
+      return await d.git(dir, args, o);
+    } catch (e) {
+      return { code: 1, stdout: "", stderr: String(e) };
+    }
+  };
+  const uses = () => `the run uses HEAD ${short(headCommit(dir))}`;
+  const remote = d.remoteName(dir);
+  if (!remote) {
+    d.log(`checkout ${dir}: fetch failed: no remote; ${uses()}`);
+    return "fetch-failed";
+  }
+  const env: Record<string, string> = { GIT_TERMINAL_PROMPT: "0" };
+  if (!d.env().GIT_SSH_COMMAND && (await run(["config", "--get", "core.sshCommand"])).code !== 0) env.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
+  const f = await run(["fetch", "--quiet", remote], { env, timeoutMs: CHECKOUT_FETCH_MS });
+  if (f.code !== 0) {
+    const why = f.code === 124 ? `timed out after ${CHECKOUT_FETCH_MS / 1000} s` : firstLine(f.stderr) || `git exited with code ${f.code}`;
+    d.log(`checkout ${dir}: fetch failed: ${why}; ${uses()}`);
+    return "fetch-failed";
+  }
+  const refuse = (reason: string): CheckoutUpdate => {
+    d.log(`checkout ${dir}: not fast-forwarded: ${reason}; ${uses()}`);
+    return "not-ff";
+  };
+  const def = await defaultBranchRef(dir, remote, d.git);
+  if (!def) return refuse("no remote-tracking ref of the default branch");
+  const branch = await run(["symbolic-ref", "-q", "--short", "HEAD"]);
+  if (branch.code !== 0 || branch.stdout.trim() === "") return refuse("detached HEAD");
+  const up = await run(["rev-parse", "--symbolic-full-name", "@{upstream}"]);
+  if (up.code !== 0 || up.stdout.trim() !== def.ref) return refuse(`on ${branch.stdout.trim()}, not the default branch ${def.name}`);
+  const status = await run(["status", "--porcelain", "--untracked-files=no"]);
+  if (status.code !== 0 || status.stdout.trim() !== "") return refuse("local changes");
+  if (d.sessionIn(dir)) return refuse("a session works in it");
+  const old = (await run(["rev-parse", "HEAD"])).stdout.trim();
+  const tip = (await run(["rev-parse", def.ref])).stdout.trim();
+  if (old !== "" && old === tip) return "current";
+  if ((await run(["merge-base", "--is-ancestor", "HEAD", def.ref])).code !== 0) return refuse(`diverged from ${def.name}`);
+  const count = (await run(["rev-list", "--count", `HEAD..${def.ref}`])).stdout.trim();
+  const m = await run(["merge", "--ff-only", "--quiet", def.ref]);
+  if (m.code !== 0) {
+    d.log(`checkout ${dir}: fast-forward failed: ${firstLine(m.stderr) || `git exited with code ${m.code}`}; ${uses()}`);
+    return "ff-failed";
+  }
+  d.log(`checkout ${dir}: fast-forwarded ${short(old)}..${short(tip)} (${count} commits, ${def.name})`);
+  return "ff";
+}
+
+/**
+ * RL-65 REQ-CU-4: one checkout update at a time per checkout; an offer that arrives during one waits for
+ * it, and an update that ended less than 60 s ago is reused (no new fetch).
+ */
+export class CheckoutUpdater {
+  private readonly d: CheckoutUpdateDeps;
+  private readonly running = new Map<string, Promise<CheckoutUpdate>>();
+  private readonly ended = new Map<string, { at: number; update: CheckoutUpdate }>();
+
+  constructor(d: CheckoutUpdateDeps) {
+    this.d = d;
+  }
+
+  update(dir: string): Promise<CheckoutUpdate> {
+    const busy = this.running.get(dir);
+    if (busy) return busy;
+    const last = this.ended.get(dir);
+    if (last && this.d.now() - last.at < CHECKOUT_UPDATE_REUSE_MS) return Promise.resolve(last.update);
+    const p = updateCheckout(dir, this.d).then((update) => {
+      this.ended.set(dir, { at: this.d.now(), update });
+      this.running.delete(dir);
+      return update;
+    });
+    this.running.set(dir, p);
+    return p;
+  }
+}

@@ -697,6 +697,13 @@ export class Daemon {
             log: (l) => this.deps.log(l),
             notify: (body) => this.ownerNotice(body),
             runActivity: () => this.config.runActivity !== false,
+            // RL-65: the hub's features, read at each usage-limit run (a rolled-back hub drops `usageLimit`).
+            hubFeatures: async () => {
+              const link = this.link;
+              if (!link) return undefined;
+              const b = await link.rpc<{ features?: unknown }>("GET", "/healthz");
+              return Array.isArray(b.features) ? b.features.filter((f): f is string => typeof f === "string") : undefined;
+            },
           })
         : undefined;
     const paths = opts.paths;

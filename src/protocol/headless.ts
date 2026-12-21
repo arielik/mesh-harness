@@ -34,6 +34,8 @@ export const RunFile = z.object({
       behind: z.number().int().optional(),
       ref: z.string().optional(),
       stale: z.boolean().optional(),
+      /** RL-65 REQ-CU-6: what the checkout update before the run did. */
+      update: z.enum(["ff", "current", "not-ff", "fetch-failed", "ff-failed"]).optional(),
     })
     .optional(),
   startedAt: z.number().optional(),
