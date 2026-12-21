@@ -1,0 +1,8 @@
+# ls -la of the parent's CLAUDE_CODE_CHILD_NOTES_DIR after the five spike runs (anonymised).
+# <dir> = /tmp/claude-<uid>/<project slug>/<parent Claude session id>/started
+# One empty file per child that started: <child session id>.<16 hex>. Written at the child's start.
+0 11:54:32 22222222-2222-4222-8222-222222222222.c386c2caedb92059   # claude -p, other folder (2.1.353)
+#          (no new file for the --resume run of 2222…: it keeps the same session id)
+0 11:54:52 33333333-3333-4333-8333-333333333333.497a73edac16421a   # --resume --fork-session (2.1.353)
+#          (no file for 4444…, the 2.1.238 child)
+0 11:55:43 55555555-5555-4555-8555-555555555555.e07f2b1d281cd5a8   # claude -p in a tmux server started from a Bash tool

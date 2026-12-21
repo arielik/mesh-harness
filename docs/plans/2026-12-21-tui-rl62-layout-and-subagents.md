@@ -228,6 +228,69 @@ parent's session id with `agent_id`/`agent_type`. The daemon already stores them
 (`captureSubagent`, src/daemon/daemon.ts:1154-1190) with `sid`, `startedAt` and `finishedAt`. So "Task
 subagents running now" per session is already known to the daemon and never reaches the TUI.
 
+#### WP0 findings (2026-12-21)
+
+Spike on this machine, read-only apart from five throwaway `claude -p --model haiku` runs in a scratch folder and
+one private tmux server (`-L rl62spike`, killed after). Fixtures: `test/fixtures/claude/lineage/` (README there).
+
+1. **Which versions write `derived-from`.** Scan of all 9 153 transcripts under `~/.claude/projects`: every
+   `claude -p` that a Claude Code session started has a `via: subprocess` record, on 2.1.330, 2.1.335, 2.1.345
+   (2), 2.1.348 (5) and 2.1.353 (7, incl. the spike's three); the 2.1.238 children (one old, one spike) have none.
+   About 200 `sdk-cli` transcripts on 2.1.330-2.1.353 have none, and all of them are mesh headless runs (cwd under
+   `~/.local/state/mesh/runs/`, started by the daemon, no Claude parent). **The first version that writes it is
+   in (2.1.238, 2.1.330]**: nothing in between is installed (installed: 2.1.238 npm, 2.1.348/349/352/353 native)
+   and no transcript from 2.1.239-2.1.329 is a `-p` child. Do not gate on a version: try every signal always.
+2. **`derived-from` has other `via` values**, also in interactive (`entrypoint: cli`) transcripts from 2.1.328:
+   `clear`, `compact`, `resume` (which can name the session **itself**) and `fork`. One file can hold several
+   records (a `-p --resume` appends a second, identical `subprocess` record at line 42). A
+   `--fork-session` child gets a new id and a record at line 4 that **copies the original's `subprocess` entry**
+   (`started` = the original) and adds `fork` and its own `subprocess` entry. So the rule is: link only from an
+   entry with `via: "subprocess"` **and `started === sessionId`** of the record; ignore every other entry. The
+   record was at line 2-4 in every child, so the 20-record head read is enough.
+3. **`entrypoint: sdk-cli`** is on every turn record of every `-p` child on 2.1.238 and 2.1.330-2.1.353. The
+   environment variable `CLAUDE_CODE_ENTRYPOINT=cli` is **inherited** from the parent and says nothing about the
+   child: read the kind from the transcript (or `-p` in `/proc/<pid>/cmdline`, seen), never from environ.
+4. **Environ.** `/proc/<child>/environ` keeps the parent's `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PID` (the hook
+   still sends the child's own pid as `X-Claude-Pid`, and that is the pid mesh records), plus
+   `CLAUDE_CODE_CHILD_NOTES_DIR=/tmp/claude-<uid>/<slug>/<parent id>/started`, `CLAUDE_CODE_CHILD_SESSION=1`,
+   `CLAUDECODE=1` and the parent's `TMUX_PANE`. Seen live on 2.1.353. The 2.1.238 child ended (whole run under
+   2.5 s) before the probe, so its environ was not seen; it is a directly exec'd ELF and environ is set at exec, so
+   the same keys are expected (REQ-62-37 tests it with a fake /proc). Another OS user's process gives `EACCES`:
+   no hint, as expected for a local-only link.
+5. **ppid chain.** `claude -p` → `bash` → `bash` (the Bash tool wrapper) → parent `claude`: 3 steps, within 10.
+   `/proc/<pid>/stat` must be split after the **last** `)`: the comm `tmux: server` has a space (a naive
+   split read the wrong field during the spike).
+6. **Cost** (Node, environ + chain to pid 1): 1.3-1.6 ms for the first read of a process, 0.10-0.14 ms warm (avg
+   of 1 000). Well inside the 5 ms budget: read synchronously on the first hook; the async fallback is not needed
+   but costs nothing to keep.
+7. **tmux server from a Bash tool (C-5), reproduced.** The server daemonises (ppid 1); its global environment holds
+   the parent's `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID` and notes dir. A `claude -p` in one of its panes has
+   them in environ, writes `derived-from` naming the parent with `started` = itself, and drops a note in the
+   parent's notes dir, exactly like a real child; only the ppid chain (`claude → bash → bash → tmux: server → 1`)
+   and its pane (`%0` on another socket) differ. REQ-62-38's `-unverified` forms are needed and sufficient.
+8. **Agent-tool subagent with `isolation: worktree`**: not a session (this spike ran as one: mesh shows only the
+   coordinator, pid and pane of the main session). Its Bash commands carry the **main** session's
+   `CLAUDE_CODE_SESSION_ID`/`CLAUDE_PID`, so a `claude -p` it starts links to the main session. Correct.
+9. **A further signal, not used:** each 2.1.353 child drops an empty `<child id>.<hex>` file in the parent's
+   `CLAUDE_CODE_CHILD_NOTES_DIR` at start (not 2.1.238, not `--resume`; a fork does). It survives the child but
+   lives in `/tmp`, is inherited through tmux like environ, and adds nothing over the transcript. Left out.
+10. **Headless runs.** The daemon's own environment has no `CLAUDE_*`/`TMUX*` today, but a daemon (re)started
+    from a Claude Bash tool would pass `CLAUDE_CODE_SESSION_ID` to every headless run, and each would then write a
+    `derived-from` naming that session. `HEADLESS_ENV_UNSET` (src/core/headless.ts) should also drop
+    `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_CHILD_NOTES_DIR` and `CLAUDE_CODE_CHILD_SESSION` (WP2, one line).
+
+What this changes:
+- **REQ-62-20**: the transcript rule is `via: "subprocess"` with `started === sessionId` (2); `stat` is parsed after
+  the last `)` (5); kind comes from the transcript's `entrypoint` or the cmdline, never the inherited
+  `CLAUDE_CODE_ENTRYPOINT` (3); `HEADLESS_ENV_UNSET` gains three names (10), so WP2 also owns
+  src/core/headless.ts. The 5 ms budget holds (6).
+- **REQ-62-37**: unchanged. The first version with `derived-from` cannot be pinned below 2.1.330, so the hint
+  read stays mandatory for every version; its fake /proc comes from `proc/bash-child`.
+- **REQ-62-38**: unchanged in rule, now backed by a recorded case (`proc/tmux-server`,
+  `print-tmux-server-2.1.353.head.jsonl`). When environ and transcript both name the parent but ppid does not,
+  store `environ-unverified` (the hint is read first). The "started after the parent ended" case is built from the
+  same tree with a parent `endedAt`.
+
 ### 2.7 Other defects
 
 | # | What the picture shows | Cause |
@@ -858,7 +921,7 @@ inside a wave is the table order.
 | WP0 spike | 0 | ½ day, findings into this plan. **Known** (C-1): 2.1.238 writes no `derived-from`; 2.1.353 does. Find the first version that writes it. Check `derived-from` for `claude -p` in another folder, `--resume`, `--fork-session`, and an Agent-tool subagent with `isolation: worktree` (expected: no session). Confirm `entrypoint: "sdk-cli"` on every `-p` version in use, that `/proc/<pid>/environ` keeps `CLAUDE_CODE_SESSION_ID` in the child, and the cost of the first-hook read. Record anonymised fixtures, including a tmux server started from a Bash tool (C-5). | `test/fixtures/claude/lineage/*` only | — |
 | WP1 hub | 1 | REQ-62-19 | src/hub/service.ts (`debriefs`), hub tests | WP-P |
 | WP3 ctx | 1 | REQ-62-30 | src/daemon/claude-versions.ts (reader), src/daemon/daemon.ts `checkTranscripts` only, src/core/session-state.ts `applyTranscriptMtime` (and the SessionStart `clear` reset) only | WP-P. **Hard gate: merges before WP2** (same files, other functions) |
-| WP2 lineage | 1 | REQ-62-20..24, 37, 38; 29 (json fields only) | new src/daemon/lineage.ts; src/core/session-state.ts (`applyHook` hints and pane rule, `applyEntry` kind, new `applyParent`); src/daemon/daemon.ts (call sites, sweep, `subagents`); src/daemon/delivery.ts; src/cli/jump-pane.ts; src/cli/restart.ts; src/daemon/hub-link.ts (test only) | WP-P, WP0; rebased on WP3 before merge |
+| WP2 lineage | 1 | REQ-62-20..24, 37, 38; 29 (json fields only) | new src/daemon/lineage.ts; src/core/headless.ts (`HEADLESS_ENV_UNSET`, WP0 finding 10); src/core/session-state.ts (`applyHook` hints and pane rule, `applyEntry` kind, new `applyParent`); src/daemon/daemon.ts (call sites, sweep, `subagents`); src/daemon/delivery.ts; src/cli/jump-pane.ts; src/cli/restart.ts; src/daemon/hub-link.ts (test only) | WP-P, WP0; rebased on WP3 before merge |
 | WP4 chrome | 1 | REQ-62-5..11, 31-36 | src/cli/tui/render.ts (`listHeadLine`, `listHints`, `listChrome`, `aideHeaderPart`, `KIND_ICON`), aideline.ts, settings.ts, overlays.ts, theme.ts, keys.ts (text), layouts.ts (preview gating, bottom panel height, `sessionKeys`/`sessionFacts`), tui.ts (settings wiring, preview gating, escape notice, ended `⏎`), screen.test.ts | WP-P |
 | WP5 sections | 2 | REQ-62-1..4, 12-18 | render.ts (`renderList` items, sticky header, `forYouLine`, `forYouHead`); new src/cli/tui/debriefs.ts (rows, order, ABOUT, widths, one-line pane); foryou.ts (no debriefs); layouts.ts `composeLayout` (pane region); tui.ts (cursor across the pane, `b`, `y` inside via new-session.ts, `z`) | WP4 (serial: same files), WP1 (fields; works without) |
 | WP6a tree core | 2 | REQ-62-25..27 (pure parts), 29 (text) | new src/cli/tui/tree.ts; columns.ts (`sub`, `hideEmpty` with hysteresis, migration and its test); src/cli/ls-command.ts (text and `--json` output) | WP2 |
