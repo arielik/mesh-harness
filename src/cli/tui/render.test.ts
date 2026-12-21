@@ -6,6 +6,9 @@ import type { AideInstruction, AideNotes, AideProposal, AideTurn, AideView } fro
 import { textWidth } from "./columns.ts";
 import { age, AIDE_FOOTER, AIDE_NO_TURNS, AIDE_NOTICE, aideHeaderPart, aideLayout, aideStateLine, cleanLines, CONFIRM_MAX_LINES, confirmFits, confirmLines, confirmTooLongText, GROUP_ORDER, panelHeader, groupOf, instructionConfirmText, orderedProposals, promptLine, proposalConfirmLines, proposalOutcome, proposalPages, proposalRow, renderAide, wrapText, type AideFrame, loginCase, loginNotice, MACHINES_FOOTER, noticeCase, OFFERS_FOOTER, ordered, PULSES_FOOTER, render, renderGoals, renderLoading, renderMachines, renderOffers, renderPulses, updateNotice, useColor } from "./render.ts";
 import * as renderModule from "./render.ts";
+import { keyLines } from "./overlays.ts";
+import { createTheme } from "./theme.ts";
+import { guardWidth, headCounts, hintLine, listHeadLine, listHints, type HintContext } from "./render.ts";
 import { firstFolderRow, NEW_FOOTER, newPanelRows, renderNewSession, tildePath, type NewPanelState } from "./render.ts";
 
 const NOW = 10_000_000;
@@ -205,8 +208,10 @@ describe("AC-22 renderMachines", () => {
   });
 
   it("test_AC22_session_footer_has_m", () => {
+    // RL-62 REQ-62-5/6: `m` left the hint line; it is listed in `?`.
     const lines = render({ sessions, messages: [], now: NOW, width: 160, height: 20, header: "mesh", color: false });
-    expect(lines.join("\n")).toContain("m machines");
+    expect(lines.join("\n")).not.toContain("m machines");
+    expect(keyLines(160).join("\n")).toContain("m machines");
   });
 });
 
@@ -227,10 +232,9 @@ describe("AC-17 labels in the TUI", () => {
   });
 
   it("test_AC17_footer_L_labels", () => {
-    expect(lines().join("\n")).toContain("L labels");
-    // The same footer at the snapshot width.
-    const narrow = render({ sessions, messages: [], now: NOW, width: 160, height: 20, header: "mesh", color: false });
-    expect(narrow.join("\n")).toContain("L labels");
+    // RL-62 REQ-62-5/6: `L` left the hint line; it is listed in `?`.
+    expect(lines().join("\n")).not.toContain("L labels");
+    expect(keyLines(200).join("\n")).toContain("L labels");
   });
 
   it("test_AC17_unlabelled_rows_unchanged", () => {
@@ -275,7 +279,8 @@ describe("AC-17 labels in the TUI", () => {
 describe("AC-31 offers in the TUI", () => {
   // RL-56 REQ-NS-10: the hints gain `N new` right after `⏎ jump`.
   // RL-59 T1: `c settings`, `/ find`, `j k` and `? keys`; `? keys · q quit` are never dropped.
-  const SESSIONS_FOOTER = "⏎ jump · N new · s say · a autopilot · L labels · n next step · c settings · / find · i next waiting · z read · o offer · g goals · p pulses · m machines · r refresh · ↑↓ j k move · ? keys · q quit";
+  // RL-62 REQ-62-5: one short line per context; the rest is in `?`.
+  const SESSIONS_FOOTER = "⏎ jump · s say · i next · / find · N new · ? keys · q quit";
   // RL-59 T4: `w layout` is the first hint dropped when the line is full (? lists it).
   // RL-4 (Compatibility): the footer gains `u revert`.
   const OFFERS_FOOTER = "⏎ accept · d decline · u revert · O back to sessions · details: mesh offers";
@@ -300,16 +305,17 @@ describe("AC-31 offers in the TUI", () => {
   });
 
   it("test_AC31_header_badge", () => {
+    // RL-62 REQ-62-8: the offers counter.
     const header = render(view({ offers: 2 }))[0] as string;
-    expect(header).toContain("mesh 0.0.0 · ariel  ·  2 need you  ·  2 offered to you");
+    expect(header).toBe("mesh 0.0.0 · ariel · needs you (2) · for you (0) · offers (2) · debriefs (0)");
   });
 
   it("test_AC31_header_unchanged_without", () => {
+    // RL-62 REQ-62-8: zeros show too.
     const plain = render(view());
     expect(render(view({ offers: 0 }))[0]).toBe(plain[0]);
-    expect(plain[0]).not.toContain("offered to you");
-    // Positive control: the badge shows with offers.
-    expect(render(view({ offers: 1 }))[0]).toContain("1 offered to you");
+    expect(plain[0]).toContain("offers (0)");
+    expect(render(view({ offers: 1 }))[0]).toContain("offers (1)");
   });
 
   it("test_AC31_sessions_footer", () => {
@@ -488,7 +494,9 @@ describe("RL-33 update notice", () => {
     expect(updateNotice(cases.window, 100, false)).toBe("▲ this window runs 0.1.50, mesh is 0.1.52 · Ctrl+R reloads it");
     expect(updateNotice(cases.daemon, 100, false)).toBe("▲ the daemon runs 0.1.50, this mesh is 0.1.52 · Ctrl+R restarts it");
     expect(updateNotice(cases.available, 100, false)).toBe("▲ mesh 0.1.52 is available (this is 0.1.50) · Ctrl+R upgrades and restarts mesh");
-    expect(updateNotice(cases.manual, 100, false)).toBe("▲ mesh 0.1.52 is available (this is 0.1.50) · this install does not upgrade itself (source checkout)");
+    // RL-62 REQ-62-35: 100 characters, `▲` counted 2: cut one short.
+    expect(updateNotice(cases.manual, 100, false)).toBe("▲ mesh 0.1.52 is available (this is 0.1.50) · this install does not upgrade itself (source checkou…");
+    expect(updateNotice(cases.manual, 101, false)).toBe("▲ mesh 0.1.52 is available (this is 0.1.50) · this install does not upgrade itself (source checkout)");
     expect(updateNotice(cases.held, 100, false)).toBe("mesh 0.1.53 is available · it waits for your hub (0.1.51) to be upgraded");
     expect(updateNotice(cases.window, 60, false)).toBe("▲ mesh is 0.1.52 · Ctrl+R reload");
     expect(updateNotice(cases.daemon, 60, false)).toBe("▲ daemon on 0.1.50 · Ctrl+R restart");
@@ -498,7 +506,7 @@ describe("RL-33 update notice", () => {
     // Window behind wins over an update; clipped at 20.
     expect(noticeCase({ ...cases.window, update: upd() })?.kind).toBe("window-behind");
     for (const n of Object.values(cases)) expect((updateNotice(n, 20, false) ?? "").length).toBeLessThanOrEqual(20);
-    expect(updateNotice(cases.available, 20, false)).toBe("▲ mesh 0.1.52 avail…");
+    expect(updateNotice(cases.available, 20, false)).toBe("▲ mesh 0.1.52 avai…");
     // None: same versions, an older daemon (no version), a target not newer, a dev build.
     expect(updateNotice({ version: "0.1.50", daemon: "0.1.50" }, 100, true)).toBeUndefined();
     expect(updateNotice({ version: "0.1.50", update: upd() }, 100, true)).toBeUndefined();
@@ -606,7 +614,8 @@ describe("login notice", () => {
     expect(loginNotice(noLogin, 60, false)).toBe("▲ not logged in · l log in");
     expect(loginNotice(refused, 60, false, false)).toBe("▲ not logged in · mesh login");
     expect(loginNotice({ ...noLogin, pending: HUB }, 60, false)).toBe("▲ logging in…");
-    expect(loginNotice(refused, 12, false)).toBe("▲ not logge…");
+    // RL-62 REQ-62-35: `▲` counts 2.
+    expect(loginNotice(refused, 12, false)).toBe("▲ not logg…");
   });
 
   it("is yellow and bold with colour, plain without", () => {
@@ -624,12 +633,13 @@ describe("login notice", () => {
     const both = render({ ...base, login, notice, loginKey: true });
     expect(one).toHaveLength(s0.length);
     expect(both).toHaveLength(s0.length);
-    const hints = both.findIndex((l) => l.startsWith("⏎ jump"));
+    // RL-62 REQ-62-5: `l log in` is a prefix of the hint line.
+    const hints = both.findIndex((l) => l.startsWith("l log in · ⏎ jump"));
     expect(both[hints - 2]).toBe(login);
     expect(both[hints - 1]).toBe(notice);
-    expect(one[one.findIndex((l) => l.startsWith("⏎ jump")) - 1]).toBe(login);
-    expect(both[hints]).toContain("↑↓ j k move · l log in · ? keys · q quit");
-    expect(s0.find((l) => l.startsWith("⏎ jump"))).toContain("↑↓ j k move · ? keys · q quit");
+    expect(one[one.findIndex((l) => l.startsWith("l log in · ⏎ jump")) - 1]).toBe(login);
+    expect(both[hints]).toBe("l log in · ⏎ jump · s say · i next · / find · N new · ? keys · q quit");
+    expect(s0.find((l) => l.startsWith("⏎ jump"))).toBe("⏎ jump · s say · i next · / find · N new · ? keys · q quit");
     // The list gives up a row for the second notice; the status stays last.
     expect(both.at(-1)?.trimEnd()).toBe("st");
 
@@ -847,19 +857,23 @@ describe("RL-45 AC-14 the AIDE group", () => {
 
 describe("RL-45 AC-10 header, hints and notice", () => {
   const v = { sessions, messages: [], now: NOW, width: 200, height: 30, header: "mesh", color: false, offers: 1 };
-  it("the header part after the offers part; dim only when 0", () => {
-    expect(aideHeaderPart(aideView({ turn: { id: 3, startedAt: NOW - 3_000 } }), NOW)).toEqual({ text: "aide: working 3s", dim: false });
+  it("the header part: the aide's state at the right (RL-62 REQ-62-8: no aide N; dim unless down)", () => {
+    expect(aideHeaderPart(aideView({ turn: { id: 3, startedAt: NOW - 3_000 } }), NOW)).toEqual({ text: "aide working 3s", dim: false });
     expect(aideHeaderPart(aideView({ state: "down" }), NOW)).toEqual({ text: "aide down", dim: false });
-    expect(aideHeaderPart(aideView(), NOW)).toEqual({ text: "aide 0", dim: true });
-    expect(aideHeaderPart(aideView({ openProposals: 2 }), NOW)).toEqual({ text: "aide 2", dim: false });
-    expect(render({ ...v, aide: { text: "aide 0", dim: true } })[0]).toMatch(/^mesh {2}· {2}2 need you {2}· {2}1 offered to you · aide 0 *$/);
-    const colored = render({ ...v, color: true, aide: { text: "aide 0", dim: true } })[0] ?? "";
-    expect(colored).toContain("\x1b[2m · aide 0\x1b[0m");
+    expect(aideHeaderPart(aideView({ state: "stopped" }), NOW)).toEqual({ text: "aide stopped", dim: true });
+    expect(aideHeaderPart(aideView({ state: "off" }), NOW)).toEqual({ text: "aide off", dim: true });
+    expect(aideHeaderPart(aideView({ openProposals: 2 }), NOW).text).not.toContain("2");
+    expect(render({ ...v, aide: { text: "aide stopped", dim: true } })[0]).toMatch(/^mesh · needs you \(2\) · for you \(0\) · offers \(1\) · debriefs \(0\) +aide stopped$/);
+    expect(render({ ...v, aide: { text: "aide stopped", dim: true } })[0]).toHaveLength(200);
+    const colored = render({ ...v, color: true, aide: { text: "aide stopped", dim: true } })[0] ?? "";
+    expect(colored).toContain("\x1b[90maide stopped\x1b[0m");
+    expect(colored).toContain("\x1b[33mneeds you (2)\x1b[0m");
+    expect(colored).toContain("\x1b[90mfor you (0)\x1b[0m");
   });
-  it("the hints name t and T only with an aide; the notice sits in the notice slot", () => {
+  it("the hints name neither t nor T (RL-62 REQ-62-5: the aide line says t asks); the notice sits in the notice slot", () => {
     expect(render(v).join("\n")).not.toContain("t ask aide");
     const lines = render({ ...v, aideKeys: true, aideNotice: AIDE_NOTICE });
-    expect(lines.at(-1)).toContain("t ask aide · T aide · ? keys · q quit");
+    expect(lines.at(-1)).toBe("⏎ jump · s say · i next · / find · N new · ? keys · q quit");
     expect(lines.at(-2)).toBe(AIDE_NOTICE);
     expect(renderGoals([], { width: 80, height: 20, header: "h", aideNotice: AIDE_NOTICE }).join("\n")).toContain(AIDE_NOTICE);
   });
@@ -1072,9 +1086,98 @@ describe("RL-56 the new-session panel", () => {
     expect(lines).toContain("› d38");
   });
 
-  it("test_RL56_hints_N_new: the sessions hints name N new right after ⏎ jump; n keeps next step", () => {
+  it("test_RL56_hints_N_new: the sessions hints name N new (RL-62: at 120 columns and more); n is in ?", () => {
     const hints = render({ sessions, messages: [], now: NOW, width: 300, height: 30, header: "h", color: false }).at(-1) ?? "";
-    expect(hints).toMatch(/^⏎ jump · N new · s say · /);
-    expect(hints).toContain("n next step");
+    expect(hints).toBe("⏎ jump · s say · i next · / find · N new · ? keys · q quit");
+    expect(render({ sessions, messages: [], now: NOW, width: 119, height: 30, header: "h", color: false }).at(-1)).not.toContain("N new");
+    expect(keyLines(120).join("\n")).toContain("n take the next ready step");
+  });
+});
+
+describe("RL-62 WP4 hint lines, keys overlay and header counters", () => {
+  const line = (row: HintContext | undefined, width = 200, o: Record<string, unknown> = {}) => hintLine(listHints({ row, width, ...o }), width);
+
+  it("test_RL62_REQ5_hint_line_per_context: the table of §3.3, exactly", () => {
+    expect(line("session")).toBe("⏎ jump · s say · i next · / find · N new · ? keys · q quit");
+    expect(line("parent-folded")).toBe("⏎ jump · → unfold · s say · i next · / find · N new · ? keys · q quit");
+    expect(line("parent-open")).toBe("⏎ jump · ← fold · s say · i next · / find · N new · ? keys · q quit");
+    expect(line("child")).toBe("⏎ jump to its parent · i next · / find · ? keys · q quit");
+    expect(line("ended")).toBe("⏎ how to resume · i next · / find · ? keys · q quit");
+    expect(line("item")).toBe("⏎ open · z snooze 1h · i next · / find · ? keys · q quit");
+    expect(line("debrief")).toBe("⏎ open · z snooze 1h · b next debrief · i next · ? keys · q quit");
+    // Default: from onItem (0.1.82 callers).
+    expect(line(undefined, 200, { onItem: true })).toBe(line("item"));
+    expect(line(undefined)).toBe(line("session"));
+  });
+
+  it("test_RL62_REQ5_hint_prefixes_N_new_and_width: prefixes first in order; N new from 120 columns; the widest is at most 80", () => {
+    expect(line("session", 200, { find: "x", killKey: true, upgradeKey: true, loginKey: true })).toBe("Esc clears find · x kill · U upgrade · l log in · ⏎ jump · s say · i next · / find · N new · ? keys · q quit");
+    expect(line("session", 119)).toBe("⏎ jump · s say · i next · / find · ? keys · q quit");
+    expect(line("session", 120)).toContain("N new");
+    const contexts: HintContext[] = ["session", "parent-open", "parent-folded", "child", "child-loose", "ended", "item", "debrief"];
+    for (const c of contexts) {
+      expect(guardWidth(line(c)), c).toBeLessThanOrEqual(80);
+      // No decision on a closed row (C-9), no t (the aide line says t asks), none of the keys moved to ?.
+      expect(line(c), c).not.toMatch(/(^| )y /);
+      for (const k of ["t ask", "o offer", "L labels", "a autopilot", "n next step", "c settings", "g goals", "m machines", "p pulses", "r refresh", "w layout", "j k"]) expect(line(c), c).not.toContain(k);
+    }
+    // Under 100 columns the priority drop: / find goes after N new.
+    expect(line("parent-open", 60)).toBe("⏎ jump · ← fold · s say · i next · ? keys · q quit");
+  });
+
+  it("test_RL62_REQ6_every_removed_key_is_in_the_overlay", () => {
+    const all = keyLines(200).join("\n");
+    for (const k of ["a autopilot", "L labels", "n take the next ready step", "c settings", "g goals", "p pulses", "m machines", "O offers", "o the first offer", "r refresh", "w next layout", "T the aide", "t ask the aide", "z mark this row read", "Z mark every row read", "↑↓ j k move", "N new session"]) expect(all).toContain(k);
+  });
+
+  it("test_RL62_REQ7_overlay_sections: SUB-SESSIONS and DEBRIEFS, with the i / mesh jump --next note", () => {
+    const lines = keyLines(200);
+    const sub = lines.findIndex((l) => l.startsWith("SUB-SESSIONS"));
+    const deb = lines.findIndex((l) => l.startsWith("DEBRIEFS"));
+    expect(sub).toBeGreaterThan(0);
+    expect(deb).toBeGreaterThan(sub);
+    expect(lines[sub]).toContain("→ unfolds a parent · ← folds it");
+    expect(lines[sub + 1]).toContain("⏎ on a child jumps to its pane");
+    expect(lines[deb]).toContain("b next debrief · ⏎ opens one · inside it, y starts it");
+    expect(lines.slice(deb).join("\n")).toContain("i visits debriefs too; mesh jump --next does not");
+    expect(lines.join("\n")).toContain("c settings (columns, ctx, layout, aide, bell, for you age, preview, debriefs, sub-sessions)");
+  });
+
+  it("test_RL62_REQ8_header_counters_at_200_120_100_96", () => {
+    const fy = [
+      { key: "plan:G14", kind: "plan", name: "G14", text: "plan v2" },
+      { key: "offer:G15.ci", kind: "offer", name: "G15.ci", text: "offered" },
+      { key: "failed:G12.tests", kind: "failed", name: "G12.tests", text: "failed" },
+      { key: "debrief:G169.debrief", kind: "debrief", name: "G169", text: "debrief" },
+    ];
+    const v = { sessions, messages: [], now: NOW, height: 30, header: "mesh 0.1.83 · dev01", color: false, forYou: fy, debriefs: 4 };
+    const full = "mesh 0.1.83 · dev01 · needs you (2) · for you (2) · offers (1) · debriefs (4)";
+    expect(listHeadLine({ ...v, width: 200 })).toBe(full);
+    expect(listHeadLine({ ...v, width: 120 })).toBe(full);
+    expect(listHeadLine({ ...v, width: 100 })).toBe(full);
+    expect(listHeadLine({ ...v, width: 96 })).toBe("mesh 0.1.83 · dev01 · ! 2 · for you 2 · offers 1 · debriefs 4");
+    // The aide state at the right, only when given (the TUI gives it only while the aide line is hidden).
+    const stopped = listHeadLine({ ...v, width: 120, aide: { text: "aide stopped", dim: true } });
+    expect(stopped).toMatch(/^mesh 0\.1\.83 · dev01 · needs you \(2\) · for you \(2\) · offers \(1\) · debriefs \(4\) +aide stopped$/);
+    expect(stopped).toHaveLength(120);
+    expect(listHeadLine({ ...v, width: 96, aide: { text: "aide down", dim: false } })).toMatch(/debriefs 4 +aide down$/);
+    // Too narrow for the right part: it goes; the left is cut to the width.
+    expect(listHeadLine({ ...v, width: 70, aide: { text: "aide down", dim: false } })).not.toContain("aide");
+    expect(guardWidth(listHeadLine({ ...v, width: 40 }))).toBeLessThanOrEqual(40);
+    // No debrief count given: the FOR YOU debrief rows; no FOR YOU: the offers of the view.
+    expect(headCounts({ sessions: [], forYou: fy })).toEqual({ needs: 0, forYou: 2, offers: 1, debriefs: 1 });
+    expect(headCounts({ sessions: [], offers: 3 })).toEqual({ needs: 0, forYou: 0, offers: 3, debriefs: 0 });
+    // A fold row counts its items.
+    expect(headCounts({ sessions: [], forYou: [{ key: "older", older: 5 }] }).forYou).toBe(5);
+  });
+
+  it("test_RL62_REQ8_header_colours: zeros dim, needs you warn above 0", () => {
+    const th = createTheme({}, { depth: "16", ascii: false });
+    const v = { sessions, messages: [], now: NOW, width: 200, height: 30, header: "mesh", color: true, theme: th, forYou: [], debriefs: 0 };
+    const h = listHeadLine(v);
+    expect(h).toContain(th.fg("warn", "needs you (2)"));
+    for (const z of ["for you (0)", "offers (0)", "debriefs (0)"]) expect(h).toContain(th.dim(z));
+    const none = listHeadLine({ ...v, sessions: [] });
+    expect(none).toContain(th.dim("needs you (0)"));
   });
 });

@@ -346,23 +346,25 @@ const OLD_FAILED: Attention = { kind: "failed", text: "failed: old lint run", go
 const OLD_OVERDUE: Attention = { kind: "debrief_overdue", text: "debrief G4.debrief is overdue", goal: "G4", step: "G4.debrief", at: NOW - 20 * DAY };
 
 describe("RL-60 FOR YOU age", () => {
-  it("test_RL60_age_build: buildForYou leaves out and counts rows older than maxAgeMs; showOlder keeps them marked old", () => {
+  it("test_RL60_age_build: buildForYou leaves out and counts rows older than maxAgeMs; showOlder keeps them marked old (RL-62: no debrief rows)", () => {
     const debrief: DebriefSummary = { step: "G5.debrief", goal: "G5", title: "old debrief", repo: "svc", state: "ready", items: 2, read: false, at: NOW - 9 * DAY };
     const noTime: DebriefSummary = { step: "G6.debrief", goal: "G6", title: "older hub debrief", repo: "svc", state: "ready", items: 1, read: false };
     const src = { attention: [PLAN, FAILED, OLD_FAILED, OLD_OVERDUE], debriefs: [debrief, noTime], now: NOW };
     const all = buildForYou(src);
     expect(all.older).toBe(0);
-    expect(all.rows).toHaveLength(6);
+    // RL-62 REQ-62-12: the debriefs are rows of their own pane, never FOR YOU rows (the pane does not fold).
+    expect(all.rows).toHaveLength(4);
+    expect(all.rows.some((r) => r.kind === "debrief")).toBe(false);
     const folded = buildForYou({ ...src, maxAgeMs: forYouAgeMs("7d") });
-    expect(folded.older).toBe(3);
-    expect(folded.rows.map((r) => r.key)).toEqual([keyOf(PLAN), keyOf(FAILED), "debrief:G6.debrief"]);
+    expect(folded.older).toBe(2);
+    expect(folded.rows.map((r) => r.key)).toEqual([keyOf(PLAN), keyOf(FAILED)]);
     const shown = buildForYou({ ...src, maxAgeMs: forYouAgeMs("7d"), showOlder: true });
-    expect(shown.rows).toHaveLength(6);
-    expect(shown.rows.filter((r) => r.old).map((r) => r.key).sort()).toEqual([keyOf(OLD_FAILED), keyOf(OLD_OVERDUE), "debrief:G5.debrief"].sort());
+    expect(shown.rows).toHaveLength(4);
+    expect(shown.rows.filter((r) => r.old).map((r) => r.key).sort()).toEqual([keyOf(OLD_FAILED), keyOf(OLD_OVERDUE)].sort());
     expect(buildForYou({ ...src, maxAgeMs: forYouAgeMs("30d") }).older).toBe(0);
-    expect(buildForYou({ ...src, maxAgeMs: forYouAgeMs("1d") }).older).toBe(3);
-    // The fold row counts its items: 3 rows + 3 folded = 6 for you, 3 older.
-    expect(forYouCount([...folded.rows, olderRow(folded.older)])).toEqual({ n: 6, older: 3 });
+    expect(buildForYou({ ...src, maxAgeMs: forYouAgeMs("1d") }).older).toBe(2);
+    // The fold row counts its items: 2 rows + 2 folded = 4 for you, 2 older.
+    expect(forYouCount([...folded.rows, olderRow(folded.older)])).toEqual({ n: 4, older: 2 });
     expect(olderRow(3)).toMatchObject({ key: OLDER_KEY, name: "…", text: "3 older · ⏎ shows them" });
   });
 
@@ -396,7 +398,8 @@ describe("RL-60 FOR YOU age", () => {
     await sleep(60);
     const after = s.t.screen();
     await s.stop();
-    expect(before).toContain("4 for you (2 older)");
+    // RL-62 REQ-62-8: the header counts them; the FOR YOU head says how many are older.
+    expect(before).toContain("needs you (1) · for you (4) · offers (0)");
     expect(before).toContain("FOR YOU (4, 2 older)");
     expect(before).toContain("2 older · ⏎ shows them");
     expect(before).not.toContain("old lint run");
@@ -408,7 +411,7 @@ describe("RL-60 FOR YOU age", () => {
     expect(after).toContain("G4.debrief is overdue");
     expect(after).not.toContain("⏎ shows them");
     expect(after).toContain("showing 2 older items");
-    expect(after).toContain("4 for you (2 older)");
+    expect(after).toContain("needs you (1) · for you (4) · offers (0)");
   });
 
   it("test_RL60_age_setting_in_tui: all shows every item; changing For you in c folds again at once and saves", async () => {

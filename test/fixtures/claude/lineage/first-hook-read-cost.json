@@ -1,0 +1,19 @@
+{
+  "what": "read /proc/<pid>/environ (pick 7 keys) + walk /proc/<pid>/stat up the ppid chain (stops at pid 1 or 10 steps), Node fs.readFileSync, Linux 6.8",
+  "node": "v18.19.1 (the daemon runs on v24; same syscalls)",
+  "runs": [
+    {
+      "case": "bash-child (2.1.353)",
+      "steps": 6,
+      "firstReadUs": 1608,
+      "avgOf1000Us": 139
+    },
+    {
+      "case": "tmux-server (2.1.353)",
+      "steps": 4,
+      "firstReadUs": 1332,
+      "avgOf1000Us": 98
+    }
+  ],
+  "note": "firstReadUs includes the first fs call of the process (cold); a warm daemon pays roughly the avg. Budget in the plan: 5 ms."
+}

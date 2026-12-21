@@ -5,7 +5,7 @@
 // busy/waiting/idle, spike S7). Sessions are bound by Claude pid so /clear, startup id switches and
 // resume keep one stable `sid` (spike S9).
 
-import type { AgentEntry, HookEvent, Needs, Repo, Session, SessionKind } from "../protocol/index.ts";
+import type { AgentEntry, HookEvent, LineageHints, Needs, ParentVia, Repo, Session, SessionKind, SessionSubagents } from "../protocol/index.ts";
 
 export interface Rules {
   /** Idle with an unfinished step for this long → stalled. */
@@ -178,13 +178,20 @@ export function applyHook(sessions: Session[], ev: HookEvent, ctx: Ctx): Result 
 
   if (ev.agent === "opencode") s.agent = "opencode";
   if (ev.pluginVersion !== undefined) s.pluginVersion = ev.pluginVersion;
-  if (ev.kind !== "SessionEnd" || ev.reason !== "clear") addClaudeId(s, ev.claudeSessionId);
+  // A SessionEnd of `/clear` names the old conversation (its id and transcript); async hooks can bring it
+  // after the new conversation's SessionStart, so it must not take either back (review r1 S-1).
+  const clearEnd = ev.kind === "SessionEnd" && ev.reason === "clear";
+  if (!clearEnd) addClaudeId(s, ev.claudeSessionId);
   if (ev.pid !== undefined) s.pid = ev.pid;
   // RL-37: a hook ran, so the process runs again (fg).
   delete s.suspended;
   if (ev.pane !== undefined) s.pane = ev.pane;
   if (ev.tmuxSocket !== undefined) s.tmuxSocket = ev.tmuxSocket;
-  if (ev.transcriptPath !== undefined) s.transcriptPath = ev.transcriptPath;
+  if (ev.transcriptPath !== undefined && !clearEnd) s.transcriptPath = ev.transcriptPath;
+  // RL-62 REQ-62-30: the context in use belongs to the transcript it was read from; a new one
+  // (`/clear` writes a new file) or a SessionStart after `/clear` starts again at "—".
+  if (s.ctxPath !== undefined && s.transcriptPath !== undefined && s.transcriptPath !== s.ctxPath) clearCtx(s);
+  if (ev.kind === "SessionStart" && ev.source === "clear") clearCtx(s);
   if (ev.model !== undefined) s.model = ev.model;
   if (ev.effort !== undefined) s.effort = ev.effort;
   if (ev.permissionMode !== undefined) s.permissionMode = ev.permissionMode;
@@ -494,19 +501,83 @@ export function isHidden(s: Session): boolean {
   return s.state === "ended" && (s.launching === true || s.endedReason === DUPLICATE_REASON);
 }
 
+/** RL-62 REQ-62-30: CTX back to "—" (a new transcript, or `/clear`). */
+function clearCtx(s: Session): void {
+  delete s.ctxTokens;
+  delete s.ctxPath;
+}
+
 /**
  * Record the transcript file's modification time (daemon stats it every 30 s) and, when the daemon
- * read it (`ctx`), the context the session uses now (`ctxTokens`, from the transcript's end; a read
- * that found none removes it).
+ * read it (`ctx`), the context the session uses now (`ctxTokens`, from the transcript's end, with
+ * `ctxPath`, the transcript it came from). RL-62 REQ-62-30: a read that found no usage record keeps
+ * the last value while `ctx.path` is still `ctxPath` (a long run of non-message records); from
+ * another path (a new transcript after `/clear`) it removes it.
  */
-export function applyTranscriptMtime(sessions: Session[], sid: string, mtime: number, ctx?: { tokens: number | undefined }): Result {
+export function applyTranscriptMtime(sessions: Session[], sid: string, mtime: number, ctx?: { tokens: number | undefined; path?: string | undefined }): Result {
   const i = sessions.findIndex((s) => s.sid === sid);
   const cur = sessions[i];
-  if (i < 0 || !cur || (cur.transcriptMtime === mtime && (ctx === undefined || cur.ctxTokens === ctx.tokens))) return { sessions, changed: [] };
-  // A read that found no assistant message (a new transcript after /clear) clears the old value.
-  const { ctxTokens: _old, ...rest } = cur;
-  const s: Session = ctx === undefined ? { ...cur, transcriptMtime: mtime } : { ...rest, transcriptMtime: mtime, ...(ctx.tokens !== undefined ? { ctxTokens: ctx.tokens } : {}) };
+  if (i < 0 || !cur) return { sessions, changed: [] };
+  const s: Session = { ...cur, transcriptMtime: mtime };
+  if (ctx !== undefined) {
+    if (ctx.tokens !== undefined) {
+      s.ctxTokens = ctx.tokens;
+      if (ctx.path !== undefined) s.ctxPath = ctx.path;
+      else delete s.ctxPath;
+    } else if (ctx.path === undefined || s.ctxPath !== ctx.path) clearCtx(s);
+  }
+  if (s.transcriptMtime === cur.transcriptMtime && s.ctxTokens === cur.ctxTokens && s.ctxPath === cur.ctxPath) return { sessions, changed: [] };
   return { sessions: put(sessions, s, i), changed: [sid] };
+}
+
+/** RL-62: what the daemon learnt of a session's lineage (src/daemon/lineage.ts). */
+export interface ParentUpdate {
+  /** The signals read on its first hook; stored once. */
+  hints?: LineageHints | undefined;
+  /** The session that started it, and how that was found. */
+  parent?: string | undefined;
+  parentVia?: ParentVia | undefined;
+  /** REQ-62-23: its transcript says `entrypoint: sdk-cli`, or its command line has `-p`/`--print`. */
+  print?: boolean | undefined;
+}
+
+/**
+ * RL-62 REQ-62-20, 23: store a session's lineage hints (once), its parent (once set it stays; never
+ * itself) and, for a linked child that runs `claude -p`, `kind: print` (`applyEntry` keeps `print` for
+ * the same pid, though `claude agents` lists a `-p` process as interactive).
+ */
+export function applyParent(sessions: Session[], sid: string, u: ParentUpdate): Result {
+  const i = sessions.findIndex((s) => s.sid === sid);
+  const cur = sessions[i];
+  if (i < 0 || !cur) return { sessions, changed: [] };
+  const s: Session = { ...cur };
+  if (u.hints !== undefined && s.lineageHints === undefined) s.lineageHints = u.hints;
+  if (u.parent !== undefined && u.parent !== sid && s.parent === undefined) {
+    s.parent = u.parent;
+    if (u.parentVia !== undefined) s.parentVia = u.parentVia;
+  }
+  if (u.print === true && s.parent !== undefined) s.kind = "print";
+  if (s.lineageHints === cur.lineageHints && s.parent === cur.parent && s.parentVia === cur.parentVia && s.kind === cur.kind) return { sessions, changed: [] };
+  return { sessions: put(sessions, s, i), changed: [sid] };
+}
+
+/**
+ * RL-62 REQ-62-24: set each session's running Task subagents (`bySid`, from `runningSubagents`);
+ * sessions absent from it, and ended ones, have none.
+ */
+export function applySubagents(sessions: Session[], bySid: ReadonlyMap<string, SessionSubagents>): Result {
+  const changed: string[] = [];
+  const next = sessions.map((cur) => {
+    const want = cur.state === "ended" ? undefined : bySid.get(cur.sid);
+    const same = want === undefined ? cur.subagents === undefined : cur.subagents !== undefined && cur.subagents.running === want.running && cur.subagents.types.join("\n") === want.types.join("\n");
+    if (same) return cur;
+    const s: Session = { ...cur };
+    if (want === undefined) delete s.subagents;
+    else s.subagents = { running: want.running, types: [...want.types] };
+    changed.push(s.sid);
+    return s;
+  });
+  return { sessions: changed.length ? next : sessions, changed };
 }
 
 /** RL-7: what the daemon knows of a headless run when it registers or binds the run's session. */

@@ -153,6 +153,22 @@ function configFromEnv(env: Record<string, string | undefined>): { claudeRemoteC
   }
 }
 
+/**
+ * RL-62 REQ-62-18: run a mesh command (`mesh debrief <step>` from the TUI) in a new tmux session `<slug>-<rand4>` on
+ * `server`, the way the N picker starts Claude (same name rule, same allow-listed environment). It does not switch the
+ * client: the caller does.
+ */
+export async function startCommandSession(o: { slug: string; dir: string; argv: string[]; server: TmuxServer; env: Record<string, string | undefined>; runner?: Runner; rand?: () => string }): Promise<{ session: string; pane: string }> {
+  const tmux = { ...o.server, ...(o.runner ? { runner: o.runner } : {}) };
+  for (let i = 0; i < NAME_TRIES; i++) {
+    const session = `${o.slug}-${(o.rand ?? rand4)()}`;
+    if (await hasSession(session, tmux)) continue;
+    const pane = await newSession(session, { name: o.slug, cwd: o.dir, argv: o.argv, env: passEnv(o.env) }, tmux);
+    return { session, pane };
+  }
+  throw new Error(`could not find a free tmux session name for ${o.slug}`);
+}
+
 /** Tries at a free session name before giving up. */
 const NAME_TRIES = 5;
 

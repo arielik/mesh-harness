@@ -18,6 +18,7 @@ import { attentionAct, attentionKey, canCloseStep, closeStepCommand, gateRejectC
 import type { ActResult, AideInstruction, AideNotes, AideProposal } from "../client.ts";
 import { cell, textWidth } from "./columns.ts";
 import { cleanLine, cleanLines, themeOf, whoOf, wrapText, type ForYouRow } from "./render.ts";
+import { debriefFacts, debriefItem, type DebriefItem } from "./debriefs.ts";
 import type { Theme } from "./theme.ts";
 
 /** Where a FOR YOU row comes from (what a decision on it calls). */
@@ -95,10 +96,9 @@ export function instructionRow(e: AideInstruction, notes: AideNotes | undefined)
   };
 }
 
-export function debriefRow(d: DebriefSummary): ForYouItem {
-  const name = d.step;
-  const text = `debrief: ${cleanLine(d.title)}`;
-  return { key: `debrief:${d.step}`, kind: "debrief", ...(d.at !== undefined ? { at: d.at } : {}), label: `${name}: ${text}`, name, text, title: `${name} · debrief`, body: [d.title, `goal ${d.goal} · repo ${d.repo} · ${d.state}`, `start it with: mesh debrief ${d.step}`], src: { type: "debrief", debrief: d } };
+/** RL-62 F5: a debrief is a row of the DEBRIEFS pane (debriefs.ts), never a FOR YOU row. */
+export function debriefRow(d: DebriefSummary): DebriefItem {
+  return debriefItem(d);
 }
 
 export function messageRow(m: Message, who: string): ForYouItem {
@@ -120,7 +120,7 @@ export interface ForYouSources {
   /** The personal attention list (null: the hub is offline or not read). */
   attention?: readonly Attention[] | null | undefined;
   offers?: readonly OfferView[] | undefined;
-  /** RL-4: the caller's debriefs (read-only rows: `mesh debrief <step>`). */
+  /** RL-4: the caller's debriefs. RL-62 REQ-62-12: never FOR YOU rows (the DEBRIEFS pane has them); an overdue notice of a listed one is left out. */
   debriefs?: readonly DebriefSummary[] | undefined;
   proposals?: readonly AideProposal[] | undefined;
   notes?: AideNotes | undefined;
@@ -156,7 +156,6 @@ export function buildForYou(s: ForYouSources): { rows: ForYouItem[]; snoozed: nu
   const debriefSteps = new Set((s.debriefs ?? []).map((d) => d.step));
   for (const a of s.attention ?? []) if (FOR_YOU_KINDS.includes(a.kind) && !(a.kind === "debrief_overdue" && a.step && debriefSteps.has(a.step))) rows.push(attentionRow(a));
   for (const o of s.offers ?? []) rows.push(offerRow(o, s.now));
-  for (const d of s.debriefs ?? []) rows.push(debriefRow(d));
   for (const p of s.proposals ?? []) if (p.state === "open") rows.push(proposalRow(p));
   for (const e of s.notes?.instructions ?? []) if (e.state === "pending") rows.push(instructionRow(e, s.notes));
   const bySid = new Map((s.sessions ?? []).map((x) => [x.sid, x]));
@@ -245,7 +244,8 @@ export function itemKeys(item: ForYouItem): ItemKeys {
   if (src.type === "offer") return { y: "y accept", d: "d decline" };
   if (src.type === "proposal") return { y: `y confirm (${proposalVerb(src.proposal.action, src.proposal.args)})`, d: "d reject" };
   if (src.type === "instruction") return { y: "y keep", d: "d reject" };
-  if (src.type === "debrief") return { command: `mesh debrief ${src.debrief.step}` };
+  // RL-62 REQ-62-18: y (only inside the opened debrief) starts it in a new tmux window.
+  if (src.type === "debrief") return { y: "y start debrief", command: `mesh debrief ${src.debrief.step}` };
   return {};
 }
 
@@ -267,6 +267,8 @@ export const OPEN_INDENT = "      ";
 
 /** RL-59 T3: the hint line of an opened item: only the keys it offers. */
 export function openHints(item: ForYouItem, page: number, pages: number): string {
+  // RL-62 §3.3: an opened debrief.
+  if (item.src.type === "debrief") return "y start debrief · z snooze 1h · Esc back";
   const k = itemKeys(item);
   const more = page < pages - 1 ? [`⏎ more (page ${page + 1} of ${pages})`] : [];
   return [...more, k.y, k.d, k.s, k.x, "v full text", "Esc close"].filter(Boolean).join(" · ");
@@ -289,6 +291,14 @@ export function openLines(item: ForYouItem, width: number, page = 0, now = 0): s
     if (i < pages.length - 1) out.push(`${OPEN_INDENT}⏎ more (page ${i + 1} of ${pages.length}) · y works on the last page`);
     out.push(...wrap(`why (the aide's words): ${src.proposal.why}`));
     out.push(...wrap(`expires ${src.proposal.expiresAt > now ? `in ${age(src.proposal.expiresAt - now)}` : "now"}`));
+  } else if (src.type === "debrief") {
+    // RL-62 REQ-62-18: FROM, ABOUT, ITEMS, WORST, WAITING, KEYS.
+    const labelW = 9;
+    const textW = Math.max(10, w - labelW - 2);
+    for (const [label, text] of debriefFacts(item as DebriefItem, now, true)) {
+      wrapText(cleanLine(text), textW).forEach((l, i) => out.push(`${OPEN_INDENT}${(i === 0 ? label : "").padEnd(labelW)}  ${l}`));
+    }
+    return out;
   } else for (const p of item.body ?? [item.text ?? item.key]) out.push(...wrap(p));
   if (src.type === "attention") {
     const a = src.item;
@@ -304,7 +314,6 @@ export function openLines(item: ForYouItem, width: number, page = 0, now = 0): s
   } else if (src.type === "offer") out.push(...wrap("y accepts (a session here takes the step) · d declines"));
   else if (src.type === "instruction") out.push(...wrap("y keeps · d rejects"));
   else if (src.type === "proposal") out.push(...wrap("y confirms after the last page · d rejects"));
-  else if (src.type === "debrief") out.push(...wrap("nothing to decide here: a debrief runs in a session"));
   return out;
 }
 

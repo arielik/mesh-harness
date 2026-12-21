@@ -385,9 +385,39 @@ describe("sessions that started before mesh setup", () => {
     f.mtimes[path] = f.now - 1000;
     daemon.checkTranscripts();
     expect((await sessions())[0].ctxTokens).toBe(92_500);
-    // A new transcript without an assistant message yet (after /clear): no old value.
+    // RL-62 REQ-62-30: the same transcript with no usage record in its end keeps the last value.
     f.tails[path] = `${JSON.stringify({ type: "user", message: { content: "hi" } })}\n`;
     f.mtimes[path] = f.now;
+    daemon.checkTranscripts();
+    expect((await sessions())[0]).toMatchObject({ ctxTokens: 92_500, ctxPath: path });
+  });
+
+  it("RL-62 REQ-62-30: keeps CTX past 300 non-message lines, resets it on /clear (a new transcript)", async () => {
+    await post("session-start", fixture("interactive.SessionStart.startup"));
+    const sid = (await sessions())[0].sid;
+    const path = (await sessions())[0].transcriptPath as string;
+    expect(path).toBeTruthy();
+    const usage = JSON.stringify({ type: "assistant", message: { usage: { input_tokens: 1000, cache_read_input_tokens: 40_000 } } });
+    const noise = Array.from({ length: 300 }, (_, i) => JSON.stringify({ type: "data-flow-records", i, pad: "x".repeat(400) })).join("\n");
+    f.tails = { [path]: `${usage}\n` };
+    f.mtimes[path] = f.now - 5000;
+    daemon.checkTranscripts();
+    expect((await sessions())[0]).toMatchObject({ sid, ctxTokens: 41_000, ctxPath: path });
+    // The fake returns only what follows the usage record, as a 64 KB tail would.
+    f.tails[path] = `${noise}\n`;
+    f.mtimes[path] = f.now - 4000;
+    daemon.checkTranscripts();
+    expect((await sessions())[0]).toMatchObject({ ctxTokens: 41_000, ctxPath: path });
+    // /clear: a SessionStart with source clear on the same pid, a new transcript with no assistant turn.
+    const next = `${path.replace(/[^/]+\.jsonl$/, "")}cleared.jsonl`;
+    const start = fixture("interactive.SessionStart.startup");
+    await post("session-start", { ...start, session_id: "cleared", source: "clear", transcript_path: next });
+    const [s] = await sessions();
+    expect(s.sid).toBe(sid);
+    expect(s.ctxTokens).toBeUndefined();
+    expect(s.ctxPath).toBeUndefined();
+    f.tails[next] = `${JSON.stringify({ type: "user", message: { content: "hi" } })}\n`;
+    f.mtimes[next] = f.now;
     daemon.checkTranscripts();
     expect((await sessions())[0].ctxTokens).toBeUndefined();
   });

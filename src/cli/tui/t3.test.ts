@@ -261,7 +261,8 @@ describe("RL-59 T3 FOR YOU rows", () => {
     const s = await start(f);
     const screen = s.t.screen();
     await s.stop();
-    expect(screen).toContain("1 need you  ·  6 for you");
+    // RL-62 REQ-62-8: offers are counted apart from the other FOR YOU rows.
+    expect(screen).toContain("needs you (1) · for you (5) · offers (1)");
     expect(screen).toContain("FOR YOU (6)");
     expect(screen.indexOf("FOR YOU (6)")).toBeLessThan(screen.indexOf("NEEDS YOU (1)"));
     expect(screen).not.toContain("auth-fix needs you");
@@ -296,7 +297,7 @@ describe("RL-59 T3 FOR YOU rows", () => {
     const s = await start(f, { layout: "band" });
     await s.t.press(UP);
     const inBand = s.lineOf("3 tests failed");
-    const pinned = s.t.screen().includes("FOR YOU 5 · pinned");
+    const pinned = s.t.screen().includes("FOR YOU 5 · 1 offer · pinned");
     await s.t.press("j");
     const inList = s.lineOf("sess1");
     await s.stop();
@@ -499,7 +500,7 @@ describe("RL-59 T3 snooze, o, i, bell", () => {
     const screen = s.t.screen();
     await s.stop();
     expect(screen).not.toContain("3 tests failed");
-    expect(screen).toContain("FOR YOU (4) · 1 snoozed");
+    expect(screen).toContain("FOR YOU (4) · 1 offer · 1 snoozed");
     expect(screen).toContain("snoozed G12.tests for 1 h (this TUI only)");
     const file = join(dir, SNOOZE_FILE);
     expect(existsSync(file)).toBe(true);
@@ -568,7 +569,8 @@ describe("RL-59 T3 snooze, o, i, bell", () => {
     const h = listHints({ onItem: true }).map((x) => x.t);
     expect(h).toContain("⏎ open");
     expect(h).toContain("z snooze 1h");
-    expect(listHints({}).map((x) => x.t)).toContain("o offer");
+    // RL-62 REQ-62-9: `o` is only in `?`.
+    expect(listHints({}).map((x) => x.t)).not.toContain("o offer");
   });
 
   it("test_RL59_T3_detail_marks_open: in Detail the panel shows the opened item with its keys; the row does not expand", () => {

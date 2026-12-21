@@ -6,6 +6,7 @@ import { hostname } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
 import { Relay } from "./helpers/relay-kit.ts";
 import { runApiFailure } from "../src/core/telemetry.ts";
+import { HUB_FEATURES } from "../src/protocol/index.ts";
 
 let r: Relay;
 afterEach(async () => {
@@ -29,9 +30,11 @@ const AUTH_SAY = JSON.stringify({ type: "assistant", message: { model: "<synthet
 const AUTH_RESULT = JSON.stringify({ type: "result", subtype: "success", is_error: true, num_turns: 1, duration_ms: 36, total_cost_usd: 0, api_error_status: null, result: AUTH_TEXT, usage: { input_tokens: 0, output_tokens: 0 }, permission_denials: [] });
 
 /** ann's headless step whose fake run prints `lines` and exits 0; returns the step after the run ended. */
-async function failedRun(lines: string[]) {
+async function failedRun(lines: string[], o: { olderHub?: boolean } = {}) {
   r = await Relay.start(["ann", "bob", "root"], { admins: ["root"] });
   const ann = await r.headlessPerson("ann", { nick: "hl" });
+  // RL-65: a hub without `usage-hold` (its /healthz reply), where an unstarted usage-limit run still fails.
+  if (o.olderHub) ann.rawReplyOnce(/^\/healthz$/, 200, JSON.stringify({ ok: true, version: "0.1.82", features: HUB_FEATURES.filter((f) => f !== "usage-hold") }));
   const self = await r.otherLogin("ann");
   await r.w.flush();
   const G = await r.goal(self, [{ id: "f", mode: "headless" }]);
@@ -46,7 +49,7 @@ async function failedRun(lines: string[]) {
 
 describe("RL-58 the cause of a failed run", { timeout: 40_000 }, () => {
   it("RL-58 AC-5 a run that hit the usage limit fails with the usage-limit summary", async () => {
-    const { step, run } = await failedRun([LIMIT_SAY, LIMIT_RESULT]);
+    const { step, run } = await failedRun([LIMIT_SAY, LIMIT_RESULT], { olderHub: true });
     expect(step.state).toBe("failed");
     expect(step.rounds.at(-1).summary).toBe(`Claude usage limit reached (resets ${new Date(RESETS * 1000).toISOString()}); the run did not start work`);
     expect(run.exit).toBe("success");

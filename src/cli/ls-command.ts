@@ -12,7 +12,8 @@ import type { Command } from "./commands.ts";
 import { daemonCall } from "./daemon-call.ts";
 import { isBoolean, isNumber, isRepo, isString, leanDaemonAddress, leanSessionList, LEAN_ENUMS, oneOf, type Check } from "./lean-checks.ts";
 import { COLUMN_KEYS, parseColumns, type ColumnKey } from "./tui/columns.ts";
-import { groupOf, ordered, since } from "./tui/order.ts";
+import { groupOf, since } from "./tui/order.ts";
+import { buildTree, moreText, treeMark, treeRows, type TreeRow } from "./tui/tree.ts";
 
 export { LEAN_ENUMS, leanDaemonAddress } from "./lean-checks.ts";
 
@@ -36,6 +37,10 @@ export const LEAN_FIELDS: Readonly<Record<string, readonly [required: boolean, c
   role: [false, oneOf(LEAN_ENUMS.role)],
   lastStopAt: [false, isNumber],
   transcriptMtime: [false, isNumber],
+  // RL-62 REQ-62-29: the tree.
+  parent: [false, isString],
+  parentVia: [false, oneOf(LEAN_ENUMS.parentVia)],
+  endedAt: [false, isNumber],
 };
 
 /**
@@ -47,15 +52,25 @@ export function leanSessions(raw: unknown): Pick<SessionsResponse, "sessions" | 
   return leanSessionList(raw, LEAN_FIELDS);
 }
 
-/** One row of the plain list. */
-export function line(s: Session, now: number, aide: readonly string[] = []): string {
+/** One row of the plain list; RL-62: `row` puts a child under its parent (`  └ `) and names a lifted child's parent. */
+export function line(s: Session, now: number, aide: readonly string[] = [], row?: TreeRow): string {
   const g = groupOf(s);
   const what =
     s.suspended && s.state !== "ended" ? `suspended (Ctrl+Z)${s.pane ? ` in ${s.pane}` : ""}: fg in its shell to resume` : g === "NEEDS YOU" ? needsLabel(s) : g === "IDLE" && s.lastMessage ? `done: ${s.lastMessage}` : g.toLowerCase();
   const ago = age(since(s, now));
   // RL-44 REQ-AD-9: the aide is marked as OpenCode is.
-  const label = s.agent === "opencode" ? `${sessionLabel(s)} [oc]` : aide.includes(s.sid) ? `${sessionLabel(s)} [aide]` : sessionLabel(s);
-  return `${label.padEnd(24)} ${(s.step ?? "-").padEnd(14)} ${s.state.padEnd(9)} ${ago.padStart(4)}  ${s.pane ?? s.bgId ?? "-"}  ${what}`;
+  const name = s.agent === "opencode" ? `${sessionLabel(s)} [oc]` : aide.includes(s.sid) ? `${sessionLabel(s)} [aide]` : sessionLabel(s);
+  const label = row?.k === "session" && row.depth === 1 ? `  └ ${name}` : name;
+  const mark = row ? treeMark(row) : "";
+  return `${label.padEnd(24)} ${(s.step ?? "-").padEnd(14)} ${s.state.padEnd(9)} ${ago.padStart(4)}  ${s.pane ?? s.bgId ?? "-"}  ${mark ? `${mark} · ` : ""}${what}`;
+}
+
+/**
+ * RL-62 REQ-62-29: the plain list: sessions in display order, each child right under its parent (`  └ `),
+ * a child outside its parent's tree marked `↳ of <parent>`. Every session is listed (no fold, no cut).
+ */
+export function lines(sessions: readonly Session[], now: number, aide: readonly string[] = []): string[] {
+  return treeRows(buildTree(sessions, { now, complete: true })).map((r) => (r.k === "session" ? line(r.s, now, aide, r) : `  └ ${moreText(r)}`));
 }
 
 /** The full check of a reply (`--json`, `--columns`, and a reply `leanSessions` refuses), as DaemonClient.sessions(). */
@@ -97,9 +112,9 @@ export function lsCommand(c: CliEnv): Command {
       }
       const data = leanSessions(raw) ?? (await parsedSessions(raw));
       const now = Date.now();
-      const list = ordered(data.sessions);
+      const list = lines(data.sessions, now, data.aide);
       if (list.length === 0) c.io.out("No sessions.");
-      for (const s of list) c.io.out(line(s, now, data.aide));
+      for (const l of list) c.io.out(l);
       return 0;
     },
   };

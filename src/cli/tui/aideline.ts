@@ -1,13 +1,13 @@
 /**
  * RL-59 T4: the aide line (docs/analysis/2026-12-19-tui-redesign-v2.md S1, "Where I disagree" item 5). One fixed
  * line above the hints, in every layout: the aide's last answer for 30 minutes, else `working 12s on #15 "…"`,
- * else `aide idle`, with `t asks` at the right. `t` turns the same line into the prompt (⏎ sends, Esc or ←
+ * else `aide idle`, with `t asks` at the right. RL-62 REQ-62-31: none while the aide is stopped or down (aideLineHidden). `t` turns the same line into the prompt (⏎ sends, Esc or ←
  * returns, ↑ your last question). The `aide` setting `off` hides it (`t` then opens the prompt on the hint line,
  * as before). Pure, except AideLineTurns, which reads the two turns the line names through a function it is given.
  */
 import type { AideTurn, AideView } from "../client.ts";
 import { cell, textWidth } from "./columns.ts";
-import { cleanLine } from "./render.ts";
+import { cleanLine, guardWidth } from "./render.ts";
 import type { Theme } from "./theme.ts";
 
 /** How long the last answer stays on the line. */
@@ -53,15 +53,27 @@ function hhmm(ms: number): string {
   return new Date(ms).toISOString().slice(11, 16);
 }
 
-/** `left` cut so `right` fits at the end of a line of exactly `width` columns (right dropped when there is no room). */
+/**
+ * `left` cut so `right` fits at the end of a line of `width` columns (right dropped when there is no room).
+ * RL-62 REQ-62-35: `◆` and the other ambiguous glyphs count 2, so the line fits where they are drawn wide.
+ */
 function spread(left: string, right: string, width: number): { left: string; gap: number; right: string } {
-  const rw = textWidth(right);
+  const rw = guardWidth(right);
+  const extra = guardWidth(left) - textWidth(left);
   if (width - rw - 2 < 12) {
-    const l = cell(left, width).trimEnd();
-    return { left: l, gap: width - textWidth(l), right: "" };
+    const l = cell(left, Math.max(0, width - extra)).trimEnd();
+    return { left: l, gap: width - guardWidth(l), right: "" };
   }
-  const l = cell(left, width - rw - 2).trimEnd();
-  return { left: l, gap: width - textWidth(l) - rw, right };
+  const l = cell(left, Math.max(0, width - rw - 2 - extra)).trimEnd();
+  return { left: l, gap: width - guardWidth(l) - rw, right };
+}
+
+/**
+ * RL-62 REQ-62-31 (O1, owner decision 2026-12-21): no aide line while the aide is stopped or down and has no answer
+ * from the last 30 min: `t` does nothing useful then, so no `t asks` is drawn; the header says the state instead.
+ */
+export function aideLineHidden(st: AideLineState): boolean {
+  return st.kind === "idle" && (st.state === "stopped" || st.state === "down");
 }
 
 /** The text of the line without colour (exactly `width` columns). */
@@ -101,11 +113,11 @@ export function renderAideLine(st: AideLineState, width: number, th: Theme): str
 export function renderAidePrompt(value: string, width: number, th: Theme): string {
   const right = "⏎ sends · Esc";
   const label = `${th.glyph("aide")} ask › `;
-  const room = Math.max(4, width - textWidth(label) - textWidth(right) - 2);
+  const room = Math.max(4, width - guardWidth(label) - guardWidth(right) - 2);
   const v = `${value}▌`;
   const text = textWidth(v) <= room ? v : cell(v, room, false, true).trimEnd();
   const left = label + text;
-  const gap = width - textWidth(left) - textWidth(right);
+  const gap = width - guardWidth(left) - guardWidth(right);
   if (gap < 1) return th.bold(cell(left, width));
   return th.bold(`${th.fg("accent", label)}${text}`) + " ".repeat(gap) + th.dim(right);
 }

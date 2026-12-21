@@ -17,7 +17,7 @@ const absent = (o: Record<string, unknown>, k: string) => !Object.hasOwn(o, k) |
 
 describe("RL-7 AC-06 HEADLESS_ENV_UNSET", () => {
   it("test_AC06_constant", () => {
-    expect(C.HEADLESS_ENV_UNSET).toStrictEqual(["TMUX", "TMUX_PANE", "MESH_AUTOPILOT", "CLAUDE_PID"]);
+    expect(C.HEADLESS_ENV_UNSET).toStrictEqual(["TMUX", "TMUX_PANE", "MESH_AUTOPILOT", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_CHILD_SESSION"]);
   });
 });
 

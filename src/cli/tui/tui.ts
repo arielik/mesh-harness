@@ -3,7 +3,7 @@
 
 import { dirname } from "node:path";
 import { remoteControlWanted } from "../../claude/index.ts";
-import { jumpToPane, serverFromEnv, type Runner } from "../../mux/index.ts";
+import { jumpToPane, run as runCommand, serverFromEnv, type Runner } from "../../mux/index.ts";
 import { attentionKey, HOOKS_VERSION, parseLabels, type Attention, type AttentionAct, type InstalledClaude, type RestartRefusal, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
 import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus, type EventsHandle, type EventsOptions, type EventsState } from "../client.ts";
 import { SeenStore, unreadSids } from "../../core/seen.ts";
@@ -11,19 +11,20 @@ import { NOTHING_WAITS, waiting, type ForYouInput, type WaitingEntry } from "../
 import type { Invalidation, LocalEvent } from "../../protocol/local-events.ts";
 import { BEL, BellWatch } from "./bell.ts";
 import { LoginCancelled } from "../login.ts";
-import { listFolders, startFolderSession } from "../new-session.ts";
+import { listFolders, startCommandSession, startFolderSession } from "../new-session.ts";
 import { refusalText, restartRefusal, restartSession } from "../restart.ts";
 import { selfArgv } from "../reexec.ts";
-import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type Picker } from "./columns.ts";
-import { createKeyQueue, createKeyReader, isPaste, PASTE_OFF, PASTE_ON, pasteText } from "./keys.ts";
+import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type EmptyMemo, type Picker } from "./columns.ts";
+import { createKeyQueue, createKeyReader, ESCAPE_NOTICE_MS, isPaste, PASTE_OFF, PASTE_ON, pasteText } from "./keys.ts";
 import { isMouse, MOUSE_OFF, MOUSE_ON, parseMouse, type MouseEvent } from "./mouse.ts";
 import { renderKeys, renderSettings } from "./overlays.ts";
-import { AIDE_TYPING_HINTS, AideLineTurns, aideLineState, renderAideLine, renderAidePrompt } from "./aideline.ts";
+import { AIDE_TYPING_HINTS, AideLineTurns, aideLineHidden, aideLineState, renderAideLine, renderAidePrompt } from "./aideline.ts";
 import { ActivityPoller, composeLayout, detailPanelWidth, drawnLayout, nextLayout, PreviewPoller, previewVersion, type ForYouRow } from "./layouts.ts";
 import { actOutcome, buildForYou, freshRows, itemKeys, OLDER_KEY, olderRow, itemPages, openHints, openLines, pagerLines, proposalTextPages, renderPager, SnoozeStore, type ForYouItem, type PagerState } from "./foryou.ts";
 import { Screen, statsEnabled, visibleWidth, type Region } from "./screen.ts";
 import { DEFAULT_SETTINGS, forYouAgeMs, settingsKey, type Layout, type SavedSetting, type SettingsPanel, type TuiSettings } from "./settings.ts";
 import { createTheme } from "./theme.ts";
+import { buildDebriefs, type DebriefItem } from "./debriefs.ts";
 import {
   age,
   AIDE_NOTICE,
@@ -47,7 +48,6 @@ import {
   MACHINES_FOOTER,
   newPanelRows,
   noticeCase,
-  ordered,
   orderedProposals,
   outdatedCount,
   pendingInstructions,
@@ -57,7 +57,6 @@ import {
   proposalPages,
   proposedNotice,
   READ_TO_THE_END,
-  findFilter,
   findForYou,
   renderGoals,
   renderLoading,
@@ -67,12 +66,17 @@ import {
   renderPicker,
   renderPulses,
   renderWatch,
+  resumeLine,
   PULSES_FOOTER,
   updateNotice,
   useColor,
   watchRoom,
   whoOf,
+  listTree,
+  MORE_KEY,
+  treeKey,
   type GoalRow,
+  type HintContext,
   type LoginCase,
   type LoginInput,
   type NewPanelState,
@@ -80,6 +84,7 @@ import {
   type NoticeInput,
   type WatchState,
 } from "./render.ts";
+import { treeRows, type SessionRow, type TreeRow } from "./tree.ts";
 import { jump } from "../jump-pane.ts";
 
 export { ATTACH_FAIL_MS, attachResult, jump, jumpFailText, suspendedText, type AttachChild, type AttachDeps, type AttachEnd, type JumpResult } from "../jump-pane.ts";
@@ -162,9 +167,11 @@ export interface TuiOptions {
   stateDir?: string | undefined;
   /**
    * RL-59 WP1: the one-time hint about a slow tmux `escape-time` (`escapeTimeHint` of keys.ts, set by the
-   * `tui` command); shown on the status line when it is free, then marked shown.
+   * `tui` command); RL-62 REQ-62-32: shown in the notice slot for 20 s (never in the status), then marked shown.
    */
   escapeHint?: (() => Promise<{ text: string; markShown(): void } | undefined>) | undefined;
+  /** RL-62 REQ-62-32: how long the escape-time notice shows (default ESCAPE_NOTICE_MS; tests shorten it). */
+  escapeNoticeMs?: number | undefined;
   /** RL-59 T1: the saved settings (tui.json); `columns` above wins over `settings.columns`. */
   settings?: Partial<TuiSettings> | undefined;
   /** RL-59 T1: save a setting the `c` panel changed (tui.json, other keys kept). */
@@ -180,7 +187,14 @@ export interface TuiOptions {
   events?: EventsOptions | false | undefined;
   /** RL-60: brings a session to the front (`jump` above); tests inject a fake. */
   jump?: typeof jump | undefined;
+  /** RL-62 REQ-62-18: runs `mesh debrief <step>` in a new tmux session (the N path); tests inject a fake. */
+  startCommand?: typeof startCommandSession | undefined;
+  /** RL-62 REQ-62-18: the argv that runs this mesh (default: this process's node and script). */
+  meshArgv?: readonly string[] | undefined;
 }
+
+/** RL-62 review r1 S-2: how long `mesh debrief <step> --check` (two or three hub reads) may take. */
+export const DEBRIEF_CHECK_MS = 20_000;
 
 /** RL-59 T2: with the event stream open, the sessions are re-listed this often as a safety net. */
 export const SAFETY_POLL_MS = 30_000;
@@ -357,6 +371,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   /** RL-45 REQ-TU-4: `lastTurn` of the last reply (`id:state`); null until the first reply (the baseline). */
   let aideBase: string | null = null;
   let aideNoticeUntil = 0;
+  /** RL-62 REQ-62-32: the tmux escape-time notice, until it times out. */
+  let tmuxNotice: string | undefined;
   /** RL-45 REQ-TU-3: the `T` panel, its data, its cursor (0: the top line) and scroll (lines above the end). */
   let aideOpen = false;
   let aideTurnList: AideTurn[] = [];
@@ -387,6 +403,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   let find: string | undefined;
   /** RL-59 T1: the list viewport's first item and the session on each screen line (mouse). */
   let listTop = 0;
+  /** RL-62 REQ-62-25: the fold state of this run, per parent sid (true: folded), and the parents whose `… k more` was opened. */
+  const fold = new Map<string, boolean>();
+  const expanded = new Set<string>();
+  // RL-62 REQ-62-27: the SUB column's hold, for this run (review r1 M-2).
+  const columnMemo: EmptyMemo = { now: Date.now(), seen: new Map() };
   let sidAt: (string | undefined)[] = [];
   /**
    * RL-59 T4: the aide line's turns and draft, and the Detail layout's pollers. The band and the detail panel draw
@@ -428,6 +449,27 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   const aideSession = (): Session | undefined => data.sessions.find((s) => s.state !== "ended" && (isAide(s) || (aide?.sid !== undefined && s.sid === aide.sid)));
   /** RL-45 REQ-TU-4: `aide()` answers and the state is not `off`, or a role session is live. */
   const aideShown = (): boolean => aide !== undefined && (aide.state !== "off" || aideSession() !== undefined);
+
+  /**
+   * RL-62 REQ-62-5: the hint context of the row under the cursor. A FOR YOU item; an ended session; a running child
+   * (`⏎` reaches its parent's pane when it runs in it); else a live session. WP5 adds the debrief rows and WP6b the
+   * parent rows, with the keys (`b`, `→`, `←`) they name.
+   */
+  const hintRowOf = (onItem: boolean, s: Session | undefined): HintContext | undefined => {
+    if (onItem) return visibleDebriefs().some((r) => r.key === selected) ? "debrief" : "item";
+    if (selected?.startsWith(MORE_KEY)) return "more";
+    if (!s) return undefined;
+    if (s.state === "ended") return "ended";
+    // RL-62 REQ-62-25: a top-level row with children under it: `←` folds, `→` unfolds.
+    const tr = treeRowOf(s.sid);
+    if (tr?.k === "session" && tr.depth === 0 && tr.children > 0) return tr.folded ? "parent-folded" : "parent-open";
+    const parent = settings.subSessions !== "flat" && s.parent !== undefined ? data.sessions.find((p) => p.sid === s.parent) : undefined;
+    if (parent) {
+      const loose = parent.state === "ended" || s.parentVia === "environ-unverified" || s.parentVia === "transcript-unverified";
+      return !loose && s.pane !== undefined && s.pane === parent.pane ? "child" : "child-loose";
+    }
+    return "session";
+  };
 
   const draw = () => {
     if (paused || stopped) return;
@@ -509,11 +551,17 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const fyRows = visibleForYou();
     selected = followAide(list, selected, onAide);
     // RL-59 T3: the cursor may be on a FOR YOU row; else it goes to the first session (the main pane), then the first row.
-    const onItem = selected !== undefined && fyRows.some((r) => r.key === selected);
+    const dbRows = visibleDebriefs();
+    const onItem = selected !== undefined && (fyRows.some((r) => r.key === selected) || dbRows.some((r) => r.key === selected));
     // RL-59 T1: a find that shows nothing keeps the cursor for when it is cleared.
-    if (!onItem && list.length > 0 && !list.some((s) => s.sid === selected)) {
-      selected = list[0]?.sid;
-      onAide = list[0] !== undefined && groupOf(list[0]) === "AIDE";
+    // RL-62 REQ-62-25: the cursor may be on a `… k more` row.
+    const onMore = selected?.startsWith(MORE_KEY) === true && treeRowOf(selected) !== undefined;
+    if (!onItem && !onMore && list.length > 0 && !list.some((s) => s.sid === selected)) {
+      // RL-62: a child that was folded away (or left the tree), or a `… k more` row that went: its parent, when drawn.
+      const parentSid = selected?.startsWith(MORE_KEY) ? selected.slice(MORE_KEY.length) : data.sessions.find((s) => s.sid === selected)?.parent;
+      const to = list.find((s) => s.sid === parentSid) ?? list[0];
+      selected = to?.sid;
+      onAide = to !== undefined && groupOf(to) === "AIDE";
     }
     if (opened && opened.key !== selected) closeOpened();
     const openItemNow = opened ? itemOf(opened.key) : undefined;
@@ -522,11 +570,18 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     if (opened) opened.page = Math.min(opened.page, openPages - 1);
     // RL-57 REQ-V-7: the older-Claude notice, on the session list only (U acts there).
     const outdatedNotice = claudeNotice(outdatedCount(data.sessions), installedOf(daemonStatus)?.version, width, color);
-    // RL-59 T4: the aide line (setting `aide: line`); `t` turns it into the prompt.
+    // RL-59 T4: the aide line (setting `aide: line`); `t` turns it into the prompt. RL-62 REQ-62-31: none while
+    // the aide is stopped or down with no recent answer (the prompt still takes the line when `t` opens it).
+    const aideSt = aide ? aideLineState(aide, aideTurns, now) : undefined;
     const aideLineOn = settings.aide === "line" && aide !== undefined && aideShown();
     const inLine = aideLineOn && prompt?.kind === "aide";
-    const aideLine = !aide || !aideLineOn ? undefined : inLine && prompt ? renderAidePrompt(prompt.value, width, theme) : renderAideLine(aideLineState(aide, aideTurns, now), width, theme);
-    const frame = composeLayout({ layout: drawnLayout(layout, width), forYou: fyRows, activity: activityPoll.state, preview: previewPoll.state, installed: installedOf(daemonStatus)?.version, view: {
+    const aideLine = !aide || !aideLineOn || !aideSt ? undefined : inLine && prompt ? renderAidePrompt(prompt.value, width, theme) : aideLineHidden(aideSt) ? undefined : renderAideLine(aideSt, width, theme);
+    // RL-62 REQ-62-8: the header names the aide's state only while the aide line does not show.
+    const headAide = aideLine === undefined && aide && aideShown() ? aideHeaderPart(aide, now) : undefined;
+    // RL-62 REQ-62-5: what the row under the cursor is, for the hint line and the Detail's KEYS fact.
+    const selSession = onItem ? undefined : list.find((s) => s.sid === selected);
+    const row = hintRowOf(onItem, selSession);
+    const frame = composeLayout({ layout: drawnLayout(layout, width), forYou: fyRows, activity: activityPoll.state, preview: previewPoll.state, previewOn: settings.preview === "on", installed: installedOf(daemonStatus)?.version, view: {
       sessions: data.sessions,
       messages: data.messages,
       selected,
@@ -537,14 +592,17 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       status,
       input: prompt && !inLine ? { label: prompt.label, value: prompt.value } : undefined,
       color,
-      offers: offers.length + debriefs.length,
+      offers: offers.length,
+      debriefs: debriefs.length,
       loginKey: opts.login !== undefined && currentLogin() !== undefined,
       killKey: list.find((s) => s.sid === selected)?.suspended === true,
       columns,
       home: opts.home,
-      aide: aidePart,
+      aide: headAide,
       aideKeys: aidePart !== undefined,
       ...extra,
+      tmuxNotice,
+      row,
       claudeNotice: outdatedNotice,
       upgradeKey: outdatedNotice !== undefined,
       theme,
@@ -556,6 +614,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       aideLine,
       hints: inLine ? AIDE_TYPING_HINTS : openItemNow && opened && !prompt ? `${openHints(openItemNow, opened.page, openPages)} · ? keys` : undefined,
       forYou: fyRows,
+      debriefRows: dbRows,
+      subSessions: settings.subSessions,
+      fold,
+      expanded,
+      columnMemo,
       openKey: openItemNow ? opened?.key : undefined,
       openLines: openItemNow && opened ? openLines(openItemNow, openW, opened.page, now) : undefined,
       snoozed: fySnoozed,
@@ -586,8 +649,12 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     screen.paint({ regions });
   };
 
-  /** RL-59 T1: the sessions the cursor moves through: display order, after the find. */
-  const visibleOrder = (): Session[] => findFilter(ordered(data.sessions), find);
+  /** RL-62 REQ-62-25: the drawn tree (after the find), with this run's fold state and opened `… k more` rows. */
+  const visibleTree = () => listTree({ sessions: data.sessions, find, now: Date.now(), subSessions: settings.subSessions, fold, expanded });
+  /** RL-59 T1: the sessions the cursor moves through: display order, after the find; RL-62: tree order, folded children left out. */
+  const visibleOrder = (): Session[] => treeRows(visibleTree()).flatMap((r) => (r.k === "session" ? [r.s] : []));
+  /** RL-62 REQ-62-25: the drawn tree row of a key (a session, or a `… k more` row). */
+  const treeRowOf = (key: string | undefined): TreeRow | undefined => (key === undefined ? undefined : treeRows(visibleTree()).find((r) => treeKey(r) === key));
 
   /** RL-59 T1: paint a frame through the screen layer; with MESH_TUI_STATS=1, the stats corner on line 2. */
   let buildMs = 0;
@@ -665,12 +732,17 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   /** RL-59 T3: the open FOR YOU item (its page, for a long proposal; the hold renewal), and the `v` pager. */
   let opened: { key: string; page: number; timer?: NodeJS.Timeout | undefined; busy: boolean } | undefined;
   let pager: PagerState | undefined;
+  /** RL-62 F5: the rows of the DEBRIEFS pane (worst first; snoozed ones left out), and how many are snoozed. */
+  let debriefRows: DebriefItem[] = [];
   /** The FOR YOU rows the find shows; the cursor goes through them, then the sessions. */
   const visibleForYou = (): ForYouRow[] => findForYou(forYou, find);
-  /** The built item of a key (with its source), or undefined. */
-  const itemOf = (key: string | undefined): ForYouItem | undefined => (key === undefined ? undefined : (forYou.find((r) => r.key === key && "src" in r) as ForYouItem | undefined));
-  /** One cursor over FOR YOU then the sessions (v2 M1). */
-  const cursorKeys = (): string[] => [...visibleForYou().map((r) => r.key), ...visibleOrder().map((s) => s.sid)];
+  /** RL-62 REQ-62-12: the debrief rows the find shows; none with the `debriefs: off` setting. */
+  const visibleDebriefs = (): DebriefItem[] => (settings.debriefs === "off" ? [] : (findForYou(debriefRows, find) as DebriefItem[]));
+  /** The built item of a key (with its source), or undefined: a FOR YOU item or a debrief of the pane. */
+  const itemOf = (key: string | undefined): ForYouItem | undefined =>
+    key === undefined ? undefined : ((forYou.find((r) => r.key === key && "src" in r) as ForYouItem | undefined) ?? debriefRows.find((r) => r.key === key));
+  /** One cursor over FOR YOU, then the sessions, then the debriefs (v2 M1; RL-62 REQ-62-17). */
+  const cursorKeys = (): string[] => [...visibleForYou().map((r) => r.key), ...treeRows(visibleTree()).map(treeKey), ...visibleDebriefs().map((r) => r.key)];
   /** The width of an open item's lines: the panel's in Detail, else the screen's. */
   const openWidth = (): number => {
     const width = out.columns ?? 100;
@@ -699,6 +771,10 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   };
   /** The key the cursor goes to when `key` leaves FOR YOU: the next row, else the one before, else the first session. */
   const neighbourOf = (key: string): string | undefined => {
+    // RL-62: a debrief that leaves: the next debrief, else the one before, else the last session.
+    const dbs = visibleDebriefs();
+    const di = dbs.findIndex((r) => r.key === key);
+    if (di >= 0) return dbs[di + 1]?.key ?? dbs[di - 1]?.key ?? visibleOrder().at(-1)?.sid ?? visibleForYou().at(-1)?.key;
     const rows = visibleForYou();
     const i = rows.findIndex((r) => r.key === key);
     if (i < 0) return undefined;
@@ -712,18 +788,22 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const b = buildForYou({ attention, offers, debriefs, proposals: aideOn ? fyProposals : [], notes: aideOn ? fyNotes : undefined, messages: data.messages, sessions: data.sessions, snoozed: snoozeStore.map, now: Date.now(), maxAgeMs: forYouAgeMs(settings.forYouAge), showOlder: fyShowOlder, keep: opened?.key });
     // RL-60: the items older than the setting fold into one last row.
     const rows: ForYouRow[] = b.older && !fyShowOlder ? [...b.rows, olderRow(b.older)] : b.rows;
-    const was = forYou;
-    if (selected !== undefined && was.some((r) => r.key === selected) && !rows.some((r) => r.key === selected)) selected = neighbourOf(selected) ?? selected;
+    // RL-62 REQ-62-12: the debriefs go to their pane; an overdue notice of one marks its WAITING `over`.
+    const overdue = new Set((attention ?? []).filter((a) => a.kind === "debrief_overdue" && a.step).map((a) => a.step as string));
+    const db = buildDebriefs({ debriefs, snoozed: snoozeStore.map, overdue, now: Date.now() });
+    const was = [...forYou, ...debriefRows];
+    if (selected !== undefined && was.some((r) => r.key === selected) && !rows.some((r) => r.key === selected) && !db.rows.some((r) => r.key === selected)) selected = neighbourOf(selected) ?? selected;
     forYou = rows;
+    debriefRows = db.rows;
     fySnoozed = b.snoozed;
-    if (opened && !forYou.some((r) => r.key === opened?.key)) {
+    if (opened && !forYou.some((r) => r.key === opened?.key) && !debriefRows.some((r) => r.key === opened?.key)) {
       const gone = was.find((r) => r.key === opened?.key);
       closeOpened();
       if (status === undefined) status = `${gone?.name ?? "the item"} is no longer waiting on you`;
     }
     requestDraw();
-    // RL-60: the bell ignores the fold row and the older items.
-    if (forYouBased && bellWatch.forYouItems(freshRows(forYou).map((x) => x.key), settings.bell)) ring();
+    // RL-60: the bell ignores the fold row and the older items. RL-62: a new debrief rings too, as before.
+    if (forYouBased && bellWatch.forYouItems([...freshRows(forYou), ...debriefRows].map((x) => x.key), settings.bell)) ring();
   };
   /** RL-59 T3: the attention list (`GET /local/read/attention?format=json`); an error or offline hub: none. */
   const loadAttention = async () => {
@@ -814,7 +894,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   /** `i`: the cursor to the next thing that waits on you (needs you, FOR YOU, unread ✓), after the current one. */
   const nextWaitingKey = () => {
     // RL-60: `i` skips the fold row and the older items.
-    const e = waiting({ sessions: visibleOrder(), forYou: freshRows(visibleForYou()), seen: seenStore.map }).next(selected);
+    // RL-62 REQ-62-17: the debriefs come after the FOR YOU rows (waiting.ts does not change; mesh jump --next has none).
+    const e = waiting({ sessions: visibleOrder(), forYou: [...freshRows(visibleForYou()), ...visibleDebriefs()], seen: seenStore.map }).next(selected);
     if (!e) status = NOTHING_WAITS;
     else if (e.tier === "foryou") showForYou(e);
     else {
@@ -1704,6 +1785,20 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       if (key === "\x1b[A" || key === "\x1bOA" || key === "k") return move(-1);
       if (key === "\x1b[B" || key === "\x1bOB" || key === "j") return move(1);
       if (key === "v") return openPager(item);
+      // RL-62 REQ-62-18: inside an opened debrief, y starts it (a new tmux window) and z snoozes it for 1 h.
+      if (item.src.type === "debrief") {
+        if (key === "y") return void startDebrief(item.src.debrief.step).catch(keyError);
+        if (key === "z") {
+          const next = neighbourOf(item.key);
+          closeOpened();
+          snoozeStore.snooze(item.key, Date.now());
+          selected = next;
+          status = `snoozed ${name} for 1 h (this TUI only)`;
+          rebuildForYou();
+          return draw();
+        }
+        return;
+      }
       const k = itemKeys(item);
       if (key === "y") {
         if (!k.y) {
@@ -1819,6 +1914,44 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         status = daemonErrorText(e);
         draw();
       }
+    };
+    /**
+     * RL-62 REQ-62-18: `y` inside an opened debrief: `mesh debrief <step>` in a new tmux session (the N path), then the
+     * client switches to it. Outside tmux the status shows the command to run. Review r1 S-2: `mesh debrief <step>
+     * --check` runs first, here; a refusal (not yours, not ready, hub error) goes to the status line and no window
+     * opens, and its warnings (pre-read not marked, skill out of date) follow the "started" status.
+     */
+    const startDebrief = async (step: string) => {
+      const server = serverFromEnv(opts.env.TMUX);
+      if (!server) {
+        status = `not in tmux: run mesh debrief ${step}`;
+        return draw();
+      }
+      status = `starting mesh debrief ${step}…`;
+      draw();
+      const tmux = { ...server, ...(opts.runner ? { runner: opts.runner } : {}) };
+      const self = opts.meshArgv ?? selfArgv({ execPath: process.execPath, execArgv: process.execArgv, argv: process.argv.slice(0, 2) });
+      const [cmd, ...pre] = self;
+      const check = cmd !== undefined ? await (opts.runner ?? runCommand)(cmd, [...pre, "debrief", step, "--check"], { env: opts.env, timeoutMs: DEBRIEF_CHECK_MS }) : undefined;
+      const said = (check?.stderr ?? "")
+        .split("\n")
+        .map((l) => cleanLine(l))
+        .filter(Boolean);
+      if (check && check.code !== 0) {
+        status = `mesh debrief ${step}: ${said.filter((l) => !l.startsWith("warning:")).join("; ") || `failed (exit ${check.code})`}`;
+        return draw();
+      }
+      const warnings = said.filter((l) => l.startsWith("warning:")).map((l) => l.slice("warning:".length).trim());
+      const warned = warnings.length ? ` · warning: ${warnings.join("; ")}` : "";
+      try {
+        const start = opts.startCommand ?? startCommandSession;
+        const r = await start({ slug: "debrief", dir: opts.home ?? opts.cwd ?? process.cwd(), argv: [...self, "debrief", step], server, env: opts.env, ...(opts.runner ? { runner: opts.runner } : {}) });
+        const j = await jumpToPane(r.pane, tmux);
+        status = (j.ok ? `started mesh debrief ${step} in ${r.session}${opts.env.MESH_TUI_TMUX === "1" ? "; prefix + m comes back" : ""}` : `started mesh debrief ${step} in ${r.session}; could not switch to it (tmux: ${cleanLine(j.error)}); attach with: tmux attach -t ${r.session}`) + warned;
+      } catch (e) {
+        status = `could not start mesh debrief ${step}: ${daemonErrorText(e)}; run it yourself: mesh debrief ${step}`;
+      }
+      draw();
     };
     /** RL-56 §4.4: the keys of the `N` panel; letters are filter text. */
     const newPanelKey = async (p: NewPanelState, key: string) => {
@@ -2431,8 +2564,22 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         status = n ? `marked ${n} read` : "nothing unread";
         return draw();
       }
+      // RL-62 REQ-62-17: `b` moves the cursor to the next debrief (the first one from outside the pane).
+      if (key === "b") {
+        const dbs = visibleDebriefs();
+        if (dbs.length === 0) {
+          status = settings.debriefs === "off" ? "the debriefs pane is off (c Debriefs); O lists them" : "no debrief waits on you";
+          return draw();
+        }
+        const at = dbs.findIndex((r) => r.key === selected);
+        closeOpened();
+        selected = (dbs[at + 1] ?? dbs[0])?.key;
+        onAide = false;
+        return draw();
+      }
       // RL-59 T3: a closed FOR YOU row: ⏎ or Space opens it, z snoozes it; no decision here (v2 M2).
-      const row = visibleForYou().find((r) => r.key === selected);
+      // RL-62 REQ-62-18: a debrief row too; `y` on a closed debrief row does nothing (C-9).
+      const row: ForYouRow | undefined = visibleForYou().find((r) => r.key === selected) ?? visibleDebriefs().find((r) => r.key === selected);
       if (row) {
         // RL-60: the fold row: ⏎ shows the older items for this run (the cursor goes to the first); nothing else acts.
         if (row.key === OLDER_KEY) {
@@ -2470,6 +2617,52 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         }
         return;
       }
+      // RL-62 REQ-62-25: `←` folds the parent under the cursor (or the parent of the child under it, and the cursor
+      // goes there), `→` unfolds; on a `… k more` row, `→` or `⏎` shows every child. The state lasts for the run.
+      const left = key === "\x1b[D" || key === "\x1bOD";
+      const right = key === "\x1b[C" || key === "\x1bOC";
+      const tr = treeRowOf(selected);
+      if (tr?.k === "more") {
+        if (right || key === "\r" || key === " ") {
+          const shown = new Set(treeRows(visibleTree()).map(treeKey));
+          expanded.add(tr.parent.sid);
+          const rows = treeRows(visibleTree());
+          const at = rows.findIndex((r) => r.k === "session" && r.s.sid === tr.parent.sid);
+          const next = rows.slice(at + 1).find((r): r is SessionRow => r.k === "session" && r.depth === 1 && !shown.has(r.s.sid));
+          selected = next?.s.sid ?? tr.parent.sid;
+          status = `showing every sub-session of ${whoOf(tr.parent)} (this run; ← folds them)`;
+          return draw();
+        }
+        if (left) {
+          fold.set(tr.parent.sid, true);
+          selected = tr.parent.sid;
+          return draw();
+        }
+        if ("sazxUnL".includes(key) && key.length === 1) {
+          status = `${tr.n} more sub-sessions of ${whoOf(tr.parent)}: → shows them`;
+          return draw();
+        }
+        return;
+      }
+      if ((left || right) && tr?.k === "session") {
+        if (tr.depth === 0 && tr.children > 0) {
+          if (tr.folded !== left) fold.set(tr.s.sid, left);
+          return draw();
+        }
+        if (tr.depth === 1 && left) {
+          // The child's root: the last top-level row above it.
+          const rows = treeRows(visibleTree());
+          const i = rows.findIndex((r) => r.k === "session" && r.s.sid === tr.s.sid);
+          const root = rows.slice(0, i).reverse().find((r): r is SessionRow => r.k === "session" && r.depth === 0);
+          if (root) {
+            fold.set(root.s.sid, true);
+            selected = root.s.sid;
+            onAide = groupOf(root.s) === "AIDE";
+          }
+          return draw();
+        }
+        return;
+      }
       const s = current();
       if (!s) return;
       if (key === "z") {
@@ -2490,6 +2683,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           }
           const run = runs.filter((r) => s.claudeSessionIds.includes(r.sessionId)).at(-1);
           if (run) return openWatch(run);
+        }
+        // RL-62 REQ-62-34 (O7): Enter on an ended session says how to resume it; it never jumps (a pane can be reused).
+        if (s.state === "ended" && !isAide(s)) {
+          status = resumeLine(s, opts.home);
+          return draw();
         }
         // RL-55 REQ-FU-8: Enter on an ended aide goes to the live aide, if there is one.
         const target = isAide(s) && s.state === "ended" ? aideSession() : s;
@@ -2564,16 +2762,22 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       if (forYouExternal || stopped) return;
       forYouBased = true;
       bellWatch.forYouItems(
-        freshRows(forYou).map((x) => x.key),
+        [...freshRows(forYou), ...debriefRows].map((x) => x.key),
         settings.bell,
       );
     });
     opts.forYou?.(setForYou);
+    // RL-62 REQ-62-32: the escape-time hint goes in the notice slot for 20 s, once; never in the status.
     void opts.escapeHint?.().then(
       (h) => {
-        if (!h || stopped || status !== undefined) return;
-        status = h.text;
+        if (!h || stopped) return;
+        tmuxNotice = h.text;
         h.markShown();
+        const t = setTimeout(() => {
+          tmuxNotice = undefined;
+          draw();
+        }, opts.escapeNoticeMs ?? ESCAPE_NOTICE_MS);
+        t.unref?.();
         draw();
       },
       () => undefined,

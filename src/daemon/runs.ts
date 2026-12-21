@@ -12,7 +12,7 @@ import { basename, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { HeadlessRunner } from "../claude/index.ts";
 import { installPushGuard } from "./push-guard.ts";
-import { activityFromStream, agentFileHash, builtinProfile, HEADLESS_ENV_UNSET, headlessArgv, headlessPrompt, parseAgentFile, profileRunEnv, profileSha256, redactSecrets, renderTail, runApiFailure, stepSlug, telemetryFromStream } from "../core/index.ts";
+import { activityFromStream, agentFileHash, builtinProfile, HEADLESS_ENV_UNSET, headlessArgv, headlessPrompt, parseAgentFile, profileRunEnv, profileSha256, redactSecrets, renderTail, runApiFailure, stepSlug, telemetryFromStream, usageLimitOf } from "../core/index.ts";
 import {
   AgentDef,
   MESH_TOOL_RULES,
@@ -34,9 +34,9 @@ import {
   type ActivityEntry,
   type RunActivityView,
 } from "../protocol/index.ts";
-import { remoteNameForCwd } from "./git.ts";
+import { headCommit, remoteNameForCwd } from "./git.ts";
 import { HubRpcError, type HubLink } from "./hub-link.ts";
-import { checkStale, type CheckoutChoice, type StaleCheckout } from "./repos.ts";
+import { CheckoutUpdater, checkStale, type CheckoutChoice, type StaleCheckout } from "./repos.ts";
 
 export interface RunsDeps {
   runner: HeadlessRunner;
@@ -82,6 +82,8 @@ export interface RunsDeps {
   notify?(body: string): Promise<unknown>;
   /** RL-54: push the runs' activity to the hub (`runActivity` in daemon.json; absent: true). */
   runActivity?(): boolean;
+  /** RL-65: the hub's features (its `/healthz`); undefined: not known. */
+  hubFeatures?(): Promise<readonly string[] | undefined>;
 }
 
 /** RL-1: one `--agents` entry built from an agent file (tools plus the mesh tool rules). */
@@ -148,6 +150,8 @@ interface RunEnd {
   pushedCommit?: string;
   finishedDone?: boolean;
   releaseDone?: boolean;
+  /** RL-65: the run's usage limit as reported (`none`: not a usage-limit run, or a hub without `usage-hold`). */
+  usage?: "none" | { resetsAt: number; held: boolean };
 }
 
 type CallResult<T> = { ok: true; value: T } | { ok: false; retry: boolean };
@@ -179,9 +183,45 @@ export class HeadlessRuns {
   private starts = new Map<string, Promise<void>>();
   /** RL-54: when each run's activity was last sent (in this process). */
   private activityAt = new Map<string, number>();
+  /** RL-65 Part A: the checkout updates before a run. */
+  private readonly updater: CheckoutUpdater;
+  /** RL-65 REQ-UH-4: no queued run starts before this time (`<runsDir>/usage-limit.json`). */
+  private usageUntil: number | undefined;
 
   constructor(deps: RunsDeps) {
     this.deps = deps;
+    this.updater = new CheckoutUpdater({
+      git: (cwd, args, o) => deps.runner.git(cwd, args, o),
+      remoteName: remoteNameForCwd,
+      sessionIn: (dir) => deps.sessions().some((s) => s.state !== "ended" && (s.cwd === dir || s.cwd.startsWith(`${dir}/`))),
+      env: () => process.env,
+      now: () => deps.now(),
+      log: (l) => deps.log(l),
+    });
+  }
+
+  // ---------- usage limit (RL-65) ----------
+
+  private usageFile(): string {
+    return join(this.deps.runsDir, "usage-limit.json");
+  }
+
+  /** RL-65 REQ-UH-4: the local usage limit, when it is in force (read from its file once). */
+  usageLimitedUntil(): number | undefined {
+    if (this.usageUntil === undefined) {
+      const v = readJsonFile<{ until?: unknown }>(this.usageFile(), {});
+      this.usageUntil = typeof v.until === "number" ? v.until : 0;
+    }
+    return this.deps.now() < this.usageUntil ? this.usageUntil : undefined;
+  }
+
+  /** RL-65: keep the later reset time of a usage-limit run (it lasts over a daemon restart). */
+  private setUsageLimit(until: number): void {
+    const cur = this.usageLimitedUntil() ?? 0;
+    if (until <= cur) return;
+    this.usageUntil = until;
+    mkdirSync(this.deps.runsDir, { recursive: true });
+    writeFileAtomic(this.usageFile(), `${JSON.stringify({ until })}\n`);
   }
 
   // ---------- files ----------
@@ -549,6 +589,9 @@ export class HeadlessRuns {
     const choice = await this.deps.findCheckout(repo);
     if (!choice) return await decline(`repo ${repo} is not on this machine`);
     const checkout = choice.dir;
+    // RL-65 Part A: fetch and fast-forward the chosen checkout before the staleness check (fail soft).
+    const update = await this.updater.update(checkout);
+    const head = update === "ff" ? headCommit(checkout) : choice.head;
     const snap = ProfileSnapshot.safeParse(d.profile);
     if (!snap.success) return { state: "failed", method: "the offer carries no valid profile" };
     const b = (d.budget ?? {}) as { turns?: unknown; minutes?: unknown; usd?: unknown };
@@ -592,7 +635,8 @@ export class HeadlessRuns {
       checkoutPick: {
         why: choice.why,
         candidates: choice.candidates,
-        ...(choice.head ? { head: choice.head } : {}),
+        ...(head ? { head } : {}),
+        update,
         ...(verdict.known ? { behind: verdict.known.count, ref: verdict.known.ref, stale: verdict.known.count >= cfg.behind } : {}),
       },
       dir,
@@ -613,12 +657,20 @@ export class HeadlessRuns {
     // RL-8: the capacity check and the reservation happen with no await between them. RL-33: while
     // an upgrade holds the lock the run is saved and left queued, exactly as when there is no room.
     const held = this.deps.upgradeHeld?.() === true;
-    const reserved = !held && this.hasRoom() ? this.beginStart(runId) : undefined;
+    // RL-65 REQ-UH-4: under a local usage limit the run waits in the queue too.
+    const limited = this.usageLimitedUntil();
+    const reserved = !held && limited === undefined && this.hasRoom() ? this.beginStart(runId) : undefined;
     if (reserved) {
       await this.start(reserved);
       return { state: "delivered", method: "headless" };
     }
-    this.deps.log(held ? `run ${runId}: queued (a mesh upgrade is in progress)` : `run ${runId}: queued (maxSessions ${this.deps.maxSessions()})`);
+    this.deps.log(
+      held
+        ? `run ${runId}: queued (a mesh upgrade is in progress)`
+        : limited !== undefined
+          ? `run ${runId}: queued (Claude usage limit until ${new Date(limited).toISOString()})`
+          : `run ${runId}: queued (maxSessions ${this.deps.maxSessions()})`,
+    );
     return { state: "delivered", method: "queued" };
   }
 
@@ -968,7 +1020,7 @@ export class HeadlessRuns {
         this.deps.log(`run ${run.runId}: released (no free session before the deadline)`);
         continue;
       }
-      if (this.deps.fleetPaused?.() || this.deps.upgradeHeld?.()) continue;
+      if (this.deps.fleetPaused?.() || this.deps.upgradeHeld?.() || this.usageLimitedUntil() !== undefined) continue;
       const reserved = this.hasRoom() ? this.beginStart(run.runId) : undefined;
       if (reserved) await this.start(reserved);
     }
@@ -1100,6 +1152,25 @@ export class HeadlessRuns {
       this.saveEnd(run, e);
     }
 
+    // RL-65 Part B: a usage-limit run sets the local limit; on a hub with `usage-hold` its report says so.
+    if (e.usage === undefined) {
+      const u = !run.stoppedByOperator && meta.notStarted === undefined && meta.doneAccepted !== true ? usageLimitOf(this.read(run, "stream.jsonl")) : undefined;
+      if (!u) e = { ...e, usage: "none" };
+      else {
+        this.setUsageLimit(u.resetsAt * 1000);
+        let features: readonly string[] | undefined;
+        try {
+          features = await this.deps.hubFeatures?.();
+        } catch {
+          return;
+        }
+        e = { ...e, usage: features?.includes("usage-hold") === true ? { resetsAt: u.resetsAt, held: u.turns <= 1 } : "none" };
+        this.deps.log(`run ${run.runId}: Claude usage limit until ${new Date(u.resetsAt * 1000).toISOString()}; no queued run starts before then`);
+      }
+      this.saveEnd(run, e);
+    }
+    const usage = e.usage === "none" ? undefined : e.usage;
+
     if (!e.decided) {
       const got = await this.call<StepView>(run, "step", "GET", this.stepPath(run.step));
       if (!got.ok && got.retry) return;
@@ -1133,6 +1204,11 @@ export class HeadlessRuns {
         });
         if (!up.ok && up.retry) return;
         e = { ...e, transcriptDone: true };
+        this.saveEnd(run, e);
+      }
+      if (!e.doneDone && usage?.held === true) {
+        // RL-65 REQ-UH-1: the hub gives the step back on the finished report; no done, no push.
+        e = { ...e, doneDone: true, decided: "none" };
         this.saveEnd(run, e);
       }
       if (!e.doneDone) {
@@ -1170,6 +1246,7 @@ export class HeadlessRuns {
         telemetry,
         ...(e.branch ? { branch: e.branch } : {}),
         ...(commit && COMMIT_RE.test(commit) ? { commit } : {}),
+        ...(usage ? { usageLimit: usage } : {}),
       };
       const r = await this.call(run, "finished", "POST", this.stepPath(run.step, "/run"), body);
       if (!r.ok && r.retry) return;

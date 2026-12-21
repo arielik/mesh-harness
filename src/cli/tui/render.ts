@@ -2,9 +2,11 @@
 
 import { basename, dirname } from "node:path";
 import { activityLine, age, confirmLine, messageStage, needsLabel, offerLine, renderFleet, sessionLabel, sessionStage } from "../../core/index.ts";
-import { cell, columnWidths, COLUMNS, cpWidth, ctxPercent, DEFAULT_COLUMNS, fitColumns, headerCells, longestName, PICKER_FOOTER, textWidth, type ColumnKey, type ColumnWidths, type Picker } from "./columns.ts";
+import { cell, columnWidths, COLUMNS, cpWidth, ctxPercent, DEFAULT_COLUMNS, fitColumns, headerCells, longestName, PICKER_FOOTER, shownColumns, STATUS_MIN, textWidth, type ColumnKey, type ColumnWidths, type EmptyMemo, type Picker } from "./columns.ts";
 import { createTheme, type IconName, type Theme } from "./theme.ts";
+import { paneCap, paneLines, PANE_FULL_MIN, type DebriefItem } from "./debriefs.ts";
 import { groupOf, GROUP_ORDER, isAide, ordered, since, type Group, type RoleSession } from "./order.ts";
+import { buildTree, foldsAway, groupCount, moreText, parentsOf, subCounts, TREE_NARROW_W, treeGlyphs, treeMark, treePrefix, treeRows, type SessionRow, type SubSessionsMode, type TreeGroup, type TreeRow } from "./tree.ts";
 import type { AideInstruction, AideNotes, AideProposal, AideTurn, AideView } from "../client.ts";
 import type { FolderEntry } from "../new-session.ts";
 import type { ForYouInput } from "../../core/waiting.ts";
@@ -39,7 +41,7 @@ export function detail(s: Session, now: number): string {
       if (s.launching) return "starting Claude…";
       // No hook yet: the session started before `mesh setup`, so mesh only sees what Claude reports.
       if (s.hooksVersion === undefined && s.turns === 0) return "working · started before mesh setup (restart it to count turns)";
-      return `working · turn ${s.turns} · ${age(now - (s.lastTurnStartAt ?? s.lastEventAt))}${shellsNote(s)}`;
+      return `working · turn ${s.turns} · ${age(now - (s.lastTurnStartAt ?? s.lastEventAt))}${shellsNote(s)}${tasksNote(s)}`;
     case "STALLED / QUIET":
       return s.state === "stalled"
         ? "stopped with its step open"
@@ -47,8 +49,21 @@ export function detail(s: Session, now: number): string {
     case "ENDED":
       return `ended (${s.endedReason ?? "?"})`;
     default:
-      return s.lastMessage ? `done: ${s.lastMessage}` : "idle";
+      return `${s.lastMessage ? `done: ${s.lastMessage}` : "idle"}${tasksNote(s)}`;
   }
+}
+
+/**
+ * RL-62 REQ-62-28 (C-6): ` · 1 Task (Explore)`, ` · 3 Task (2 Explore, 1 general-purpose)` when the session runs Task
+ * subagents now (`subagents`, from the daemon), else "". Child sessions are not named here: SUB counts them.
+ */
+export function tasksNote(s: Pick<Session, "subagents" | "state">): string {
+  const n = s.subagents?.running ?? 0;
+  if (n <= 0 || s.state === "ended") return "";
+  const counts = new Map<string, number>();
+  for (const t of s.subagents?.types ?? []) counts.set(t, (counts.get(t) ?? 0) + 1);
+  const types = [...counts].map(([t, k]) => (counts.size === 1 && k === n ? t : `${k} ${t}`)).join(", ");
+  return ` · ${n} Task${types ? ` (${types})` : ""}`;
 }
 
 /** ` · 2 shells running` when the session's Claude runs Bash tool commands, else "". */
@@ -65,6 +80,45 @@ export function labelsLine(s: Session): string {
 /** Text cut or padded to `width` terminal columns (wide characters count 2). */
 function fit(text: string, width: number): string {
   return cell(text, width);
+}
+
+/**
+ * RL-62 REQ-62-35 (C-8): the East Asian *ambiguous* glyphs the chrome uses. A terminal with ambiguous-wide on draws
+ * each in 2 columns, so every chrome line leaves one column of room per glyph.
+ */
+export const GUARD_WIDE: ReadonlySet<string> = new Set(["◆", "⏎", "↑", "↓", "←", "→", "▲"]);
+
+// eslint-disable-next-line no-control-regex -- SGR codes
+const SGR = /\x1b\[[0-9;:]*m/g;
+
+/** RL-62 REQ-62-35: a line's width with the GUARD_WIDE glyphs counted as 2 (colour codes ignored). */
+export function guardWidth(text: string): number {
+  const plain = text.replace(SGR, "");
+  let extra = 0;
+  for (const ch of plain) if (GUARD_WIDE.has(ch)) extra++;
+  return textWidth(plain) + extra;
+}
+
+/** RL-62 REQ-62-35: a chrome line that fits `width` with GUARD_WIDE counted as 2: unchanged when it does, else cut (without colour). */
+export function guardFit(line: string, width: number): string {
+  if (guardWidth(line) <= width) return line;
+  const plain = line.replace(SGR, "");
+  let out = "";
+  let w = 0;
+  for (const ch of plain) {
+    const cw = guardWidth(ch);
+    if (w + cw > width) break;
+    out += ch;
+    w += cw;
+  }
+  return out;
+}
+
+/** RL-62 REQ-62-34 (O7): how to resume an ended session: `claude --resume <id> (in ~/src/x)`. */
+export function resumeLine(s: Session, home?: string): string {
+  const id = s.claudeSessionIds.at(-1);
+  const where = tildePath(s.cwd, home);
+  return id ? `resume: claude --resume ${id} (in ${where})` : `no Claude session id was recorded; start claude in ${where}`;
 }
 
 export interface View {
@@ -134,6 +188,29 @@ export interface View {
   snoozed?: number | undefined;
   /** RL-59 T3: the cursor is on a closed FOR YOU row: the hints say `⏎ open` and `z snooze 1h`. */
   onItem?: boolean | undefined;
+  /** RL-62 REQ-62-5: what the row under the cursor is, for its hint line (default: from `onItem`). */
+  row?: HintContext | undefined;
+  /** RL-62 REQ-62-8: the debriefs waiting on you (the header counts them; default: the FOR YOU debrief rows). */
+  debriefs?: number | undefined;
+  /** RL-62 REQ-62-32: the tmux escape-time notice (20 s, in the notice slot). */
+  tmuxNotice?: string | undefined;
+  /** RL-62 REQ-62-12: the rows of the DEBRIEFS pane, worst first (debriefs.ts); none or empty: no pane. */
+  debriefRows?: readonly DebriefItem[] | undefined;
+  /** RL-62 REQ-62-13: the pane's row cap (default from the height: clamp(floor(H/5), 2, 8)). */
+  paneCap?: number | undefined;
+  /** RL-62 REQ-62-13: the pane is one line until the cursor enters it (default: under 30 rows). */
+  paneShort?: boolean | undefined;
+  /** RL-62 REQ-62-25: the `subSessions` setting (default `open`; `flat`: no tree, as in 0.1.82). */
+  subSessions?: SubSessionsMode | undefined;
+  /** RL-62 REQ-62-25: the fold state of this run, per parent sid (true: folded). */
+  fold?: ReadonlyMap<string, boolean> | undefined;
+  /** RL-62 REQ-62-25: parents whose `… k more` row was opened: every child shows. */
+  expanded?: ReadonlySet<string> | undefined;
+  /**
+   * RL-62 REQ-62-27 (C-6): when each `hideEmpty` column (SUB) last had a value, kept for the whole TUI run, so
+   * the column stays 10 min after its last value and STATUS does not jump. Absent: chosen from `sessions` alone.
+   */
+  columnMemo?: EmptyMemo | undefined;
 }
 
 /**
@@ -169,7 +246,7 @@ export function forYouCount(rows: readonly ForYouRow[]): { n: number; older: num
   return { n, older };
 }
 
-const KIND_ICON: Record<string, IconName> = { debrief: "question", debrief_overdue: "question", plan: "decision", gate: "decision", attention: "decision", approval: "decision", question: "question", offer: "offer", proposal: "aide", instruction: "aide", aide: "aide", failed: "failed", parked: "failed", paused: "failed", step: "failed", message: "failed" };
+const KIND_ICON: Record<string, IconName> = { debrief: "debrief", debrief_overdue: "debrief", plan: "decision", gate: "decision", attention: "decision", approval: "decision", question: "question", offer: "offer", proposal: "aide", instruction: "aide", aide: "aide", failed: "failed", parked: "failed", paused: "failed", step: "failed", message: "failed" };
 
 /** A FOR YOU item with every display field (the defaults of ForYouRow). */
 export function forYouView(r: ForYouRow): { icon: IconName; name: string; text: string } {
@@ -178,30 +255,88 @@ export function forYouView(r: ForYouRow): { icon: IconName; name: string; text: 
 
 /**
  * The columns of the list at the view's width and the width of each (RL-59: NAME grows to the longest name of
- * the sessions, all of them so a find does not move the columns; STATUS gets the rest). The FOR YOU rows use the
- * same NAME width, so their columns line up with the sessions'.
+ * the sessions, all of them so a find does not move the columns; STATUS gets the rest).
  */
-export function listColumns(v: Pick<View, "columns" | "width" | "sessions">): { keys: ColumnKey[]; widths: Record<ColumnKey, number> } {
-  const keys = fitColumns(v.columns ?? DEFAULT_COLUMNS, v.width, INDENT);
-  return { keys, widths: columnWidths(keys, v.width, INDENT, longestName(v.sessions, keys.includes("repo"))) };
+export function listColumns(v: Pick<View, "columns" | "width" | "sessions" | "subSessions" | "columnMemo" | "now" | "theme" | "color">): { keys: ColumnKey[]; widths: Record<ColumnKey, number> } {
+  if (v.columnMemo) v.columnMemo.now = v.now;
+  const keys = fitColumns(shownColumns(v.columns ?? DEFAULT_COLUMNS, v.sessions, v.columnMemo), v.width, INDENT);
+  const repoShown = keys.includes("repo");
+  const treeW = treeNameWidth(v.sessions, repoShown, v.subSessions, v.width < TREE_NARROW_W, themeOf(v).ascii);
+  const widths = columnWidths(keys, v.width, INDENT, Math.max(longestName(v.sessions, repoShown), treeW));
+  // Review r1 S-4: in a narrow row NAME cannot grow (STATUS keeps NAME_STATUS_KEEP); the tree prefix then takes
+  // its few columns from STATUS (down to STATUS_MIN), so a name the flat list showed whole still shows whole.
+  if (treeW > widths.name && widths.status !== undefined) {
+    const extra = Math.min(treeW - widths.name, TREE_PREFIX_MAX, Math.max(0, widths.status - STATUS_MIN));
+    widths.name += extra;
+    widths.status -= extra;
+  }
+  return { keys, widths };
 }
 
-/** The column where AGE ends in the list (the FOR YOU rows put their age there), else the width. */
-function ageEnd(keys: readonly ColumnKey[], widths: ColumnWidths, width: number): number {
-  const head = headerCells(keys, widths);
-  const i = head.indexOf("AGE");
-  return i < 0 ? width : INDENT + i + 3;
+/** The widest tree prefix NAME takes from STATUS in a narrow row (`  ├ `). */
+const TREE_PREFIX_MAX = 4;
+
+/**
+ * RL-62 REQ-62-25: the widest NAME cell with its tree prefix (`▾ ` on a parent, `  ├ ` on a child), over every
+ * session whatever is folded, so a fold or a find does not move the columns. 0 with `flat` or no link.
+ */
+export function treeNameWidth(sessions: readonly Session[], repoShown: boolean, mode?: SubSessionsMode, narrow = false, ascii = false): number {
+  if (mode === "flat") return 0;
+  const parents = parentsOf(sessions);
+  if (parents.size === 0) return 0;
+  const isParent = new Set([...parents.values()].map((p) => p.sid));
+  const g = treeGlyphs(ascii);
+  const childW = (narrow ? 0 : 2) + Math.max(textWidth(g.mid), textWidth(g.last)) + 1;
+  const parentW = Math.max(textWidth(g.open), textWidth(g.folded)) + 1;
+  let w = 0;
+  for (const s of sessions) {
+    const extra = parents.has(s.sid) ? childW : isParent.has(s.sid) ? parentW : 0;
+    if (extra) w = Math.max(w, extra + textWidth(COLUMNS.name.cell(s, { now: 0, pending: 0, detail: "", repoShown })));
+  }
+  return w;
 }
 
-/** One FOR YOU row: cursor mark, icon, NAME, the text, the age at the AGE column. Exactly `width` columns. */
-export function forYouLine(row: ForYouRow, selected: boolean, v: View, th: Theme): string {
+/** RL-62 REQ-62-25: the cursor key of a `… k more` row (the cursor stops on it; `→` or `⏎` shows every child). */
+export const MORE_KEY = "more:";
+export function moreKey(parentSid: string): string {
+  return `${MORE_KEY}${parentSid}`;
+}
+
+/**
+ * RL-62 REQ-62-25, 26: the session tree the list draws: the sessions the find leaves, as tree groups (tree.ts) with
+ * the view's `subSessions` mode, fold state and opened `… k more` rows.
+ */
+export function listTree(v: Pick<View, "sessions" | "find" | "now" | "subSessions" | "fold" | "expanded">): TreeGroup[] {
+  const list = v.find !== undefined ? v.sessions.filter((s) => findMatch(s, v.find ?? "")) : v.sessions;
+  return buildTree(list, { now: v.now, mode: v.subSessions, fold: v.fold, expanded: v.expanded });
+}
+
+/** RL-62 REQ-62-25: the cursor key of a tree row: a session's sid, or the `… k more` row's key. */
+export function treeKey(r: TreeRow): string {
+  return r.k === "session" ? r.s.sid : moreKey(r.parent.sid);
+}
+
+/** RL-62 REQ-62-2: the NAME width of the FOR YOU rows: the longest FOR YOU name, clamped 8-16. */
+export const FY_NAME_MIN = 8;
+export const FY_NAME_MAX = 16;
+export function forYouNameWidth(rows: readonly ForYouRow[]): number {
+  let w = 0;
+  for (const r of rows) w = Math.max(w, textWidth(forYouView(r).name));
+  return Math.min(FY_NAME_MAX, Math.max(FY_NAME_MIN, w));
+}
+
+/** RL-62 REQ-62-2: the age cell at the end of a FOR YOU row. */
+const FY_AGE_W = 4;
+
+/**
+ * One FOR YOU row (RL-62 REQ-62-2, F1): cursor mark, icon, NAME (as wide as the longest FOR YOU name, 8-16), the text,
+ * the age right-aligned at the line end. No session column is used. Exactly `width` columns.
+ */
+export function forYouLine(row: ForYouRow, selected: boolean, v: View, th: Theme, nameW = forYouNameWidth(v.forYou?.length ? v.forYou : [row])): string {
   const r = { ...row, ...forYouView(row) };
-  const { keys, widths } = listColumns(v);
-  const nameW = widths.name ?? COLUMNS.name.width;
-  const end = Math.min(v.width, ageEnd(keys, widths, v.width));
   const ago = r.at === undefined ? "" : age(Math.max(0, v.now - r.at));
-  const textW = Math.max(0, end - 4 - (nameW + 2) - 6);
-  const plain = `${selected ? th.glyph("cursor") : " "} ${th.glyph(r.icon)} ${cell(r.name, nameW)}  ${cell(cleanLine(r.text), textW)}${cell(ago, 6, true)}`;
+  const textW = Math.max(0, v.width - 4 - (nameW + 2) - (FY_AGE_W + 2));
+  const plain = `${selected ? th.glyph("cursor") : " "} ${th.glyph(r.icon)} ${cell(r.name, nameW)}  ${cell(cleanLine(r.text), textW)}  ${cell(ago, FY_AGE_W, true)}`;
   const line = cell(plain, v.width);
   if (selected) return th.selected(line, v.width);
   const g = th.glyph(r.icon);
@@ -219,12 +354,13 @@ export function findForYou(rows: readonly ForYouRow[], query: string | undefined
   });
 }
 
-/** RL-59 T3: the FOR YOU group's head: `FOR YOU (6)` and, at the right, how to act on a row. */
-export function forYouHead(n: number, snoozed: number, width: number, th: Theme, older = 0): string {
-  const left = `FOR YOU (${n}${older ? `, ${older} older` : ""})${snoozed ? ` · ${snoozed} snoozed` : ""}`;
-  const right = "⏎ opens · decide inside";
-  const room = width - textWidth(left) - textWidth(right) - 2;
-  return room >= 0 ? `${th.bold(left)}${" ".repeat(room + 2)}${th.dim(right)}` : th.bold(cell(left, width).trimEnd());
+/**
+ * RL-62 REQ-62-3: the FOR YOU group's head: `FOR YOU (3) · 1 offer` (then `, k older` in the count and
+ * `· s snoozed` as before). Nothing at the right: `⏎ open` is on the hint line when the cursor is on an item.
+ */
+export function forYouHead(n: number, snoozed: number, width: number, th: Theme, older = 0, offers = 0): string {
+  const left = `FOR YOU (${n}${older ? `, ${older} older` : ""})${offers ? ` · ${offers} ${offers === 1 ? "offer" : "offers"}` : ""}${snoozed ? ` · ${snoozed} snoozed` : ""}`;
+  return th.bold(cell(left, width).trimEnd());
 }
 
 /** The cells of one session's row; STATUS is `statusW` wide (Infinity: not cut). */
@@ -232,7 +368,7 @@ export function rowCells(
   s: Session,
   keys: readonly ColumnKey[],
   statusW: number,
-  o: { now: number; pending: number; home?: string | undefined; ctx?: "percent" | "tokens" | undefined; ctxWindow?: Readonly<Record<string, number>> | undefined; widths?: ColumnWidths | undefined },
+  o: { now: number; pending: number; home?: string | undefined; ctx?: "percent" | "tokens" | undefined; ctxWindow?: Readonly<Record<string, number>> | undefined; widths?: ColumnWidths | undefined; sub?: number | undefined; tree?: RowTree | undefined },
 ): string[] {
   // What a hidden column would show goes at the start of STATUS, so nothing is lost.
   const marks = [
@@ -241,14 +377,34 @@ export function rowCells(
     !keys.includes("kind") && s.bgId ? "bg" : "",
     !keys.includes("labels") && s.labels?.length ? `[${s.labels.join(", ")}]` : "",
   ].filter(Boolean);
-  const input = { now: o.now, pending: o.pending, detail: [...marks, detail(s, o.now)].join(" "), home: o.home, repoShown: keys.includes("repo"), ctx: o.ctx, ctxWindow: o.ctxWindow };
+  // RL-62 REQ-62-25, 26: `↳ of <parent>` first, `folds away in 9m` last. Review r1 S-3: on a child lifted out
+  // because it needs you, what it needs comes first and `↳ of <parent>` after it.
+  const status = [...marks, detail(s, o.now)].join(" ");
+  const text = (o.tree?.markLast ? [status, o.tree.mark, o.tree.away] : [o.tree?.mark, status, o.tree?.away]).filter(Boolean).join(" · ");
+  const input = { now: o.now, pending: o.pending, detail: text, home: o.home, repoShown: keys.includes("repo"), ctx: o.ctx, ctxWindow: o.ctxWindow, sub: o.sub };
   return keys.map((k) => {
     const col = COLUMNS[k];
     if (k === "status") return statusW === Infinity ? col.cell(s, input) : cell(col.cell(s, input), statusW);
     const w = o.widths?.[k] ?? col.width;
     if (k === "age") return cell(age(since(s, o.now)), w, true);
+    // RL-62 REQ-62-25 (C-13): the tree is inside the NAME cell; the cursor and icon columns do not move.
+    if (k === "name" && o.tree?.prefix) return cell(o.tree.prefix + col.cell(s, input), w);
     return cell(col.cell(s, input), w, col.right, k === "dir");
   });
+}
+
+/** RL-62 REQ-62-25, 26: what the tree adds to a row: the NAME prefix, the STATUS start and end (tree.ts). */
+export interface RowTree {
+  prefix: string;
+  mark: string;
+  away: string;
+  /** Review r1 S-3: `↳ of <parent>` after the status (a child lifted because it needs you: what it needs comes first). */
+  markLast?: boolean | undefined;
+}
+
+/** RL-62: the RowTree of a session row of the tree, at `now`, with ASCII glyphs or not. */
+export function rowTree(r: SessionRow, now: number, ascii: boolean, narrow = false): RowTree {
+  return { prefix: treePrefix(r, ascii, narrow), mark: treeMark(r), away: foldsAway(r, now), ...(r.lift === "attention" ? { markLast: true } : {}) };
 }
 
 /** The widest STATUS of `mesh ls --columns` when other columns follow it. */
@@ -258,7 +414,8 @@ export const TABLE_STATUS_MAX = 60;
 export function table(sessions: readonly Session[], messages: readonly Message[], keys: readonly ColumnKey[], o: { now: number; home?: string | undefined }): string[] {
   const pending = new Map<string, number>();
   for (const m of messages) if (messageStage(m) === "waiting") pending.set(m.sid, (pending.get(m.sid) ?? 0) + 1);
-  const rows = ordered(sessions).map((s) => rowCells(s, keys, Infinity, { now: o.now, pending: pending.get(s.sid) ?? 0, home: o.home }));
+  const subs = subCounts(sessions);
+  const rows = ordered(sessions).map((s) => rowCells(s, keys, Infinity, { now: o.now, pending: pending.get(s.sid) ?? 0, home: o.home, sub: subs.get(s.sid) }));
   const si = keys.indexOf("status");
   // STATUS is cut at TABLE_STATUS_MAX when other columns follow it, so they stay in line.
   const statusW = Math.min(TABLE_STATUS_MAX, Math.max(COLUMNS.status.header.length, ...rows.map((r) => [...(r[si] ?? "")].length)));
@@ -360,14 +517,14 @@ export const HINT_TAIL = "? keys · q quit";
 
 /**
  * RL-59 T1: the hint line at a width: the hints that fit, by priority, in their order, then `? keys · q quit`
- * (never dropped). Pure.
+ * (never dropped). RL-62 REQ-62-35: widths count the ambiguous glyphs (`⏎`, arrows) as 2. Pure.
  */
 export function hintLine(hints: readonly Hint[], width: number): string {
   const sep = " · ";
-  let used = textWidth(HINT_TAIL);
+  let used = guardWidth(HINT_TAIL);
   const keep = new Set<Hint>();
   for (const h of [...hints].sort((a, b) => a.p - b.p)) {
-    const w = textWidth(h.t) + sep.length;
+    const w = guardWidth(h.t) + sep.length;
     if (used + w > width) continue;
     used += w;
     keep.add(h);
@@ -375,34 +532,45 @@ export function hintLine(hints: readonly Hint[], width: number): string {
   return [...hints.filter((h) => keep.has(h)).map((h) => h.t), HINT_TAIL].join(sep);
 }
 
-/** RL-59 T1: the hints of the session list. */
-export function listHints(v: Pick<View, "killKey" | "upgradeKey" | "loginKey" | "aideKeys" | "find" | "onItem">): Hint[] {
-  // The order of 0.1.78, then `/ find`; `? keys · q quit` close the line (HINT_TAIL).
+/**
+ * RL-62 REQ-62-5: what the row under the cursor is, for its hint line (§3.3): a live session, a parent (unfolded or
+ * folded), a running child, a child out of its tree (its parent ended, or an unverified link), an ended session, a
+ * FOR YOU item, a debrief row.
+ */
+export type HintContext = "session" | "parent-open" | "parent-folded" | "child" | "child-loose" | "ended" | "item" | "debrief" | "more";
+
+/** RL-62 REQ-62-5: `N new` shows on the session hint lines from this width. */
+export const HINT_NEW_MIN = 120;
+
+/**
+ * RL-62 REQ-62-5 (§3.3): one short hint line per context: only what the row under the cursor does now, then `i`, `/`,
+ * `?`, `q`. Everything else is in `?` (REQ-62-6). The prefixes (`Esc clears find`, `x kill`, `U upgrade`,
+ * `l log in`) come first, each only when it applies. No decision key (`y`) on a closed row (C-9); no `t`: the aide
+ * line says `t asks`.
+ */
+export function listHints(v: Pick<View, "killKey" | "upgradeKey" | "loginKey" | "find" | "onItem" | "row"> & { width?: number | undefined }): Hint[] {
+  const row: HintContext = v.row ?? (v.onItem ? "item" : "session");
+  const live = row === "session" || row === "parent-open" || row === "parent-folded";
   const h: (Hint | false | undefined)[] = [
     v.find !== undefined && { t: "Esc clears find", p: 0 },
     v.killKey && { t: "x kill", p: 0 },
     v.upgradeKey && { t: "U upgrade", p: 0 },
-    { t: v.onItem ? "⏎ open" : "⏎ jump", p: 1 },
-    { t: "N new", p: 9 },
-    // RL-59 T3: the session keys do nothing on a FOR YOU row.
-    !v.onItem && { t: "s say", p: 2 },
-    !v.onItem && { t: "a autopilot", p: 7 },
-    !v.onItem && { t: "L labels", p: 8 },
-    !v.onItem && { t: "n next step", p: 6 },
-    { t: "c settings", p: 5 },
-    { t: "/ find", p: 4 },
-    { t: "i next waiting", p: 16 },
-    { t: v.onItem ? "z snooze 1h" : "z read", p: v.onItem ? 2 : 17 },
-    { t: "o offer", p: 10 },
-    { t: "g goals", p: 11 },
-    { t: "p pulses", p: 13 },
-    { t: "m machines", p: 14 },
-    { t: "r refresh", p: 15 },
-    { t: "w layout", p: 18 },
-    { t: "↑↓ j k move", p: 3 },
-    v.loginKey && { t: `${LOGIN_KEY} log in`, p: 2 },
-    v.aideKeys && { t: "t ask aide", p: 5 },
-    v.aideKeys && { t: "T aide", p: 12 },
+    v.loginKey && { t: `${LOGIN_KEY} log in`, p: 0 },
+    live && { t: "⏎ jump", p: 1 },
+    row === "parent-open" && { t: "← fold", p: 3 },
+    row === "parent-folded" && { t: "→ unfold", p: 3 },
+    live && { t: "s say", p: 2 },
+    row === "child" && { t: "⏎ jump to its parent", p: 1 },
+    row === "child-loose" && { t: "⏎ jump", p: 1 },
+    row === "ended" && { t: "⏎ how to resume", p: 1 },
+    row === "more" && { t: "→ show all", p: 1 },
+    row === "more" && { t: "← fold", p: 3 },
+    (row === "item" || row === "debrief") && { t: "⏎ open", p: 1 },
+    (row === "item" || row === "debrief") && { t: "z snooze 1h", p: 2 },
+    row === "debrief" && { t: "b next debrief", p: 3 },
+    { t: "i next", p: 4 },
+    row !== "debrief" && { t: "/ find", p: 5 },
+    live && (v.width === undefined || v.width >= HINT_NEW_MIN) && { t: "N new", p: 6 },
   ];
   return h.filter((x): x is Hint => !!x);
 }
@@ -418,7 +586,32 @@ export interface ListFrame {
   order: Session[];
 }
 
-type Item = { k: "gap" } | { k: "head"; g: Group; n: number } | { k: "row"; s: Session; g: Group } | { k: "fyhead"; n: number; older: number } | { k: "fy"; r: ForYouRow } | { k: "open"; line: string };
+type Item =
+  | { k: "gap" }
+  | { k: "colhead" }
+  | { k: "head"; g: Group; tg: TreeGroup }
+  | { k: "row"; s: Session; g: Group; r: SessionRow }
+  | { k: "more"; r: Extract<TreeRow, { k: "more" }> }
+  | { k: "fyhead"; n: number; older: number; offers: number }
+  | { k: "fy"; r: ForYouRow }
+  | { k: "open"; line: string };
+
+/** A rule line of exactly `width` columns: `─ left ───── right ─` (RL-59 T4; RL-62: the DEBRIEFS pane's rule too). */
+export function ruleLine(left: string, right: string, width: number, th: Theme): string {
+  const r = th.glyph("rule");
+  const l = left ? `${r} ${left} ` : "";
+  const rt = right ? ` ${right} ${r}` : "";
+  const lw = textWidth(l);
+  const rw = textWidth(rt);
+  if (lw + rw + 1 > width) {
+    // The right part goes first, then the left is cut.
+    if (lw + 1 > width) return th.fg("rule", cell(l, width));
+    const fill = width - lw;
+    return `${th.fg("rule", r)}${th.bold(l.slice(r.length))}${th.fg("rule", r.repeat(Math.max(0, fill)))}`;
+  }
+  const fill = width - lw - rw;
+  return `${l ? th.fg("rule", r) + th.bold(l.slice(r.length)) : ""}${th.fg("rule", r.repeat(fill))}${rt ? th.dim(rt.slice(0, -r.length)) + th.fg("rule", r) : ""}`;
+}
 
 export function render(v: View): string[] {
   return renderList(v).lines;
@@ -427,6 +620,11 @@ export function render(v: View): string[] {
 /**
  * The session list (RL-59 T1: a viewport that follows the cursor, rows built only for the lines that show,
  * theme colours, CTX percent, the find, a hint line that keeps `?` and `q`). Exactly `height` lines.
+ *
+ * RL-62 F1: three sections. FOR YOU (its own head and row shape), then SESSIONS: the column header is the first line
+ * of the sessions (REQ-62-1), sticky as the viewport's first line while the viewport starts below it, before the
+ * `↑ N more lines` marker. F5: the DEBRIEFS pane is fixed at the bottom of the list (REQ-62-12, 13); the empty rows
+ * of a short list go above its rule line.
  */
 export function renderList(v: View): ListFrame {
   const th = themeOf(v);
@@ -438,6 +636,8 @@ export function renderList(v: View): ListFrame {
   for (const m of v.messages) if (messageStage(m) === "waiting") pendingBySid.set(m.sid, (pendingBySid.get(m.sid) ?? 0) + 1);
   const all = ordered(v.sessions);
   const list = v.find !== undefined ? all.filter((s) => findMatch(s, v.find ?? "")) : all;
+  // RL-62 REQ-62-25, 26: the sessions as a tree (children under their parent, in its group).
+  const tree = listTree(v);
   if (!v.bare || v.find !== undefined) lines.push(v.find !== undefined ? th.fg("accent", fit(`  / ${v.find} · ${list.length} of ${all.length} · Esc or ← clears`, v.width).trimEnd()) : "");
   // RL-59 T3: the FOR YOU rows the find shows (the first group).
   const fy = v.forYou ? findForYou(v.forYou, v.find) : [];
@@ -445,18 +645,14 @@ export function renderList(v: View): ListFrame {
   else if (list.length === 0) lines.push(fit(`  No session matches "${v.find ?? ""}" (name, repo, step, label).`, v.width).trimEnd());
   const { keys, widths } = listColumns(v);
   const statusW = widths.status ?? 0;
-  if (list.length) lines.push(th.dim(fit(`${" ".repeat(INDENT)}${headerCells(keys, widths)}`, v.width).trimEnd()));
+  const colHead = th.dim(fit(`${" ".repeat(INDENT)}${headerCells(keys, widths)}`, v.width).trimEnd());
 
   // The items of the scrolled part: group heads, rows, a gap between groups. Cheap: no cell is built here.
   const items: Item[] = [];
-  const counts = new Map<Group, number>();
-  const groups = list.map((s) => groupOf(s));
-  for (const g of groups) counts.set(g, (counts.get(g) ?? 0) + 1);
-  let current: Group | undefined;
-  let cursor = 0;
+  let cursor = -1;
   let lead = 0;
   if (fy.length) {
-    items.push({ k: "fyhead", ...forYouCount(fy) });
+    items.push({ k: "fyhead", ...forYouCount(fy), offers: fy.filter((r) => r.kind === "offer").length });
     for (const r of fy) {
       if (r.key === v.selected) cursor = items.length;
       items.push({ k: "fy", r });
@@ -471,58 +667,154 @@ export function renderList(v: View): ListFrame {
     }
     if (list.length) items.push({ k: "gap" });
   }
-  list.forEach((s, i) => {
-    const g = groups[i] as Group;
-    if (g !== current) {
-      if (current !== undefined) items.push({ k: "gap" });
-      items.push({ k: "head", g, n: counts.get(g) ?? 0 });
-      current = g;
+  // RL-62 REQ-62-1: the column header is the first line of the SESSIONS section, never above FOR YOU.
+  const colIdx = list.length ? items.length : -1;
+  if (list.length) items.push({ k: "colhead" });
+  tree.forEach((tg, gi) => {
+    if (gi > 0) items.push({ k: "gap" });
+    items.push({ k: "head", g: tg.group, tg });
+    for (const r of tg.rows) {
+      if (treeKey(r) === v.selected) cursor = items.length;
+      items.push(r.k === "session" ? { k: "row", s: r.s, g: tg.group, r } : { k: "more", r });
     }
-    if (s.sid === v.selected) cursor = items.length;
-    items.push({ k: "row", s, g });
   });
 
   // RL-59 T4: the bottom lines (notices, aide line, hints) in listChrome; none in a bare list.
   const chrome = v.bare ? [] : listChrome(v);
-  const room = Math.max(0, v.height - chrome.length - lines.length);
-  if (!lead) lead = cursor > 0 && (items[cursor - 1]?.k === "head" || items[cursor - 1]?.k === "fyhead") ? 1 : 0;
-  const vp = viewport(items.length, cursor, room, v.top ?? 0, lead);
+  // RL-62 REQ-62-12, 13: the DEBRIEFS pane, fixed at the bottom of the list.
+  const pane = paneLines({
+    rows: v.debriefRows ?? [],
+    selected: v.selected,
+    width: v.width,
+    now: v.now,
+    cap: v.paneCap ?? paneCap(v.height),
+    short: v.paneShort ?? v.height < PANE_FULL_MIN,
+    openKey: v.openKey,
+    openLines: v.openLines,
+    rule: (l, r, w) => ruleLine(l, r, w, th),
+    th,
+  });
+  const room = Math.max(0, v.height - chrome.length - lines.length - pane.lines.length);
+  // The cursor is in the pane (or nowhere in the list): the list keeps its place.
+  const onList = cursor >= 0;
+  if (!onList) cursor = Math.min(Math.max(0, v.top ?? 0), Math.max(0, items.length - 1));
+  if (!lead && onList) lead = cursor > 0 && (items[cursor - 1]?.k === "head" || items[cursor - 1]?.k === "fyhead") ? 1 : 0;
+  // A group head right under the column header: scrolling up shows the header too.
+  if (onList && lead && items[cursor - lead - 1]?.k === "colhead") lead++;
+  let vp = viewport(items.length, cursor, room, v.top ?? 0, lead);
+  // RL-62 REQ-62-1: sticky column header: when the viewport starts below it, it is the viewport's first line.
+  let sticky = false;
+  if (colIdx >= 0 && vp.top > colIdx && room > 2) {
+    vp = viewport(items.length, cursor, room - 1, v.top ?? 0, lead);
+    sticky = vp.top > colIdx;
+  }
   for (let i = 0; i < lines.length; i++) sidAt.push(undefined);
+  if (sticky) {
+    lines.push(colHead);
+    sidAt.push(undefined);
+  }
   if (vp.above > 0) {
     lines.push(th.dim(`  ↑ ${vp.above} more ${vp.above === 1 ? "line" : "lines"}`));
     sidAt.push(undefined);
   }
   const rowOpts = { now: v.now, home: v.home, ctx: v.ctx ?? "percent", ctxWindow: v.ctxWindow, widths };
+  const subs = keys.includes("sub") ? subCounts(v.sessions) : undefined;
   for (let i = vp.top; i < vp.top + vp.shown; i++) {
     const it = items[i] as Item;
     if (it.k === "gap") lines.push("");
-    else if (it.k === "fyhead") lines.push(forYouHead(it.n, v.snoozed ?? 0, v.width, th, it.older));
-    else if (it.k === "fy") lines.push(forYouLine(it.r, it.r.key === v.selected, v, th));
+    else if (it.k === "colhead") lines.push(colHead);
+    else if (it.k === "fyhead") lines.push(forYouHead(it.n, v.snoozed ?? 0, v.width, th, it.older, it.offers));
+    else if (it.k === "fy") lines.push(forYouLine(it.r, it.r.key === v.selected, v, th, forYouNameWidth(fy)));
     else if (it.k === "open") lines.push(fit(it.line, v.width).trimEnd());
     else if (it.k === "head") {
-      const unreadN = it.g === "IDLE" && v.unread?.size ? list.filter((s) => v.unread?.has(s.sid) && groupOf(s) === "IDLE").length : 0;
-      const label = `${it.g} (${it.n})${unreadN ? ` · ${unreadN} unread` : ""}`;
+      // RL-62 REQ-62-25: `(n)` counts the group's top-level rows, `· k sub-sessions` the children under them.
+      const unreadN = it.g === "IDLE" && v.unread?.size ? it.tg.rows.filter((r) => r.k === "session" && v.unread?.has(r.s.sid) && groupOf(r.s) === "IDLE").length : 0;
+      const label = `${it.g} ${groupCount(it.tg)}${unreadN ? ` · ${unreadN} unread` : ""}`;
       lines.push(it.g === "AIDE" ? th.bold(label) : it.g === "NEEDS YOU" ? th.fg("warn", label) : it.g === "STALLED / QUIET" ? th.fg("bad", label) : th.dim(label));
-    } else lines.push(sessionRow(it.s, it.g, it.s.sid === v.selected, keys, statusW, { ...rowOpts, pending: pendingBySid.get(it.s.sid) ?? 0, unread: it.g === "IDLE" && v.unread?.has(it.s.sid) === true }, v.width, th));
-    sidAt.push(it.k === "row" ? it.s.sid : it.k === "fy" ? it.r.key : undefined);
+    } else if (it.k === "more") lines.push(moreRow(it.r, moreKey(it.r.parent.sid) === v.selected, widths.name ?? COLUMNS.name.width, v.width, th));
+    else {
+      // RL-62 REQ-62-25: a child's own state icon (it may be IDLE or ended under a WORKING parent).
+      const g = it.r.depth === 1 ? groupOf(it.s) : it.g;
+      lines.push(sessionRow(it.s, g, it.s.sid === v.selected, keys, statusW, { ...rowOpts, pending: pendingBySid.get(it.s.sid) ?? 0, sub: subs?.get(it.s.sid), unread: g === "IDLE" && v.unread?.has(it.s.sid) === true, tree: rowTree(it.r, v.now, th.ascii, v.width < TREE_NARROW_W) }, v.width, th));
+    }
+    sidAt.push(it.k === "row" ? it.s.sid : it.k === "fy" ? it.r.key : it.k === "more" ? moreKey(it.r.parent.sid) : undefined);
   }
   if (vp.below > 0) {
     lines.push(th.dim(`  ↓ ${vp.below} more ${vp.below === 1 ? "line" : "lines"} (j / ↓ scrolls)`));
     sidAt.push(undefined);
   }
-  const bodyRoom = v.height - chrome.length;
+  const bodyRoom = v.height - chrome.length - pane.lines.length;
   const body = lines.slice(0, Math.max(0, bodyRoom));
-  while (body.length < bodyRoom) body.push("");
-  return { lines: [...body, ...chrome].slice(0, Math.max(0, v.height)), top: vp.top, sidAt: sidAt.slice(0, body.length), order: list };
+  const bodySids = sidAt.slice(0, body.length);
+  // The pane is fixed: the empty rows of a short list go above its rule line.
+  while (body.length < bodyRoom) {
+    body.push("");
+    bodySids.push(undefined);
+  }
+  const order = treeRows(tree).flatMap((r) => (r.k === "session" ? [r.s] : []));
+  return { lines: [...body, ...pane.lines, ...chrome].slice(0, Math.max(0, v.height)), top: vp.top, sidAt: [...bodySids, ...pane.keys].slice(0, Math.max(0, v.height - chrome.length)), order };
 }
 
-/** RL-59 T4: the list's header line (the title, who needs you, offers, the aide part). */
-export function listHeadLine(v: View): string {
+/** RL-62 REQ-62-25: the `… k more` row: no icon, the text in the NAME cell after its `  └ ` prefix, dim. */
+function moreRow(r: Extract<TreeRow, { k: "more" }>, selected: boolean, nameW: number, width: number, th: Theme): string {
+  const mark = selected ? th.glyph("cursor") : " ";
+  const text = `${treePrefix(r, th.ascii, width < TREE_NARROW_W)}${moreText(r)}`;
+  const plain = cell(`${mark}   ${cell(text, Math.max(nameW, textWidth(text)))}  → shows them`, width);
+  return selected ? th.selected(plain, width) : th.dim(plain);
+}
+
+/** RL-62 REQ-62-8: the header's counters, each thing counted once (v2 M6). */
+export interface HeadCounts {
+  needs: number;
+  /** FOR YOU rows that are neither offers nor debriefs (a fold row counts its items; an overdue notice is an item). */
+  forYou: number;
+  offers: number;
+  debriefs: number;
+}
+
+/** RL-62 REQ-62-8: the counters of the list's header. */
+export function headCounts(v: Pick<View, "sessions" | "forYou" | "offers" | "debriefs">): HeadCounts {
   const needs = v.sessions.filter((s) => s.state === "needs_you").length;
-  // RL-59 T3 (v2 M6): with FOR YOU, offers are FOR YOU rows: `3 need you · 6 for you`, each counted once.
-  const fy = v.forYou !== undefined ? forYouCount(v.forYou) : undefined;
-  const second = fy !== undefined ? (fy.n ? `  ·  ${fy.n} for you${fy.older ? ` (${fy.older} older)` : ""}` : "") : v.offers ? `  ·  ${v.offers} offered to you` : "";
-  return headLine(`${v.header}${needs ? `  ·  ${needs} need you` : ""}${second}`, v.aide, v.width, v.color);
+  let forYou = 0;
+  let offers = 0;
+  let debriefRows = 0;
+  for (const r of v.forYou ?? []) {
+    if (r.kind === "offer") offers++;
+    else if (r.kind === "debrief") debriefRows++;
+    else forYou += r.older ?? 1;
+  }
+  if (v.forYou === undefined) offers = v.offers ?? 0;
+  return { needs, forYou, offers, debriefs: v.debriefs ?? debriefRows };
+}
+
+/** RL-62 REQ-62-8: the counters keep their words from this width; under it, the numbers stay and the words go. */
+export const HEAD_WORDS_MIN = 100;
+
+/**
+ * RL-62 REQ-62-8 (§3.4): the list's header line: `mesh 0.1.83 · dev01 · needs you (1) · for you (2) · offers (0) ·
+ * debriefs (4)`; under 100 columns `! 1 · for you 2 · offers 0 · debriefs 4`. A zero is dim, `needs you` above 0
+ * in the warn colour. At the right, the aide state (`v.aide`), only when the aide line is hidden (the TUI passes
+ * none while it shows). `aide N` is gone (O5).
+ */
+export function listHeadLine(v: View): string {
+  const th = themeOf(v);
+  const c = headCounts(v);
+  const words = v.width >= HEAD_WORDS_MIN;
+  const parts: [string, number][] = [
+    [words ? `needs you (${c.needs})` : `! ${c.needs}`, c.needs],
+    [words ? `for you (${c.forYou})` : `for you ${c.forYou}`, c.forYou],
+    [words ? `offers (${c.offers})` : `offers ${c.offers}`, c.offers],
+    [words ? `debriefs (${c.debriefs})` : `debriefs ${c.debriefs}`, c.debriefs],
+  ];
+  const plainLeft = [v.header, ...parts.map(([t]) => t)].join(" · ");
+  const right = v.aide?.text ?? "";
+  const leftW = guardWidth(plainLeft);
+  if (leftW > v.width) return th.bold(guardFit(plainLeft, v.width));
+  const sep = th.dim(" · ");
+  const left = [th.bold(v.header), ...parts.map(([t, n], i) => (n === 0 ? th.dim(t) : i === 0 ? th.fg("warn", t) : t))].join(sep);
+  const gap = v.width - leftW - guardWidth(right);
+  if (!right || gap < 2) return left;
+  return `${left}${" ".repeat(gap)}${v.aide?.dim ? th.dim(right) : right}`;
 }
 
 /**
@@ -533,14 +825,14 @@ export function listChrome(v: View): string[] {
   const th = themeOf(v);
   const footer: string[] = [];
   if (v.input) footer.push(th.bold(promptLine(v.input.label, v.input.value, v.width)));
-  else if (v.confirm) footer.push(th.bold(fit(v.confirm, v.width)));
-  // Cut to the width: a wrapped hint line scrolls the title off the screen.
-  else footer.push(th.dim(v.hints !== undefined ? fit(v.hints, v.width).trimEnd() : hintLine(listHints(v), v.width)));
+  else if (v.confirm) footer.push(th.bold(guardFit(fit(v.confirm, v.width), v.width)));
+  // Cut to the width: a wrapped hint line scrolls the title off the screen (RL-62 REQ-62-35: ambiguous glyphs as 2).
+  else footer.push(th.dim(v.hints !== undefined ? guardFit(fit(v.hints, v.width).trimEnd(), v.width) : hintLine(listHints(v), v.width)));
   // RL-59 T3: with FOR YOU, an undelivered message is a FOR YOU row instead of this line.
   const failedDeliveries = v.forYou !== undefined ? [] : v.messages.filter((m) => messageStage(m) === "failed delivery");
   if (failedDeliveries.length) footer.push(th.fg("bad", fit(`${failedDeliveries.length} message(s) could not be delivered: ${failedDeliveries.map((m) => m.error ?? "?").slice(0, 2).join("; ")}`, v.width)));
-  if (v.status) footer.push(fit(v.status, v.width));
-  return [...noticeSlot(v), ...(v.aideLine !== undefined ? [v.aideLine] : []), ...footer];
+  if (v.status) footer.push(guardFit(fit(v.status, v.width), v.width));
+  return [...noticeSlot(v).map((l) => guardFit(l, v.width)), ...(v.aideLine !== undefined ? [guardFit(v.aideLine, v.width)] : []), ...footer];
 }
 
 /** RL-59 T1: one session row: cursor mark, state icon, cells; metadata dim, CTX coloured; the selected row tinted. */
@@ -550,7 +842,7 @@ function sessionRow(
   selected: boolean,
   keys: readonly ColumnKey[],
   statusW: number,
-  o: { now: number; pending: number; home?: string | undefined; ctx: "percent" | "tokens"; ctxWindow?: Readonly<Record<string, number>> | undefined; unread?: boolean; widths?: ColumnWidths | undefined },
+  o: { now: number; pending: number; home?: string | undefined; ctx: "percent" | "tokens"; ctxWindow?: Readonly<Record<string, number>> | undefined; unread?: boolean; widths?: ColumnWidths | undefined; sub?: number | undefined; tree?: RowTree | undefined },
   width: number,
   th: Theme,
 ): string {
@@ -666,7 +958,9 @@ export function noticeText(c: NoticeCase, n: NoticeInput, width: number): string
 export function updateNotice(n: NoticeInput, width: number, color: boolean): string | undefined {
   const c = noticeCase(n);
   if (!c) return undefined;
-  const text = noticeText(c, n, width);
+  // RL-62 REQ-62-35: `▲` counts 2 where ambiguous glyphs are wide.
+  const raw = noticeText(c, n, width);
+  const text = clip(raw, width - (guardWidth(raw) - textWidth(raw)));
   if (!text || !color) return text || undefined;
   const code = c.kind === "held" ? C.dim : c.kind === "manual" ? C.green : `${C.green}${C.bold}`;
   return `${code}${text}${C.reset}`;
@@ -689,7 +983,9 @@ export function claudeNotice(outdated: number, installed: string | undefined, wi
   if (outdated < 1) return undefined;
   const full = width >= NOTICE_FULL_WIDTH;
   const who = outdated === 1 ? "1 session runs" : `${outdated} sessions run`;
-  const text = clip(full ? `▲ ${who} an older Claude Code${installed ? ` (${installed} is installed)` : ""}: U restarts the selected one` : `▲ ${outdated} on an older Claude · U upgrade`, width);
+  const long = full ? `▲ ${who} an older Claude Code${installed ? ` (${installed} is installed)` : ""}: U restarts the selected one` : `▲ ${outdated} on an older Claude · U upgrade`;
+  // RL-62 REQ-62-35: `▲` counts 2 where ambiguous glyphs are wide.
+  const text = clip(long, width - (guardWidth(long) - textWidth(long)));
   if (!text) return undefined;
   return color ? `${C.green}${text}${C.reset}` : text;
 }
@@ -701,12 +997,14 @@ interface Notices {
   login?: string | undefined;
   aideNotice?: string | undefined;
   claudeNotice?: string | undefined;
+  /** RL-62 REQ-62-32: the tmux escape-time notice (shown for 20 s). */
+  tmuxNotice?: string | undefined;
 }
 
-/** The notices a view shows, login first, then update, then the older-Claude one, then the aide's: none under NOTICE_MIN_HEIGHT rows. */
+/** The notices a view shows, login first, then update, then the older-Claude one, then the aide's, then tmux's: none under NOTICE_MIN_HEIGHT rows. */
 function noticeLines(v: Notices): string[] {
   if (v.height < NOTICE_MIN_HEIGHT) return [];
-  return [v.login, v.notice, v.claudeNotice, v.aideNotice].filter((l): l is string => !!l);
+  return [v.login, v.notice, v.claudeNotice, v.aideNotice, v.tmuxNotice].filter((l): l is string => !!l);
 }
 
 /** The lines between a list and its hints: the notices, or one empty line. */
@@ -797,7 +1095,9 @@ export function loginText(c: LoginCase, width: number, key = true): string {
 export function loginNotice(n: LoginInput, width: number, color: boolean, key = true): string | undefined {
   const c = loginCase(n);
   if (!c) return undefined;
-  const text = loginText(c, width, key);
+  // RL-62 REQ-62-35: `▲` counts 2 where ambiguous glyphs are wide.
+  const raw = loginText(c, width, key);
+  const text = raw && clip(raw, width - (guardWidth(raw) - textWidth(raw)));
   if (!text || !color) return text || undefined;
   return `${c.kind === "pending" ? C.yellow : `${C.yellow}${C.bold}`}${text}${C.reset}`;
 }
@@ -985,15 +1285,6 @@ export function renderPulses(
 // ---------------------------------------------------------------------------------------------
 // RL-45: the aide (docs/specs/RL-45.md REQ-TU-3, REQ-TU-4, REQ-TU-7, REQ-TU-8)
 
-/** The header line: bold, with the aide part after it (dim when `aide.dim`); cut to the width. */
-function headLine(text: string, aide: { text: string; dim: boolean } | undefined, width: number, color: boolean): string {
-  const part = aide ? ` · ${aide.text}` : "";
-  const line = fit(text + part, width);
-  if (!color) return line;
-  if (!aide?.dim || textWidth(text + part) > width) return `${C.bold}${line}${C.reset}`;
-  return `${C.bold}${text}${C.reset}${C.dim}${part}${C.reset}${line.slice(text.length + part.length)}`;
-}
-
 /**
  * REQ-TU-4: the header of a panel with the aide part (dim when `aide.dim` and `color`). With no aide
  * part the header is as before RL-45. `width` cuts the line (the aide panel); the dim form is used
@@ -1059,11 +1350,14 @@ export function wrapText(text: string, width: number): string[] {
   return out;
 }
 
-/** REQ-TU-4: the aide part of every header: a running turn, else `down`, else the open proposals. */
+/**
+ * REQ-TU-4, RL-62 REQ-62-8: the aide part of a header: a running turn, else the aide's state (`aide stopped`,
+ * `aide down`, `aide off`, …); dim unless it is down. `aide N` (open proposals) is gone (O5): FOR YOU shows them.
+ * The list's header shows it only while the aide line is hidden.
+ */
 export function aideHeaderPart(a: AideView, now: number): { text: string; dim: boolean } {
-  if (a.turn) return { text: `aide: working ${Math.max(0, Math.floor((now - a.turn.startedAt) / 1000))}s`, dim: false };
-  if (a.state === "down") return { text: "aide down", dim: false };
-  return { text: `aide ${a.openProposals}`, dim: a.openProposals === 0 };
+  if (a.turn) return { text: `aide working ${Math.max(0, Math.floor((now - a.turn.startedAt) / 1000))}s`, dim: false };
+  return { text: `aide ${a.state}`, dim: a.state !== "down" };
 }
 
 /** REQ-TU-4: the notice when the aide answered and its panel is closed. */

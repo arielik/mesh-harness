@@ -18,20 +18,25 @@ interface Frame {
 
 /** The sections of the `?` overlay: a label and its lines (each wrapped under the label). */
 export const KEY_SECTIONS: readonly (readonly [string, readonly string[]])[] = [
-  ["MOVE", ["↑↓ j k move · / find (name, repo, step, label) · Esc or ← clears the find", "i next thing that waits on you: a session that needs you, then FOR YOU, then an unread ✓ (again: the one after)", "o the first offer in FOR YOU", 'mouse, with "mouse": "on" in tui.json: click selects, click again jumps, wheel scrolls']],
-  ["SESSION", ["⏎ jump (headless run: watch) · s say · a autopilot nudge·chain·off · L labels", "n take the next ready step · U restart on the installed Claude · x kill (Ctrl+Z only)", "✓ turn ended since you looked · z mark this row read · Z mark every row read"]],
+  ["MOVE", ["↑↓ j k move · / find (name, repo, step, label) · Esc or ← clears the find", "i next thing that waits on you: a session that needs you, then FOR YOU, then the debriefs, then an unread ✓ (again: the one after)", "o the first offer in FOR YOU (the header counts offers)", 'mouse, with "mouse": "on" in tui.json: click selects, click again jumps, wheel scrolls']],
+  ["SESSION", ["⏎ jump (headless run: watch; ended: how to resume) · s say · a autopilot nudge·chain·off · L labels", "n take the next ready step · U restart on the installed Claude · x kill (Ctrl+Z only)", "✓ turn ended since you looked · z mark this row read · Z mark every row read"]],
+  ["SUB-SESSIONS", ["→ unfolds a parent · ← folds it (on a child: goes to its parent)", "⏎ on a child jumps to its pane (a claude -p child runs in its parent's pane)"]],
+  ["DEBRIEFS", ["b next debrief · ⏎ opens one · inside it, y starts it (mesh debrief <step>) · z snoozes one for 1 h", "i visits debriefs too; mesh jump --next does not"]],
   ["FOR YOU", ["⏎ or Space opens an item in place (Detail: marks it open); no key decides on a closed row", "inside it: y does what it says (approve plan vN, pass the gate, resume, accept, confirm, keep) · d declines or rejects (a gate: shows the mesh step reject command) · s answers a question · v the full text · Esc ← q close", "on a failed, parked or paused step: x closes it as overridden (asks a reason; Esc cancels; mesh step resume undoes it)", "z snoozes a closed item for 1 h (this TUI only) · items older than the For you age (c) fold into one last row: ⏎ on it shows them"]],
   ["AIDE", ["t ask the aide · T the aide's turns, notes and proposals", "t turns the aide line into the prompt: ⏎ sends, Esc or ← back, ↑ your last question"]],
   ["PANELS", ["g goals · p pulses · m machines · O offers and debriefs · N new session · each key again goes back"]],
-  ["OTHER", ["c settings (columns, ctx, layout, aide, bell, for you age) · r refresh", "w next layout (list → band → detail) for this run; ⏎ on Layout in c saves it", "Ctrl+R upgrade or reload (when ▲ offers it) · l log in (when asked) · q quit"]],
+  ["OTHER", ["c settings (columns, ctx, layout, aide, bell, for you age, preview, debriefs, sub-sessions) · r refresh", "w next layout (list → band → detail) for this run; ⏎ on Layout in c saves it", "Ctrl+R upgrade or reload (when ▲ offers it) · l log in (when asked) · q quit"]],
   ["PROMPTS", ["⏎ sends · Esc or Ctrl+C cancels · a confirm line: the key it names, any other key cancels"]],
 ];
 
 export const KEYS_CLOSE = "? q Esc or ← closes";
 
+/** The label column of the `?` overlay (`SUB-SESSIONS` and a space). */
+const KEY_LABEL_W = 14;
+
 /** The `?` overlay's text lines (before the scroll), at a width. */
 export function keyLines(width: number): string[] {
-  const labelW = 12;
+  const labelW = KEY_LABEL_W;
   const out: string[] = [];
   for (const [label, rows] of KEY_SECTIONS) {
     let first = true;
@@ -58,24 +63,26 @@ export function renderKeys(v: Frame & { top?: number | undefined }): string[] {
   const body = keyLines(v.width);
   const top = Math.min(Math.max(0, v.top ?? 0), Math.max(0, body.length - room));
   const shown = body.slice(top, top + room).map((l) => {
-    const label = l.slice(0, 12);
-    return label.trim() ? `${th.fg("accent", label)}${fit(l.slice(12))}` : fit(l);
+    const label = l.slice(0, KEY_LABEL_W);
+    return label.trim() ? `${th.fg("accent", label)}${cell(l.slice(KEY_LABEL_W), v.width - KEY_LABEL_W).trimEnd()}` : fit(l);
   });
   if (top + room < body.length && shown.length) shown[shown.length - 1] = th.dim(fit("  ↓ more (j / ↓)"));
   while (shown.length < room) shown.push("");
   return [...head, ...shown, ...footer].slice(0, Math.max(0, v.height));
 }
 
-const LABELS: Record<SettingRow, string> = { columns: "Columns", ctx: "CTX", layout: "Layout", aide: "Aide", bell: "Bell", forYouAge: "For you" };
+const LABELS: Record<SettingRow, string> = { columns: "Columns", ctx: "CTX", layout: "Layout", aide: "Aide", bell: "Bell", forYouAge: "For you", preview: "Preview", debriefs: "Debriefs", subSessions: "Sub-sessions" };
+/** The label column of the `c` panel: the longest label and a space. */
+const LABEL_W = Math.max(...Object.values(LABELS).map((l) => l.length)) + 1;
 
-/** RL-59 T1: the `c` panel: six settings (RL-60: For you), the cursor on one, then the file-only keys. Exactly `height` lines. */
+/** RL-59 T1: the `c` panel: nine settings (RL-60: For you; RL-62: Preview, Debriefs, Sub-sessions), the cursor on one, then the file-only keys. Exactly `height` lines. */
 export function renderSettings(p: SettingsPanel, s: TuiSettings, v: Frame & { layoutNote?: string | undefined }): string[] {
   const th = themeOf(v);
   const fit = (t: string) => cell(t, v.width);
   const head = [th.bold(fit(v.header).trimEnd()), "", th.bold("SETTINGS")];
   const rows = SETTING_ROWS.map((row, i) => {
     const value = settingValue(s, row);
-    const line = fit(`${i === p.cursor ? th.glyph("cursor") : " "} ${LABELS[row].padEnd(9)}${cell(value, 32)}  ${SETTING_ABOUT[row]}`);
+    const line = fit(`${i === p.cursor ? th.glyph("cursor") : " "} ${LABELS[row].padEnd(LABEL_W)}${cell(value, 32)}  ${SETTING_ABOUT[row]}`);
     return i === p.cursor ? th.selected(line, v.width) : line;
   });
   const windows = Object.entries(s.ctxWindow);

@@ -197,6 +197,82 @@ describe("time rules", () => {
   });
 });
 
+describe("RL-62 REQ-62-30: CTX per transcript", () => {
+  const T1 = "/h/.claude/projects/-work-repo/c1.jsonl";
+  const T2 = "/h/.claude/projects/-work-repo/c2.jsonl";
+
+  it("keeps the last value while the path is unchanged and a read finds no usage record", () => {
+    let sessions = run([hook("SessionStart", 0, { transcriptPath: T1 })]);
+    sessions = applyTranscriptMtime(sessions, "sid-1", 10, { tokens: 52_000, path: T1 }).sessions;
+    expect(only(sessions)).toMatchObject({ ctxTokens: 52_000, ctxPath: T1 });
+    const r = applyTranscriptMtime(sessions, "sid-1", 20, { tokens: undefined, path: T1 });
+    expect(only(r.sessions)).toMatchObject({ ctxTokens: 52_000, ctxPath: T1, transcriptMtime: 20 });
+    // Nothing changed: no commit.
+    expect(applyTranscriptMtime(r.sessions, "sid-1", 20, { tokens: undefined, path: T1 }).changed).toEqual([]);
+  });
+
+  it("resets on a read from another path, and on a read with no path", () => {
+    let sessions = run([hook("SessionStart", 0, { transcriptPath: T1 })]);
+    sessions = applyTranscriptMtime(sessions, "sid-1", 10, { tokens: 52_000, path: T1 }).sessions;
+    const other = only(applyTranscriptMtime(sessions, "sid-1", 20, { tokens: undefined, path: T2 }).sessions);
+    expect(other.ctxTokens).toBeUndefined();
+    expect(other.ctxPath).toBeUndefined();
+    expect(only(applyTranscriptMtime(sessions, "sid-1", 20, { tokens: undefined }).sessions).ctxTokens).toBeUndefined();
+    // A value from a new path replaces both.
+    expect(only(applyTranscriptMtime(sessions, "sid-1", 20, { tokens: 3000, path: T2 }).sessions)).toMatchObject({ ctxTokens: 3000, ctxPath: T2 });
+  });
+
+  it("an mtime alone keeps the value", () => {
+    let sessions = run([hook("SessionStart", 0, { transcriptPath: T1 })]);
+    sessions = applyTranscriptMtime(sessions, "sid-1", 10, { tokens: 52_000, path: T1 }).sessions;
+    expect(only(applyTranscriptMtime(sessions, "sid-1", 30).sessions)).toMatchObject({ ctxTokens: 52_000, transcriptMtime: 30 });
+  });
+
+  it("/clear: a SessionStart with source clear and a new transcript resets to —", () => {
+    let sessions = run([hook("SessionStart", 0, { transcriptPath: T1 })]);
+    sessions = applyTranscriptMtime(sessions, "sid-1", 10, { tokens: 52_000, path: T1 }).sessions;
+    sessions = applyHook(sessions, hook("SessionEnd", 20, { reason: "clear" }), ctx(20)).sessions;
+    expect(only(sessions).ctxTokens).toBe(52_000);
+    sessions = applyHook(sessions, hook("SessionStart", 21, { claudeSessionId: "c2", source: "clear", transcriptPath: T2 }), ctx(21)).sessions;
+    const s = only(sessions);
+    expect(s.sid).toBe("sid-1");
+    expect(s.ctxTokens).toBeUndefined();
+    expect(s.ctxPath).toBeUndefined();
+    // The new transcript has no assistant turn yet: still —.
+    expect(only(applyTranscriptMtime(sessions, "sid-1", 30, { tokens: undefined, path: T2 }).sessions).ctxTokens).toBeUndefined();
+  });
+
+  it("review r1 S-1: a late SessionEnd of /clear does not take the old transcript back", () => {
+    let sessions = run([hook("SessionStart", 0, { transcriptPath: T1 })]);
+    sessions = applyTranscriptMtime(sessions, "sid-1", 10, { tokens: 52_000, path: T1 }).sessions;
+    sessions = applyHook(sessions, hook("SessionStart", 21, { claudeSessionId: "c2", source: "clear", transcriptPath: T2 }), ctx(21)).sessions;
+    // The old conversation's SessionEnd arrives after the new one's SessionStart (async hooks).
+    sessions = applyHook(sessions, hook("SessionEnd", 22, { reason: "clear", transcriptPath: T1 }), ctx(22)).sessions;
+    const s = only(sessions);
+    expect(s.transcriptPath).toBe(T2);
+    expect(s.ctxTokens).toBeUndefined();
+    // In order, the SessionEnd before the SessionStart also leaves the new path in place.
+    let inOrder = run([hook("SessionStart", 0, { transcriptPath: T1 })]);
+    inOrder = applyHook(inOrder, hook("SessionEnd", 20, { reason: "clear", transcriptPath: T1 }), ctx(20)).sessions;
+    inOrder = applyHook(inOrder, hook("SessionStart", 21, { claudeSessionId: "c2", source: "clear", transcriptPath: T2 }), ctx(21)).sessions;
+    expect(only(inOrder).transcriptPath).toBe(T2);
+  });
+
+  it("a SessionStart with source clear resets even on the same path; a resume does not", () => {
+    let sessions = run([hook("SessionStart", 0, { transcriptPath: T1 })]);
+    sessions = applyTranscriptMtime(sessions, "sid-1", 10, { tokens: 52_000, path: T1 }).sessions;
+    expect(only(applyHook(sessions, hook("SessionStart", 20, { source: "resume", transcriptPath: T1 }), ctx(20)).sessions).ctxTokens).toBe(52_000);
+    expect(only(applyHook(sessions, hook("SessionStart", 20, { source: "clear", transcriptPath: T1 }), ctx(20)).sessions).ctxTokens).toBeUndefined();
+  });
+
+  it("a hook naming a new transcript path resets a value read from the old one", () => {
+    let sessions = run([hook("SessionStart", 0, { transcriptPath: T1 })]);
+    sessions = applyTranscriptMtime(sessions, "sid-1", 10, { tokens: 52_000, path: T1 }).sessions;
+    expect(only(applyHook(sessions, hook("Stop", 20, { transcriptPath: T1 }), ctx(20)).sessions).ctxTokens).toBe(52_000);
+    expect(only(applyHook(sessions, hook("Stop", 20, { transcriptPath: T2 }), ctx(20)).sessions).ctxTokens).toBeUndefined();
+  });
+});
+
 describe("running shells", () => {
   it("a turn that ends with a command still running stays working", () => {
     const s = only(run([hook("UserPromptSubmit", 1), hook("Stop", 2, { shells: 1, lastAssistantMessage: "Build started." })]));

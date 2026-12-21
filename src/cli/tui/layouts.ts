@@ -12,12 +12,15 @@
  * Pure, except the two pollers at the end (preview, activity), which call the functions they are given.
  */
 import type { ActivityFeedView, ActivityItem, PreviewView } from "../../protocol/views.ts";
-import { messageStage } from "../../core/index.ts";
+import { messageStage, sessionLabel } from "../../core/index.ts";
 import type { Message, Session } from "../../protocol/index.ts";
-import { cell, claudeCell, ctxPercent, ctxWindowOf, textWidth, tokens } from "./columns.ts";
-import { age, cleanLine, detail, forYouCount, forYouLine, forYouView, groupOf, listChrome, listHeadLine, renderList, since, themeOf, tildePath, wrapText, type ForYouRow, type ListFrame, type View } from "./render.ts";
+import { cell, claudeCell, ctxPercent, ctxWindowOf, tokens } from "./columns.ts";
+import { age, cleanLine, detail, forYouCount, MORE_KEY, tasksNote, forYouLine, forYouNameWidth, forYouView, groupOf, listChrome, listHeadLine, renderList, resumeLine, ruleLine, since, themeOf, tildePath, wrapText, type ForYouRow, type HintContext, type ListFrame, type View } from "./render.ts";
+import { whoOf } from "./text.ts";
+import { debriefFacts, paneCap, PANE_FULL_MIN, type DebriefItem } from "./debriefs.ts";
+import { parentsOf } from "./tree.ts";
 
-export { forYouLine, forYouView, type ForYouRow };
+export { forYouLine, forYouView, ruleLine, type ForYouRow };
 import type { Region } from "./screen.ts";
 import type { Layout } from "./settings.ts";
 import type { IconName, Theme } from "./theme.ts";
@@ -69,6 +72,18 @@ export interface LayoutInput {
   preview?: PreviewState | undefined;
   /** The installed Claude Code version, for the detail's CLAUDE line. */
   installed?: string | undefined;
+  /** RL-62 REQ-62-10: the `preview` setting is `on` (default off: no preview region, so no preview read). */
+  previewOn?: boolean | undefined;
+}
+
+/** RL-62 REQ-62-18: a row of the DEBRIEFS pane (a FOR YOU item whose source is a debrief). */
+export function isDebriefItem(r: ForYouRow): r is DebriefItem {
+  return r.kind === "debrief" && "src" in r && (r as { src?: { type?: string } }).src?.type === "debrief";
+}
+
+/** RL-62 REQ-62-11: a session whose pane can be previewed: live, with a pane of its own (not ended, not headless). */
+export function previewable(s: Session): boolean {
+  return s.state !== "ended" && s.pane !== undefined && s.pane !== "";
 }
 
 export interface LayoutFrame extends ListFrame {
@@ -83,23 +98,6 @@ export interface LayoutFrame extends ListFrame {
 /** The panel's label column. */
 const LABEL_W = 15;
 
-/** A rule line of exactly `width` columns: `─ left ───── right ─`. */
-export function ruleLine(left: string, right: string, width: number, th: Theme): string {
-  const r = th.glyph("rule");
-  const l = left ? `${r} ${left} ` : "";
-  const rt = right ? ` ${right} ${r}` : "";
-  const lw = textWidth(l);
-  const rw = textWidth(rt);
-  if (lw + rw + 1 > width) {
-    // The right part goes first, then the left is cut.
-    if (lw + 1 > width) return th.fg("rule", cell(l, width));
-    const fill = width - lw;
-    return `${th.fg("rule", r)}${th.bold(l.slice(r.length))}${th.fg("rule", r.repeat(Math.max(0, fill)))}`;
-  }
-  const fill = width - lw - rw;
-  return `${l ? th.fg("rule", r) + th.bold(l.slice(r.length)) : ""}${th.fg("rule", r.repeat(fill))}${rt ? th.dim(rt.slice(0, -r.length)) + th.fg("rule", r) : ""}`;
-}
-
 /** RL-59 T4: the band (v2 Option 2): FOR YOU, at most a third of the height, then the SESSIONS rule. */
 export function bandLines(v: View, rows: readonly ForYouRow[], sessions: number, th: Theme): string[] {
   // RL-59 T3: an open item's lines show under its row; the band grows by them.
@@ -109,14 +107,16 @@ export function bandLines(v: View, rows: readonly ForYouRow[], sessions: number,
   if (rows.length === 0) out.push(ruleLine("FOR YOU · nothing waits on you", "", v.width, th));
   else {
     const c = forYouCount(rows);
-    out.push(ruleLine(`FOR YOU ${c.n}${c.older ? ` (${c.older} older)` : ""} · pinned`, "⏎ opens · decide inside", v.width, th));
+    // RL-62 REQ-62-3: no `⏎ opens · decide inside` at the right; the hint line names ⏎ on an item.
+    const offers = rows.filter((r) => r.kind === "offer").length;
+    out.push(ruleLine(`FOR YOU ${c.n}${c.older ? ` (${c.older} older)` : ""}${offers ? ` · ${offers} ${offers === 1 ? "offer" : "offers"}` : ""} · pinned`, "", v.width, th));
     const room = cap - 1 - open.length;
     const shown = rows.length > room ? Math.max(0, room - 1) : rows.length;
     // The selected row stays in the band when the band is cut.
     const sel = rows.findIndex((r) => r.key === v.selected);
     const first = sel >= shown ? sel - shown + 1 : 0;
     for (const r of rows.slice(first, first + shown)) {
-      out.push(forYouLine(r, r.key === v.selected, v, th));
+      out.push(forYouLine(r, r.key === v.selected, v, th, forYouNameWidth(rows)));
       if (r.key === v.openKey && r.key === v.selected) for (const l of open) out.push(cell(l, v.width).trimEnd());
     }
     if (rows.length > shown && room > 0) out.push(th.dim(cell(`  … ${rows.length - shown} more`, v.width).trimEnd()));
@@ -210,12 +210,62 @@ export interface DetailContext {
   installed?: string | undefined;
   home?: string | undefined;
   ctxWindow?: Readonly<Record<string, number>> | undefined;
+  /** RL-62 REQ-62-28: every session (the PARENT and SUB-AGENTS facts look up the parent and the children). */
+  sessions?: readonly Session[] | undefined;
+}
+
+/** RL-62 REQ-62-28: how the daemon linked a child to its parent, as the PARENT fact says it. */
+const VIA_TEXT: Record<NonNullable<Session["parentVia"]>, string> = {
+  ppid: "linked by the process tree",
+  environ: "linked by its environment",
+  transcript: "linked by its transcript",
+  "environ-unverified": "linked by its environment, unverified (the process tree does not confirm it)",
+  "transcript-unverified": "linked by its transcript, unverified (the process tree does not confirm it)",
+};
+
+/** The start of the local day of `now`. */
+function dayStart(now: number): number {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+/**
+ * RL-62 REQ-62-28 (§3.7, M4): the tree facts of a session. A child: PARENT, its parent's name, `(ended)` when it
+ * ended, and the signal that linked it (`unverified` when so). A parent: SUB-AGENTS, its running child sessions by
+ * name (`(claude -p)` when all are print runs), its running Task subagents, and the child sessions it started
+ * today. No PANE fact: a child keeps the pane it records (owner decision 2026-12-21, O9 withdrawn).
+ */
+export function treeFacts(s: Session, sessions: readonly Session[], now: number): [string, string][] {
+  const out: [string, string][] = [];
+  const parents = parentsOf(sessions);
+  const p = parents.get(s.sid);
+  if (s.parent !== undefined && s.parent !== s.sid) {
+    const name = p ? sessionLabel(p) : `${s.parent.slice(0, 8)} (not listed)`;
+    out.push(["PARENT", [`${name}${p?.state === "ended" ? " (ended)" : ""}`, s.parentVia ? VIA_TEXT[s.parentVia] : ""].filter(Boolean).join(" · ")]);
+  }
+  const kids = sessions.filter((c) => parents.get(c.sid)?.sid === s.sid);
+  const running = kids.filter((c) => c.state !== "ended");
+  const tasks = tasksNote(s).replace(/^ · /, "");
+  if (kids.length === 0 && !tasks) return out;
+  const parts: string[] = [];
+  if (kids.length) {
+    const names = running.map((c) => whoOf(c)).join(", ");
+    const print = running.length > 0 && running.every((c) => c.kind === "print") ? " (claude -p)" : "";
+    parts.push(running.length ? `${running.length} running: ${names}${print}` : "none running");
+  }
+  if (tasks) parts.push(tasks);
+  if (kids.length) parts.push(`today: ${kids.filter((c) => c.startedAt >= dayStart(now)).length}`);
+  out.push(["SUB-AGENTS", parts.join(" · ")]);
+  return out;
 }
 
 /** The labelled facts of a session (label, text): what it waits for, its last message, step, goal, messages, context, run, Claude. */
 export function sessionFacts(s: Session, c: DetailContext, short = false): [string, string][] {
   const g = groupOf(s);
   const out: [string, string][] = [[`${g === "STALLED / QUIET" ? "QUIET" : g} ${age(since(s, c.now))}`, detail(s, c.now)]];
+  // RL-62 REQ-62-28: PARENT (a child) or SUB-AGENTS (a parent), right under the state.
+  if (c.sessions) out.push(...treeFacts(s, c.sessions, c.now));
   if (s.lastMessage) out.push(["LAST", `"${cleanLine(s.lastMessage)}"`]);
   if (s.step) {
     out.push(["STEP", `${s.step}${s.asked ? " · asked a question (mesh_ask)" : ""}${s.escalated ? " · escalated to you" : ""}`]);
@@ -233,14 +283,28 @@ export function sessionFacts(s: Session, c: DetailContext, short = false): [stri
   const run = [s.model?.replace(/^claude-/, ""), s.effort && `effort ${s.effort}`, s.permissionMode && `mode ${s.permissionMode}`, `${s.turns} turns`, `up ${age(c.now - s.startedAt)}`, short && `context ${context}`].filter(Boolean);
   out.push(["RUN", run.join(" · ")]);
   const version = s.claudeVersion ? (s.claudeOutdated ? `${claudeCell(s)} (${c.installed ?? "a newer one"} installed: U restarts it)` : `${s.claudeVersion}${c.installed && c.installed === s.claudeVersion ? " (latest)" : ""}`) : "version unknown";
-  const rc = s.state === "ended" || s.remoteControl === undefined ? "unknown" : s.remoteControl ? "on" : "off";
-  out.push(["CLAUDE", `${version} · Remote Control ${rc} · autopilot ${s.autopilot ?? "nudge"}, ${s.nudges ?? 0} sent`]);
+  // RL-62 REQ-62-34 (O7): an ended session has no Remote Control and no autopilot to speak of.
+  if (s.state === "ended") out.push(["CLAUDE", version]);
+  else {
+    const rc = s.remoteControl === undefined ? "unknown" : s.remoteControl ? "on" : "off";
+    out.push(["CLAUDE", `${version} · Remote Control ${rc} · autopilot ${s.autopilot ?? "nudge"}, ${s.nudges ?? 0} sent`]);
+  }
   return out;
 }
 
-/** The keys that act on the selected session (the panel takes none: it names them). */
-function sessionKeys(s: Session): string {
-  return ["⏎ jump", "s say", "a autopilot", "L labels", "n next step", s.suspended ? "x kill" : "", s.claudeOutdated ? "U restart" : ""].filter(Boolean).join(" · ");
+/**
+ * RL-62 REQ-62-5, REQ-62-34: the KEYS fact of the selected session: the keys of its hint line that act on the row (the
+ * panel takes none: it names them). An ended session: how to resume it (`⏎` puts that in the status, never jumps).
+ */
+export function sessionKeys(s: Session, row: HintContext | undefined, home?: string): string {
+  if (s.state === "ended" || row === "ended") return `⏎ shows how to resume · ${resumeLine(s, home)}`;
+  const keys =
+    row === "child"
+      ? ["⏎ jump to its parent"]
+      : row === "child-loose"
+        ? ["⏎ jump"]
+        : ["⏎ jump", row === "parent-open" ? "← fold" : row === "parent-folded" ? "→ unfold" : "", "s say"];
+  return [...keys, s.suspended ? "x kill" : "", s.claudeOutdated ? "U restart" : ""].filter(Boolean).join(" · ");
 }
 
 /** A labelled fact as lines at a width: the label dim, the text wrapped under itself (at most `max` lines). */
@@ -256,6 +320,11 @@ function factLines(label: string, text: string, width: number, max: number, th: 
 
 /** The panel lines of the row under the cursor (a session, a FOR YOU item, or nothing). */
 export function detailBody(v: View, item: ForYouRow | undefined, s: Session | undefined, c: DetailContext, width: number, bottom: boolean, th: Theme): string[] {
+  // RL-62 REQ-62-18: a debrief shows its facts (FROM, ABOUT, ITEMS, WORST, WAITING, KEYS), opened or not (M3).
+  if (item && isDebriefItem(item)) {
+    const facts = debriefFacts(item, c.now, v.openKey === item.key);
+    return facts.flatMap(([label, text]) => factLines(label, text, width, bottom ? 1 : 2, th));
+  }
   if (item) {
     // RL-59 T3: an open item shows its lines (full text and the keys it offers).
     if (v.openKey === item.key && v.openLines?.length) return v.openLines.map((l) => cell(l, width).trimEnd());
@@ -264,13 +333,18 @@ export function detailBody(v: View, item: ForYouRow | undefined, s: Session | un
     if (item.at !== undefined) lines.push(th.dim(`  waiting ${age(Math.max(0, c.now - item.at))} · ⏎ opens it`));
     return lines;
   }
+  // RL-62 REQ-62-25: the `… k more` row of a parent's children.
+  if (!s && v.selected?.startsWith(MORE_KEY)) {
+    const p = v.sessions.find((x) => x.sid === v.selected?.slice(MORE_KEY.length));
+    return [th.dim(cell(`  more sub-sessions of ${p ? sessionLabel(p) : "its parent"} · → shows them all · ← folds them`, width).trimEnd())];
+  }
   if (!s) return [th.dim(v.sessions.length ? "  no row selected" : "  no session yet")];
   const out: string[] = [];
   for (const [label, text] of sessionFacts(s, c, bottom)) {
     const pct = label === "CONTEXT" ? ctxPercent(s, c.ctxWindow) : undefined;
     out.push(...factLines(label, text, width, label === "LAST" ? (bottom ? 2 : 4) : label === "MESSAGES" && !bottom ? 3 : bottom ? 1 : 2, th, pct));
   }
-  if (!bottom) out.push(...factLines("KEYS", sessionKeys(s), width, 2, th));
+  if (!bottom) out.push(...factLines("KEYS", sessionKeys(s, v.row, v.home), width, 2, th));
   return out;
 }
 
@@ -340,7 +414,7 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
     const listRow = 1 + band.length;
     const listH = chromeRow - listRow;
     if (listH < 3) return asList();
-    const f = renderList({ ...v, bare: true, height: listH, forYou: undefined });
+    const f = renderList({ ...v, bare: true, height: listH, forYou: undefined, paneCap: paneCap(H), paneShort: H < PANE_FULL_MIN });
     return {
       ...f,
       sidAt: placeSids(f.sidAt, listRow, H),
@@ -350,11 +424,15 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
     };
   }
 
-  // Detail: the row under the cursor in full.
-  const item = inp.forYou.find((r) => r.key === v.selected);
+  // Detail: the row under the cursor in full (RL-62: a FOR YOU item, a debrief of the pane, or a session).
+  const item = inp.forYou.find((r) => r.key === v.selected) ?? v.debriefRows?.find((r) => r.key === v.selected);
   const s = item ? undefined : v.sessions.find((x) => x.sid === v.selected);
-  const c: DetailContext = { now: v.now, messages: v.messages, installed: inp.installed, home: v.home, ctxWindow: v.ctxWindow };
-  const title = item ? { left: item.title ?? `${forYouView(item).name} · ${cleanLine(forYouView(item).text)}`, right: v.openKey === item.key ? "open" : "" } : s ? sessionTitle(s, v.home) : { left: "DETAIL", right: "" };
+  const c: DetailContext = { now: v.now, messages: v.messages, installed: inp.installed, home: v.home, ctxWindow: v.ctxWindow, sessions: v.sessions };
+  const title = item
+    ? { left: item.title ?? `${forYouView(item).name} · ${cleanLine(forYouView(item).text)}`, right: isDebriefItem(item) ? `${cleanLine(item.src.debrief.repo)} · ${item.src.debrief.step}${v.openKey === item.key ? " · open" : ""}` : v.openKey === item.key ? "open" : "" }
+    : s
+      ? sessionTitle(s, v.home)
+      : { left: "DETAIL", right: "" };
   // RL-59 T3: in Detail an open item is marked open; its lines are in the panel, not under its row.
   const lv: View = { ...v, openLines: undefined };
 
@@ -366,13 +444,14 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
     const bottomRow = chromeRow - 1;
     const midH = bottomRow - midRow;
     if (midH < 6) return asList();
-    // One column of space before the divider (the region pads it).
-    const f = renderList({ ...lv, bare: true, width: L - 1, height: midH });
+    // One column of space before the divider (the region pads it). RL-62 REQ-62-13: the pane's cap from the screen height.
+    const f = renderList({ ...lv, bare: true, width: L - 1, height: midH, paneCap: paneCap(H), paneShort: H < PANE_FULL_MIN });
     const r = th.glyph("rule");
     const top = th.fg("rule", r.repeat(L) + (th.ascii ? "+" : "┬")) + ruleLine(title.left, title.right, pw, th);
     const bottom = th.fg("rule", r.repeat(L) + (th.ascii ? "+" : "┴") + r.repeat(pw));
     const actH = Math.min(16, Math.max(4, Math.floor(midH / 3)));
-    const prevH = s ? Math.min(16, Math.max(0, midH - actH - 14)) : 0;
+    // RL-62 REQ-62-10/11: a preview only with the setting on, and only of a pane that can be previewed.
+    const prevH = s && inp.previewOn && previewable(s) ? Math.min(16, Math.max(0, midH - actH - 14)) : 0;
     const previewH = prevH >= 4 ? prevH : 0;
     const detailH = midH - actH - previewH;
     const body = sized(detailBody(v, item, s, c, pw, false, th), detailH);
@@ -389,13 +468,17 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
     return { ...f, sidAt: placeSids(f.sidAt, midRow, H), layout: "detail", panel: "right", regions, shows: { activity: true, preview: s && previewH ? previewH - 1 : 0 } };
   }
 
-  // Below 180 columns: the panel at the bottom, full width (S7).
-  const panelH = Math.min(14, Math.max(5, Math.floor(H / 3)));
+  // Below 180 columns: the panel at the bottom, full width (S7). RL-62 REQ-62-10: with no preview it is only as
+  // high as its content (rule, facts, the activity line), at most the cap; the rest goes to the list.
+  const content = detailBody(v, item, s, c, W, true, th);
+  const withPreview = s !== undefined && inp.previewOn === true && previewable(s);
+  const cap = Math.min(14, Math.max(5, Math.floor(H / 3)));
+  const panelH = withPreview ? cap : Math.min(cap, content.length + 2);
   const panelRow = chromeRow - panelH;
   const listH = panelRow - 1;
   if (listH < 4) return asList();
-  const f = renderList({ ...lv, bare: true, height: listH });
-  const content = detailBody(v, item, s, c, W, true, th);
+  // RL-62 REQ-62-13: the pane over the bottom panel shows at most 3 rows.
+  const f = renderList({ ...lv, bare: true, height: listH, paneCap: Math.min(3, paneCap(H)), paneShort: H < PANE_FULL_MIN });
   const room = panelH - 1;
   const lines = content.slice(0, room);
   let activity = false;
@@ -404,7 +487,7 @@ export function composeLayout(inp: LayoutInput): LayoutFrame {
     lines.push(activityOneLine(inp.activity, W, th));
     activity = true;
   }
-  if (s && room - lines.length >= 3) {
+  if (s && withPreview && room - lines.length >= 3) {
     preview = room - lines.length - 1;
     lines.push(...previewLines(inp.preview, s, W, room - lines.length, true, th));
   }

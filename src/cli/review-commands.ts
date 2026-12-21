@@ -51,15 +51,16 @@ export function debriefPrompt(step: string, spotCheck = false): string {
 /**
  * RL-4: `mesh debrief <step>`: checks that the caller is the debrief's assignee and that it can
  * start, then runs `mesh run <repo> --step <step> --prompt <prompt>` (which claims it and opens
- * the interactive session in tmux).
+ * the interactive session in tmux). RL-62 review r1 S-2: `--check` stops after the checks and the
+ * warnings (exit 0: it can start), so the TUI can show them in its status line before it opens a window.
  */
-const DEBRIEF_USAGE = "usage: mesh debrief <step> [--session NAME] [--no-tui]";
+const DEBRIEF_USAGE = "usage: mesh debrief <step> [--session NAME] [--no-tui] [--check]";
 
 export function debriefCommand(c: CliEnv, run: (args: string[]) => Promise<number>): Command {
   return {
     name: "debrief",
     help: DEBRIEF_USAGE,
-    summary: "take a debrief assigned to you and go through its items in a session: mesh debrief <step> [--session NAME] [--no-tui]",
+    summary: "take a debrief assigned to you and go through its items in a session: mesh debrief <step> [--session NAME] [--no-tui] [--check]",
     async run(args) {
       const a = parseArgs(args, ["session", "socket-name"]);
       const step = a.positional[0];
@@ -93,6 +94,7 @@ export function debriefCommand(c: CliEnv, run: (args: string[]) => Promise<numbe
       }
       if (!view.read || view.read.round !== current) c.io.err(`warning: you have not marked the pre-read of ${view.step} as read (web step panel); starting anyway`);
       if (skillStatus(c.paths.claudeDebriefSkill, MESH_DEBRIEF_SKILL) !== "current") c.io.err("warning: the mesh-debrief skill is not installed or out of date; run: mesh setup");
+      if (a.has("check")) return 0;
       const session = a.str("session");
       const socket = a.str("socket-name");
       return await run([
