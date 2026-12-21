@@ -1,5 +1,5 @@
 // RL-59 NAME width: NAME grows from 10 to at most 28 columns on wide rows (never wider than the longest name),
-// taking width from STATUS only while STATUS keeps 60; the FOR YOU rows use the same NAME width.
+// taking width from STATUS only while STATUS keeps 60. RL-62 REQ-62-2: the FOR YOU rows have their own NAME width.
 
 import { describe, expect, it } from "vitest";
 import type { Session } from "../../protocol/index.ts";
@@ -110,25 +110,28 @@ describe("RL-59 NAME width", () => {
       }
   });
 
-  it("test_RL59_name_width_for_you_and_sessions_align", () => {
+  it("test_RL62_REQ_62_2_for_you_name_width_is_its_own", () => {
     for (const width of [100, 200]) {
       const f = renderList(view(width, [LONG, "docs"], { forYou, selected: "s002" }));
       const head = headerOf(f.lines);
-      const repoAt = head.indexOf("REPO");
-      const ageEnd = head.indexOf("AGE") + 3;
       const fy = f.lines.find((l) => l.includes("G14")) ?? "";
-      // The FOR YOU text starts where REPO starts, and its age ends where AGE ends.
-      expect(fy.indexOf("plan v2")).toBe(repoAt);
-      expect(fy.trimEnd().length).toBe(ageEnd);
+      // NAME: the longest FOR YOU name (`#7 @bob`, 7) clamped to 8; the text after two spaces; the age at the line end.
+      expect(fy.indexOf("plan v2")).toBe(INDENT + 8 + 2);
+      expect(fy.trimEnd()).toMatch(/ 9m$/);
+      expect(fy.trimEnd()).toHaveLength(width);
+      // The sessions keep their own columns (NAME grows to the longest session name).
       const row = f.lines.find((l) => l.includes("docs")) ?? "";
-      expect(row.indexOf("repo2")).toBe(repoAt);
+      expect(row.indexOf("repo2")).toBe(head.indexOf("REPO"));
     }
-    // The band: FOR YOU pinned above the list, drawn from the whole view; the same NAME width.
+    // A long FOR YOU name is cut at 16.
+    const long: ForYouRow[] = [{ key: "x", icon: "failed", name: "G123.a-very-long-step-name", text: "failed", at: NOW - 60_000 }];
+    const f = renderList(view(120, ["docs"], { forYou: long, selected: "s001" }));
+    expect(f.lines.find((l) => l.includes("G123")) ?? "").toContain("G123.a-very-lon…  failed");
+    // The band: the same row shape, drawn from the whole view.
     const b = composeLayout({ view: view(200, [LONG, "docs"], { forYou, selected: "s002" }), layout: "band", forYou });
     const lines = b.regions.flatMap((r) => r.lines);
-    const repoAt = headerOf(lines).indexOf("REPO");
-    expect(repoAt).toBe(INDENT + 24 + 2);
-    expect((lines.find((l) => l.includes("G14")) ?? "").indexOf("plan v2")).toBe(repoAt);
+    expect(headerOf(lines).indexOf("REPO")).toBe(INDENT + 24 + 2);
+    expect((lines.find((l) => l.includes("G14")) ?? "").indexOf("plan v2")).toBe(INDENT + 8 + 2);
   });
 
   it("test_RL59_name_width_detail_list_at_200_columns", () => {
@@ -137,6 +140,6 @@ describe("RL-59 NAME width", () => {
     const list = d.regions.find((r) => r.name === "list")?.lines ?? [];
     const head = headerOf(list);
     expect(head.indexOf("REPO")).toBe(INDENT + 11 + 2);
-    expect((list.find((l) => l.includes("G14")) ?? "").indexOf("plan v2")).toBe(head.indexOf("REPO"));
+    expect((list.find((l) => l.includes("G14")) ?? "").indexOf("plan v2")).toBe(INDENT + 8 + 2);
   });
 });

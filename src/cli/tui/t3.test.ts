@@ -297,7 +297,7 @@ describe("RL-59 T3 FOR YOU rows", () => {
     const s = await start(f, { layout: "band" });
     await s.t.press(UP);
     const inBand = s.lineOf("3 tests failed");
-    const pinned = s.t.screen().includes("FOR YOU 5 · pinned");
+    const pinned = s.t.screen().includes("FOR YOU 5 · 1 offer · pinned");
     await s.t.press("j");
     const inList = s.lineOf("sess1");
     await s.stop();
@@ -500,7 +500,7 @@ describe("RL-59 T3 snooze, o, i, bell", () => {
     const screen = s.t.screen();
     await s.stop();
     expect(screen).not.toContain("3 tests failed");
-    expect(screen).toContain("FOR YOU (4) · 1 snoozed");
+    expect(screen).toContain("FOR YOU (4) · 1 offer · 1 snoozed");
     expect(screen).toContain("snoozed G12.tests for 1 h (this TUI only)");
     const file = join(dir, SNOOZE_FILE);
     expect(existsSync(file)).toBe(true);
