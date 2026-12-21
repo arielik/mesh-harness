@@ -437,6 +437,8 @@ Flags of `mesh pulse add` (and `update`, except `--paused`):
 | `--max-goal-age <dur>` | a started goal older than this is dropped at the next slot, recorded `abandoned` (default twice the period; 1h to 366d) |
 | `--missed record\|catch-up-once` | slots that passed while the hub was down: only recorded (default), or the latest one still fires |
 | `--title`, `--topics`, `--paused` | the goals' title, topics; create it paused |
+| `--skip-undebriefed on\|off` | a finding-audit pulse (`skipUndebriefed`, RL-65): a slot is skipped while the debrief of the pulse's previous goal is still open (see **Spread and skips** below); default off |
+
 
 The other commands:
 
@@ -540,6 +542,25 @@ attempt; it is offered again by the first tick after the resume. Nothing is caug
 
 You see them in `mesh pulse ls` (the last slot), `mesh pulse show` (the latest slots, with the
 machines tried) and on the web **Mine** page under **Pulses** (your pulses and their recent slots).
+
+### Spread and skips
+
+**Spread** (RL-65, hub feature `pulse-spread`). Pulses whose slots fall on the same minute do not all fire at
+once: the hub ranks them by pulse number and moves each slot by 5 minutes per rank (the first fires on time,
+the second 5 minutes later, and so on), at most 55 minutes and at most half the pulse's window. Cron and
+`every` pulses share a group when their slots fall on the same instant; a pulse that fires more often than
+once an hour is never moved, nor is a pulse alone at its minute. The offset is the same on every hub replica
+and after a restart; a new pulse in the group takes the next rank and moves nobody else. A manual or trial
+fire happens at once, with no offset. The slot records its offset (`spreadMs`), and `nextAt` shows the
+moved time.
+
+**Skip an undebriefed finding audit** (RL-65, hub feature `debrief-skip`). With `skipUndebriefed` on
+(`mesh pulse update p-2 --skip-undebriefed on`), a due slot is recorded `skipped`, reason `debrief_open`, with
+no goal, while the debrief step of the pulse's previous goal is still open (ready, claimed, paused or parked):
+nobody decided the last findings, so a new audit would only add to them. The skip lasts until that debrief is
+done or closed, or its goal is done or dropped; the next slot after that fires. A manual or trial fire is
+never skipped. Each skip emits `pulse.skipped` with the `debrief` step and its `goal`, and `/v1/health`
+counts it under `slots.skipped`.
 
 ## Read the results
 
