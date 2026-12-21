@@ -788,12 +788,21 @@ folder name does not stop it. In the terminal UI, `y` inside an opened debrief r
 When that session ends, tmux moves you to another session (`detach-on-destroy off`). The `mesh-debrief`
 skill (installed by `mesh setup`) has the session call `mesh_context` (its `debrief items` input
 lists the items most severe first, with evidence locations and near-matches; the report is another
-input, both fenced as untrusted data), show each item with its evidence read from the repo, ask the
-person, and record the decision with `mesh_dispose`: the disposition, the reason and `answer`, the
-person's own words (the daemon redacts secrets in both). Each decision is applied at once, stored
-with `via: debrief-session` (record dispositions of stages have `via: stage`) and decider the
-person, and added to the step as a note (`debrief: accepted <fp> "<title>": <reason>`). A person may
-change a decision in the same round with another `mesh_dispose`.
+input, both fenced as untrusted data) and review each item as a critic against the current code: a
+verdict (`real`, `fixed`, `false positive` or `unsure`), an explanation and a recommended action.
+When the session has the claude-artifacts tools, it publishes a private review page with a card and
+a decision form per item (the action, preset to the recommendation and labelled with the state it
+records; the reason; a date for a defer; evidence for a resolve; a note). The person submits the
+form, types `go on` in the session, and the session reads the choices from the page's database.
+Without those tools it goes through the items in the chat one at a time. Each choice is recorded
+with the state it names: file it → `accepted` (or `confirmed`), defer → `deferred` with `until`,
+dismiss → `dismissed` (not a real problem), already fixed → `mesh items resolve` with evidence (a
+fixed item is never `dismissed`), skip → nothing. A `mesh_dispose` records the disposition, the
+reason and `answer`, the person's own words (the daemon redacts secrets in both). Each decision is
+applied at once, stored with `via: debrief-session` (record dispositions of stages have
+`via: stage`) and decider the person, and added to the step as a note
+(`debrief: accepted <fp> "<title>": <reason>`). A person may change a decision in the same round
+with another `mesh_dispose`.
 
 **The debrief's own record.** The session ends with `mesh_review` (`items: []`, the latest decision
 per item, or none) and `mesh_done`. Only the holder may submit it. A disposition in it for an item

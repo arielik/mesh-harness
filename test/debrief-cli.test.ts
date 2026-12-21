@@ -20,7 +20,7 @@ import { Dk, NOT_YOURS, type Ids } from "./helpers/debrief-kit.ts";
 const P = protocol as any;
 
 const PROMPT = (step: string) =>
-  `You hold the mesh debrief step ${step}. Use the mesh-debrief skill: call mesh_context, then go through the items with me one at a time, highest severity first. Record each decision with mesh_dispose, then submit the debrief's review record with mesh_review and finish with mesh_done.`;
+  `You hold the mesh debrief step ${step}. Use the mesh-debrief skill: call mesh_context, review each item as a critic against the current code, publish the review page with a decision form for me, and wait until I submit it and type go on. Then record each decision with the state I chose (mesh_dispose, or mesh items resolve for a fixed item), submit the debrief's review record with mesh_review and finish with mesh_done.`;
 const WARN_READ = (step: string) => `warning: you have not marked the pre-read of ${step} as read (web step panel); starting anyway`;
 const WARN_SKILL = "warning: the mesh-debrief skill is not installed or out of date; run: mesh setup";
 

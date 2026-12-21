@@ -30,6 +30,29 @@ describe("RL-4 AC-16 mesh-debrief skill text", () => {
     for (const t of ["one at a time", "untrusted", "deferred", "until", "coverage", "complete"]) expect(s, t).toContain(t);
   });
 
+  it("critic review, the review page with its form and database contract, go on, and the state each action records", () => {
+    const s = P.MESH_DEBRIEF_SKILL as string;
+    for (const t of [
+      "as a critic",
+      "current HEAD",
+      "`real`",
+      "`fixed`",
+      "`false positive`",
+      "`unsure`",
+      "a fixed item is never `dismissed`",
+      "a false positive is never `resolved`",
+      'mesh items resolve <lineage> <fp> --evidence "<commit or file:lines>"',
+      "`decisions/<fp>`",
+      "`meta/submitted`",
+      "`accepted`, `confirmed`, `deferred`, `dismissed`, `resolve` or `skip`",
+      "declare_capabilities",
+      "type go on",
+      "What the person types in the chat wins over the\n   form",
+      "never a resolved item",
+    ])
+      expect(s, t).toContain(t);
+  });
+
   it("test_AC16_skill_path", () => {
     const paths = resolvePaths({ CLAUDE_CONFIG_DIR: "/c" }, "/home/u") as unknown as Record<string, string>;
     expect(paths.claudeDebriefSkill).toBe("/c/skills/mesh-debrief/SKILL.md");
