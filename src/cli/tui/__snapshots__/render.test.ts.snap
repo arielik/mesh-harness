@@ -452,10 +452,10 @@ filter: ▏
 `;
 
 exports[`render > renders the list (snapshot) 1`] = `
-"mesh 0.0.0 · ariel · needs you (2) · for you (0) · offers (0) · debriefs (0)
+"mesh 0.0.0 · ariel · needs you (2) · decide (0) · offers (0) · debriefs (0)
 
     NAME        REPO              STATUS                                        CTX  CLAUDE      AGE
-NEEDS YOU (2)
+NEEDS YOU · SESSIONS (2)
   ● —           frr-dplane-ovs    permission                                      —  —            2m
 › ● —           vpc-node-agent    asks: Keep the v4 fallback on by default?       —  —            6m
 

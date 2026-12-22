@@ -96,9 +96,9 @@ describe("RL-62 F1: FOR YOU as its own section, sticky column header", () => {
     const head = at(l, "NAME");
     expect(head).toBeGreaterThan(at(l, "G12.tests"));
     expect(l[head - 1]).toBe("");
-    expect(l[head + 1]).toBe("NEEDS YOU (1)");
+    expect(l[head + 1]).toBe("NEEDS YOU · SESSIONS (1)");
     // Never above FOR YOU.
-    expect(at(l, "FOR YOU (3)")).toBeLessThan(head);
+    expect(at(l, "NEEDS YOU · DECIDE (3)")).toBeLessThan(head);
     expect(l.filter((x) => x.includes("NAME") && x.includes("STATUS"))).toHaveLength(1);
   });
 
@@ -135,16 +135,16 @@ describe("RL-62 F1: FOR YOU as its own section, sticky column header", () => {
 
   it("test_RL62_REQ_62_3_for_you_head_counts_offers_and_has_no_right_part", () => {
     const l = frame(view(200, 37));
-    expect(l[at(l, "FOR YOU")]).toBe("FOR YOU (3) · 1 offer");
+    expect(l[at(l, "NEEDS YOU · DECIDE")]).toBe("NEEDS YOU · DECIDE (3) · 1 offer");
     expect(l.join("\n")).not.toContain("decide inside");
     const two = frame(view(200, 37, { forYou: [...FOR_YOU, { ...(FOR_YOU[1] as ForYouRow), key: "offer:G16.x", name: "G16.x" }], snoozed: 2 }));
-    expect(two[at(two, "FOR YOU")]).toBe("FOR YOU (4) · 2 offers · 2 snoozed");
+    expect(two[at(two, "NEEDS YOU · DECIDE")]).toBe("NEEDS YOU · DECIDE (4) · 2 offers · 2 snoozed");
   });
 
   it("test_RL62_REQ_62_4_no_for_you_rows_no_head_no_gap", () => {
     const l = frame(view(200, 37, { forYou: [] }));
-    expect(at(l, "FOR YOU")).toBe(-1);
-    expect(l[0]).toContain("for you (0)");
+    expect(at(l, "NEEDS YOU · DECIDE")).toBe(-1);
+    expect(l[0]).toContain("decide (0)");
     // The column header follows the header's empty line directly.
     expect(l[1]).toBe("");
     expect(l[2]).toContain("NAME");

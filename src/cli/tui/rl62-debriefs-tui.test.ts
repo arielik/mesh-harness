@@ -218,7 +218,7 @@ describe("RL-62 REQ-62-17 one cursor across the DEBRIEFS pane", () => {
     await s.stop();
     expect(screen).not.toContain("is overdue");
     expect(s.lineOf("≡ G174")).toMatch(/2d over\s*$/);
-    expect(screen).toContain("FOR YOU (1)");
+    expect(screen).toContain("NEEDS YOU · DECIDE (1)");
   });
 
   it("test_RL62_REQ_62_13_one_line_pane_grows_when_the_cursor_enters", async () => {

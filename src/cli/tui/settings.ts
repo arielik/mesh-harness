@@ -17,6 +17,8 @@ export type CtxMode = (typeof CTX_MODES)[number];
 export const AIDE_MODES = ["line", "off"] as const;
 export type AideMode = (typeof AIDE_MODES)[number];
 export const BELL_MODES = ["off", "needs-you", "for-you"] as const;
+/** RL-66 REQ-NYV-3: the shown label of each stored bell value (the stored values stay). */
+export const BELL_LABELS = { off: "off", "needs-you": "sessions", "for-you": "all" } as const;
 export type BellMode = (typeof BELL_MODES)[number];
 export const MOUSE_MODES = ["off", "on"] as const;
 /** RL-60: FOR YOU items older than this fold into one last row of the group (`all`: none fold). */
@@ -138,8 +140,8 @@ export const SETTING_ABOUT: Record<SettingRow, string> = {
   ctx: "CTX in percent of the context window, or tokens",
   layout: "auto (detail from 180 columns, else list), list, band, detail · w: for this run",
   aide: "line: the aide's answer or state above the hints (t asks in it; hidden while the aide is stopped or down) · off",
-  bell: "the terminal bell: when a session needs you (needs-you), or also a new FOR YOU item (for-you)",
-  forYouAge: "FOR YOU items older than this fold into one row (⏎ on it shows them) · all: none fold",
+  bell: "the terminal bell: when a session needs you (sessions), or also on a new Needs-you item (all)",
+  forYouAge: "Needs-you items older than this fold into one row (⏎ on it shows them) · all: none fold",
   preview: "on: a live preview of the selected session's pane in Detail · off: none, no pane is read",
   debriefs: "pane: debriefs in their own pane at the bottom · off: no pane (the header counts them, O lists them)",
   subSessions: "open: child sessions under their parent · folded: parents start folded (→ unfolds) · flat: no tree",
@@ -147,7 +149,7 @@ export const SETTING_ABOUT: Record<SettingRow, string> = {
 
 /** The value of a row as text. */
 export function settingValue(s: TuiSettings, row: SettingRow): string {
-  return row === "columns" ? s.columns.join(",") : s[row];
+  return row === "columns" ? s.columns.join(",") : row === "bell" ? BELL_LABELS[s.bell] : s[row];
 }
 
 /** The next (dir 1) or previous (-1) value of a row; undefined for Columns. */

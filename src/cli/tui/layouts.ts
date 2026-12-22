@@ -104,12 +104,12 @@ export function bandLines(v: View, rows: readonly ForYouRow[], sessions: number,
   const open = rows.some((r) => r.key === v.openKey && r.key === v.selected) ? (v.openLines ?? []) : [];
   const cap = Math.max(1, Math.floor(v.height / 3)) + open.length;
   const out: string[] = [];
-  if (rows.length === 0) out.push(ruleLine("FOR YOU · nothing waits on you", "", v.width, th));
+  if (rows.length === 0) out.push(ruleLine("NEEDS YOU · nothing waits on you", "", v.width, th));
   else {
     const c = forYouCount(rows);
     // RL-62 REQ-62-3: no `⏎ opens · decide inside` at the right; the hint line names ⏎ on an item.
     const offers = rows.filter((r) => r.kind === "offer").length;
-    out.push(ruleLine(`FOR YOU ${c.n}${c.older ? ` (${c.older} older)` : ""}${offers ? ` · ${offers} ${offers === 1 ? "offer" : "offers"}` : ""} · pinned`, "", v.width, th));
+    out.push(ruleLine(`NEEDS YOU · DECIDE ${c.n}${c.older ? ` (${c.older} older)` : ""}${offers ? ` · ${offers} ${offers === 1 ? "offer" : "offers"}` : ""} · pinned`, "", v.width, th));
     const room = cap - 1 - open.length;
     const shown = rows.length > room ? Math.max(0, room - 1) : rows.length;
     // The selected row stays in the band when the band is cut.

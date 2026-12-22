@@ -190,10 +190,11 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
     answer for 30 minutes (`◆ #14 12:31 …`), else `aide working 12s on #15 "…"`, else `aide idle`.
     **t** turns that line into the prompt: ⏎ sends, Esc or ← go back (what you typed waits for the
     next `t`), ↑ fills in your last question. With `off`, `t` opens the prompt on the hint line.
-  - **Bell**: `off` (default), `needs-you` or `for-you`. With `needs-you` the list rings the
-    terminal bell once when a session starts to need you (tmux then flags the window); `for-you`
-    also rings for a new `NEEDS YOU · DECIDE` item. What already waits when the list starts does not
-    ring.
+  - **Bell**: `off` (default), `sessions` (`needs-you` in the file) or `all` (`for-you`). With
+    `sessions` the list rings the terminal bell once when a session starts to need you (tmux then
+    flags the window); `all` also rings for a new `NEEDS YOU · DECIDE` item. What already waits when
+    the list starts does not ring. In `tui.json` write the stored value (`"bell": "for-you"`); `all`
+    there is not a value and gives `off`.
   - **Needs-you age** (0.1.81 and later, `"forYouAge"` in the file): `1d`, `3d`, `7d` (default),
     `30d` or `all`. `NEEDS YOU · DECIDE` items older than this fold into one row (above); `all` folds
     nothing.

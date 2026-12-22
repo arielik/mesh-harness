@@ -309,7 +309,7 @@ describe("RL-4 AC-18 TUI keys", () => {
     const text = t.since();
     await stop();
     // RL-59 T3: offers and debriefs are FOR YOU rows; RL-62 REQ-62-8: the header counts each apart.
-    expect(text).toContain("for you (0) · offers (1) · debriefs (1)");
+    expect(text).toContain("decide (0) · offers (1) · debriefs (1)");
     // When debriefs() fails the badge counts offers only.
     const g = fakeClient({
       debriefs: async () => {
@@ -320,7 +320,7 @@ describe("RL-4 AC-18 TUI keys", () => {
     await sleep(150);
     const text2 = s2.t.since();
     await s2.stop();
-    expect(text2).toContain("for you (0) · offers (1) · debriefs (0)");
+    expect(text2).toContain("decide (0) · offers (1) · debriefs (0)");
   });
 });
 
@@ -346,7 +346,7 @@ describe("RL-3 TUI pulses panel", () => {
     expect(open).toContain("→ G9 in progress");
     expect(count(f, "pulses")).toBe(1);
     expect(closed).not.toContain("PULSES");
-    expect(closed).toContain("FOR YOU (");
+    expect(closed).toContain("NEEDS YOU · DECIDE (");
   });
 });
 
@@ -1592,7 +1592,7 @@ describe("RL-45 AC-11 AC-13 AC-14 the AIDE row, keys that do nothing, an older d
     const text = t.since();
     await stop();
     expect(text).toContain("AIDE (1)");
-    expect(text.indexOf("AIDE (1)")).toBeLessThan(text.indexOf("NEEDS YOU (1)"));
+    expect(text.indexOf("AIDE (1)")).toBeLessThan(text.indexOf("NEEDS YOU · SESSIONS (1)"));
   });
 
   it("AC-11: Enter on the aide's row and on the panel's top line jump to the role session; a suspended aide gives suspendedText", async () => {

@@ -307,7 +307,7 @@ describe("AC-31 offers in the TUI", () => {
   it("test_AC31_header_badge", () => {
     // RL-62 REQ-62-8: the offers counter.
     const header = render(view({ offers: 2 }))[0] as string;
-    expect(header).toBe("mesh 0.0.0 · ariel · needs you (2) · for you (0) · offers (2) · debriefs (0)");
+    expect(header).toBe("mesh 0.0.0 · ariel · needs you (2) · decide (0) · offers (2) · debriefs (0)");
   });
 
   it("test_AC31_header_unchanged_without", () => {
@@ -850,7 +850,7 @@ describe("RL-45 AC-14 the AIDE group", () => {
   it("is listed first under AIDE (1) with the text of its stage", () => {
     const text = render({ sessions: [...sessions, { ...aide, state: "working", turns: 2, lastTurnStartAt: NOW - 3_000 } as Session], messages: [], now: NOW, width: 100, height: 30, header: "mesh", color: false }).join("\n");
     expect(text.indexOf("AIDE (1)")).toBeGreaterThan(0);
-    expect(text.indexOf("AIDE (1)")).toBeLessThan(text.indexOf("NEEDS YOU (2)"));
+    expect(text.indexOf("AIDE (1)")).toBeLessThan(text.indexOf("NEEDS YOU · SESSIONS (2)"));
     expect(text).toMatch(/◆ —\s+notes\s+working · turn 2/);
   });
 });
@@ -863,12 +863,12 @@ describe("RL-45 AC-10 header, hints and notice", () => {
     expect(aideHeaderPart(aideView({ state: "stopped" }), NOW)).toEqual({ text: "aide stopped", dim: true });
     expect(aideHeaderPart(aideView({ state: "off" }), NOW)).toEqual({ text: "aide off", dim: true });
     expect(aideHeaderPart(aideView({ openProposals: 2 }), NOW).text).not.toContain("2");
-    expect(render({ ...v, aide: { text: "aide stopped", dim: true } })[0]).toMatch(/^mesh · needs you \(2\) · for you \(0\) · offers \(1\) · debriefs \(0\) +aide stopped$/);
+    expect(render({ ...v, aide: { text: "aide stopped", dim: true } })[0]).toMatch(/^mesh · needs you \(2\) · decide \(0\) · offers \(1\) · debriefs \(0\) +aide stopped$/);
     expect(render({ ...v, aide: { text: "aide stopped", dim: true } })[0]).toHaveLength(200);
     const colored = render({ ...v, color: true, aide: { text: "aide stopped", dim: true } })[0] ?? "";
     expect(colored).toContain("\x1b[90maide stopped\x1b[0m");
     expect(colored).toContain("\x1b[33mneeds you (2)\x1b[0m");
-    expect(colored).toContain("\x1b[90mfor you (0)\x1b[0m");
+    expect(colored).toContain("\x1b[90mdecide (0)\x1b[0m");
   });
   it("the hints name neither t nor T (RL-62 REQ-62-5: the aide line says t asks); the notice sits in the notice slot", () => {
     expect(render(v).join("\n")).not.toContain("t ask aide");
@@ -1140,7 +1140,7 @@ describe("RL-62 WP4 hint lines, keys overlay and header counters", () => {
     expect(lines[sub + 1]).toContain("⏎ on a child jumps to its pane");
     expect(lines[deb]).toContain("b next debrief · ⏎ opens one · inside it, y starts it");
     expect(lines.slice(deb).join("\n")).toContain("i visits debriefs too; mesh jump --next does not");
-    expect(lines.join("\n")).toContain("c settings (columns, ctx, layout, aide, bell, for you age, preview, debriefs, sub-sessions)");
+    expect(lines.join("\n")).toContain("c settings (columns, ctx, layout, aide, bell, Needs-you age, preview, debriefs, sub-sessions)");
   });
 
   it("test_RL62_REQ8_header_counters_at_200_120_100_96", () => {
@@ -1151,14 +1151,14 @@ describe("RL-62 WP4 hint lines, keys overlay and header counters", () => {
       { key: "debrief:G169.debrief", kind: "debrief", name: "G169", text: "debrief" },
     ];
     const v = { sessions, messages: [], now: NOW, height: 30, header: "mesh 0.1.83 · dev01", color: false, forYou: fy, debriefs: 4 };
-    const full = "mesh 0.1.83 · dev01 · needs you (2) · for you (2) · offers (1) · debriefs (4)";
+    const full = "mesh 0.1.83 · dev01 · needs you (2) · decide (2) · offers (1) · debriefs (4)";
     expect(listHeadLine({ ...v, width: 200 })).toBe(full);
     expect(listHeadLine({ ...v, width: 120 })).toBe(full);
     expect(listHeadLine({ ...v, width: 100 })).toBe(full);
-    expect(listHeadLine({ ...v, width: 96 })).toBe("mesh 0.1.83 · dev01 · ! 2 · for you 2 · offers 1 · debriefs 4");
+    expect(listHeadLine({ ...v, width: 96 })).toBe("mesh 0.1.83 · dev01 · ! 2 · decide 2 · offers 1 · debriefs 4");
     // The aide state at the right, only when given (the TUI gives it only while the aide line is hidden).
     const stopped = listHeadLine({ ...v, width: 120, aide: { text: "aide stopped", dim: true } });
-    expect(stopped).toMatch(/^mesh 0\.1\.83 · dev01 · needs you \(2\) · for you \(2\) · offers \(1\) · debriefs \(4\) +aide stopped$/);
+    expect(stopped).toMatch(/^mesh 0\.1\.83 · dev01 · needs you \(2\) · decide \(2\) · offers \(1\) · debriefs \(4\) +aide stopped$/);
     expect(stopped).toHaveLength(120);
     expect(listHeadLine({ ...v, width: 96, aide: { text: "aide down", dim: false } })).toMatch(/debriefs 4 +aide down$/);
     // Too narrow for the right part: it goes; the left is cut to the width.
@@ -1176,7 +1176,7 @@ describe("RL-62 WP4 hint lines, keys overlay and header counters", () => {
     const v = { sessions, messages: [], now: NOW, width: 200, height: 30, header: "mesh", color: true, theme: th, forYou: [], debriefs: 0 };
     const h = listHeadLine(v);
     expect(h).toContain(th.fg("warn", "needs you (2)"));
-    for (const z of ["for you (0)", "offers (0)", "debriefs (0)"]) expect(h).toContain(th.dim(z));
+    for (const z of ["decide (0)", "offers (0)", "debriefs (0)"]) expect(h).toContain(th.dim(z));
     const none = listHeadLine({ ...v, sessions: [] });
     expect(none).toContain(th.dim("needs you (0)"));
   });

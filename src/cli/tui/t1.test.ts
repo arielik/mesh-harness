@@ -390,6 +390,7 @@ describe("RL-59 T1 settings", () => {
     await s.t.press(DOWN, " ");
     const changed = s.t.screen();
     await s.t.press(DOWN, " ", DOWN, " ", DOWN, " ", " ");
+    const bellAll = s.t.screen();
     await s.t.press(UP, UP, UP, UP, ENTER);
     const picker = s.t.screen();
     await s.t.press(ESC);
@@ -400,6 +401,8 @@ describe("RL-59 T1 settings", () => {
     expect(before).toContain("46%");
     for (const k of ["SETTINGS", "Columns", "CTX", "Layout", "Aide", "Bell", '"mouse"', "ctxWindow"]) expect(panel).toContain(k);
     expect(changed).toContain("ctx: tokens (saved)");
+    // RL-66 REQ-NYV-3: the status line shows the shown bell label.
+    expect(bellAll).toContain("bell: all (saved)");
     expect(saved).toEqual([{ ctx: "tokens" }, { layout: "list" }, { aide: "off" }, { bell: "needs-you" }, { bell: "for-you" }]);
     expect(picker).toContain("COLUMNS");
     expect(backToPanel).toContain("SETTINGS");

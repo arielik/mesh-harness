@@ -262,9 +262,9 @@ describe("RL-59 T3 FOR YOU rows", () => {
     const screen = s.t.screen();
     await s.stop();
     // RL-62 REQ-62-8: offers are counted apart from the other FOR YOU rows.
-    expect(screen).toContain("needs you (1) · for you (5) · offers (1)");
-    expect(screen).toContain("FOR YOU (6)");
-    expect(screen.indexOf("FOR YOU (6)")).toBeLessThan(screen.indexOf("NEEDS YOU (1)"));
+    expect(screen).toContain("needs you (1) · decide (5) · offers (1)");
+    expect(screen).toContain("NEEDS YOU · DECIDE (6)");
+    expect(screen.indexOf("NEEDS YOU · DECIDE (6)")).toBeLessThan(screen.indexOf("NEEDS YOU · SESSIONS (1)"));
     expect(screen).not.toContain("auth-fix needs you");
     expect(screen).not.toContain("offered to you");
     // The undelivered message is a row, not the old footer line.
@@ -297,7 +297,7 @@ describe("RL-59 T3 FOR YOU rows", () => {
     const s = await start(f, { layout: "band" });
     await s.t.press(UP);
     const inBand = s.lineOf("3 tests failed");
-    const pinned = s.t.screen().includes("FOR YOU 5 · 1 offer · pinned");
+    const pinned = s.t.screen().includes("NEEDS YOU · DECIDE 5 · 1 offer · pinned");
     await s.t.press("j");
     const inList = s.lineOf("sess1");
     await s.stop();
@@ -341,7 +341,7 @@ describe("RL-59 T3 decisions", () => {
     expect(f.args("act")).toEqual([[{ action: "approve-plan", key: keyOf(PLAN), planVersion: 2 }]]);
     expect(screen).toContain("approved plan v2 of G14");
     expect(screen).not.toContain("plan v2 waits");
-    expect(screen).toContain("FOR YOU (4)");
+    expect(screen).toContain("NEEDS YOU · DECIDE (4)");
     expect(f.count("attention")).toBeGreaterThan(reads);
   });
 
@@ -500,7 +500,7 @@ describe("RL-59 T3 snooze, o, i, bell", () => {
     const screen = s.t.screen();
     await s.stop();
     expect(screen).not.toContain("3 tests failed");
-    expect(screen).toContain("FOR YOU (4) · 1 offer · 1 snoozed");
+    expect(screen).toContain("NEEDS YOU · DECIDE (4) · 1 offer · 1 snoozed");
     expect(screen).toContain("snoozed G12.tests for 1 h (this TUI only)");
     const file = join(dir, SNOOZE_FILE);
     expect(existsSync(file)).toBe(true);
@@ -565,7 +565,7 @@ describe("RL-59 T3 snooze, o, i, bell", () => {
 
   it("test_RL59_T3_hints_and_keys: the hints and the ? overlay name the FOR YOU keys", () => {
     const shown = keyLines(140).join("\n");
-    for (const k of ["FOR YOU", "y does what it says", "d declines or rejects", "s answers", "v the full text", "z snoozes", "o the first offer", "O offers and debriefs"]) expect(shown).toContain(k);
+    for (const k of ["NEEDS YOU", "NEEDS YOU · DECIDE", "y does what it says", "d declines or rejects", "s answers", "v the full text", "z snoozes", "o the first offer", "O offers and debriefs"]) expect(shown).toContain(k);
     const h = listHints({ onItem: true }).map((x) => x.t);
     expect(h).toContain("⏎ open");
     expect(h).toContain("z snooze 1h");

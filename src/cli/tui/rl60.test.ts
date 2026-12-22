@@ -399,19 +399,19 @@ describe("RL-60 FOR YOU age", () => {
     const after = s.t.screen();
     await s.stop();
     // RL-62 REQ-62-8: the header counts them; the FOR YOU head says how many are older.
-    expect(before).toContain("needs you (1) · for you (4) · offers (0)");
-    expect(before).toContain("FOR YOU (4, 2 older)");
+    expect(before).toContain("needs you (1) · decide (4) · offers (0)");
+    expect(before).toContain("NEEDS YOU · DECIDE (4, 2 older)");
     expect(before).toContain("2 older · ⏎ shows them");
     expect(before).not.toContain("old lint run");
     expect(before).not.toContain("G4.debrief is overdue");
     // The fold row is the last row of the group: after the newer items.
     expect(before.indexOf("2 older · ⏎ shows them")).toBeGreaterThan(before.indexOf("3 tests failed"));
-    expect(zSays).toContain("⏎ shows the older items");
+    expect(zSays).toContain("⏎ shows the older items; c Needs-you age sets the age");
     expect(after).toContain("old lint run");
     expect(after).toContain("G4.debrief is overdue");
     expect(after).not.toContain("⏎ shows them");
-    expect(after).toContain("showing 2 older items");
-    expect(after).toContain("needs you (1) · for you (4) · offers (0)");
+    expect(after).toContain("showing 2 older items (this run; c Needs-you age sets the age)");
+    expect(after).toContain("needs you (1) · decide (4) · offers (0)");
   });
 
   it("test_RL60_age_setting_in_tui: all shows every item; changing For you in c folds again at once and saves", async () => {
@@ -430,7 +430,7 @@ describe("RL-60 FOR YOU age", () => {
     await s.stop();
     expect(all).toContain("old lint run");
     expect(all).not.toContain("older");
-    expect(panel).toContain("For you");
+    expect(panel).toContain("Needs-you age");
     expect(panel).toContain("forYouAge: 1d (saved)");
     expect(saved).toEqual([{ forYouAge: "1d" }]);
     expect(folded).toContain("2 older · ⏎ shows them");

@@ -232,7 +232,7 @@ describe("RL-59 T4 layouts at 100x30, 140x40, 200x50", () => {
       expect(f.regions.map((r) => r.name)).toEqual(["head", "band", "list", "chrome"]);
       const screen = checkFrame(f, w, h);
       // RL-62 REQ-62-3: no right part on the FOR YOU head.
-      expect(screen[1]).toMatch(/^─ FOR YOU 6 · pinned ─+$/);
+      expect(screen[1]).toMatch(/^─ NEEDS YOU · DECIDE 6 · pinned ─+$/);
       expect(screen[1]).toHaveLength(w);
       const band = f.regions[1]!;
       // Cap: at most a third of the height (title and rows; the SESSIONS rule follows).
@@ -242,7 +242,7 @@ describe("RL-59 T4 layouts at 100x30, 140x40, 200x50", () => {
       expect(screen[sessionsRow + 1]).toMatch(/^ {4}NAME {8}REPO/);
       // RL-62 REQ-62-2: NAME as wide as the longest FOR YOU name (G12.tests, 9).
       expect(screen.join("\n")).toContain("  ◇ G14        plan v2 waits for your approval");
-      if (h >= 30) expect(screen.join("\n")).toContain("NEEDS YOU (3)");
+      if (h >= 30) expect(screen.join("\n")).toContain("NEEDS YOU · SESSIONS (3)");
       // RL-62 REQ-62-2: the age of a FOR YOU row is right-aligned at the line end.
       const age = screen.findIndex((l) => l.includes("G14 "));
       expect((screen[age] as string).trimEnd()).toMatch(/ 9m$/);
@@ -266,10 +266,10 @@ describe("RL-59 T4 layouts at 100x30, 140x40, 200x50", () => {
     expect(sel.some((l) => l.startsWith("› ◇ G25"))).toBe(true);
     const empty = bandLines(v, [], 12, plain);
     expect(empty).toHaveLength(2);
-    expect(empty[0]).toMatch(/^─ FOR YOU · nothing waits on you ─+$/);
+    expect(empty[0]).toMatch(/^─ NEEDS YOU · nothing waits on you ─+$/);
     expect(visibleWidth(empty[0] as string)).toBe(100);
     const f = composeLayout({ view: view(140, 40), layout: "band", forYou: [] });
-    expect(checkFrame(f, 140, 40)[1]).toMatch(/^─ FOR YOU · nothing waits on you ─+$/);
+    expect(checkFrame(f, 140, 40)[1]).toMatch(/^─ NEEDS YOU · nothing waits on you ─+$/);
   });
 
   it("test_RL59_T4_detail_right_at_200x50: list 120, divider, panel 79; rules ┬ and ┴; activity under the panel", () => {
@@ -677,7 +677,7 @@ describe("RL-59 T4 keys through runTui", () => {
     const n3 = s.f.count("activityFeed");
     await s.stop();
     expect(listScreen).not.toContain("FOR YOU");
-    expect(band).toContain("─ FOR YOU · nothing waits on you ─");
+    expect(band).toContain("─ NEEDS YOU · nothing waits on you ─");
     expect(band).toContain("─ SESSIONS 12 ─");
     expect(band).toContain("layout: band for this run · c saves it");
     expect(bandFrames).toContain("\x1b[2J");
@@ -713,7 +713,7 @@ describe("RL-59 T4 keys through runTui", () => {
     await sleep(80);
     const band = s.t.screen();
     await s.stop();
-    expect(band).toContain("─ FOR YOU 1 · pinned");
+    expect(band).toContain("─ NEEDS YOU · DECIDE 1 · pinned");
     expect(band).toMatch(/ {2}◇ plan:G14 +plan v2 waits for your approval +9m/);
   });
 
@@ -821,7 +821,7 @@ describe("RL-62 WP4 preview setting, KEYS fact, aide line", () => {
     const lines = screen.split("\n");
     expect(screen).not.toContain("t asks");
     expect(screen).not.toContain("◆ aide stopped");
-    expect(lines[0]).toMatch(/^mesh test · needs you \(3\) · for you \(0\) · offers \(0\) · debriefs \(0\) +aide stopped$/);
+    expect(lines[0]).toMatch(/^mesh test · needs you \(3\) · decide \(0\) · offers \(0\) · debriefs \(0\) +aide stopped$/);
     expect(guardWidth(lines[0] ?? "")).toBeLessThanOrEqual(120);
   });
 
@@ -831,7 +831,7 @@ describe("RL-62 WP4 preview setting, KEYS fact, aide line", () => {
     await s.stop();
     // The aide line shows (an answer): the header has no aide part.
     expect(screen[28]).toMatch(/^◆ #14/);
-    expect(screen[0]).toBe("mesh test · needs you (3) · for you (0) · offers (0) · debriefs (0)");
+    expect(screen[0]).toBe("mesh test · needs you (3) · decide (0) · offers (0) · debriefs (0)");
   });
 
   it("test_RL62_REQ10_preview_setting_through_the_c_panel: turned on in c, Detail reads the preview", async () => {

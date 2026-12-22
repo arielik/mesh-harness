@@ -129,7 +129,7 @@ describe("RL-62 REQ-62-25 the tree in the list", () => {
       child("deep", "ingest-53"),
     ];
     const ls = lines(view(sessions));
-    expect(ls).toContain("NEEDS YOU (1)");
+    expect(ls).toContain("NEEDS YOU · SESSIONS (1)");
     expect(lineOf(ls, "asks")).toContain("↳ of orch");
     expect(ls).toContain("WORKING (1) · 2 sub-sessions");
     expect(lineOf(ls, "ingest-53")).toContain("├ ingest-53");

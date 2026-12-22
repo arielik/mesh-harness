@@ -213,7 +213,7 @@ describe("RL-59 T2 events in the TUI", () => {
     expect(sessionsCalls).toBe(0);
     // No 5 s offers poll either (the start read and the hello re-read only).
     expect(s.count("offers")).toBe(offersAtOpen);
-    expect(screen).toContain("NEEDS YOU (1)");
+    expect(screen).toContain("NEEDS YOU · SESSIONS (1)");
     expect(s.f.stream.closed).toBe(true);
   }, 10_000);
 

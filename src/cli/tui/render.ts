@@ -359,7 +359,7 @@ export function findForYou(rows: readonly ForYouRow[], query: string | undefined
  * `· s snoozed` as before). Nothing at the right: `⏎ open` is on the hint line when the cursor is on an item.
  */
 export function forYouHead(n: number, snoozed: number, width: number, th: Theme, older = 0, offers = 0): string {
-  const left = `FOR YOU (${n}${older ? `, ${older} older` : ""})${offers ? ` · ${offers} ${offers === 1 ? "offer" : "offers"}` : ""}${snoozed ? ` · ${snoozed} snoozed` : ""}`;
+  const left = `NEEDS YOU · DECIDE (${n}${older ? `, ${older} older` : ""})${offers ? ` · ${offers} ${offers === 1 ? "offer" : "offers"}` : ""}${snoozed ? ` · ${snoozed} snoozed` : ""}`;
   return th.bold(cell(left, width).trimEnd());
 }
 
@@ -729,7 +729,7 @@ export function renderList(v: View): ListFrame {
     else if (it.k === "head") {
       // RL-62 REQ-62-25: `(n)` counts the group's top-level rows, `· k sub-sessions` the children under them.
       const unreadN = it.g === "IDLE" && v.unread?.size ? it.tg.rows.filter((r) => r.k === "session" && v.unread?.has(r.s.sid) && groupOf(r.s) === "IDLE").length : 0;
-      const label = `${it.g} ${groupCount(it.tg)}${unreadN ? ` · ${unreadN} unread` : ""}`;
+      const label = `${it.g === "NEEDS YOU" ? "NEEDS YOU · SESSIONS" : it.g} ${groupCount(it.tg)}${unreadN ? ` · ${unreadN} unread` : ""}`;
       lines.push(it.g === "AIDE" ? th.bold(label) : it.g === "NEEDS YOU" ? th.fg("warn", label) : it.g === "STALLED / QUIET" ? th.fg("bad", label) : th.dim(label));
     } else if (it.k === "more") lines.push(moreRow(it.r, moreKey(it.r.parent.sid) === v.selected, widths.name ?? COLUMNS.name.width, v.width, th));
     else {
@@ -802,7 +802,7 @@ export function listHeadLine(v: View): string {
   const words = v.width >= HEAD_WORDS_MIN;
   const parts: [string, number][] = [
     [words ? `needs you (${c.needs})` : `! ${c.needs}`, c.needs],
-    [words ? `for you (${c.forYou})` : `for you ${c.forYou}`, c.forYou],
+    [words ? `decide (${c.forYou})` : `decide ${c.forYou}`, c.forYou],
     [words ? `offers (${c.offers})` : `offers ${c.offers}`, c.offers],
     [words ? `debriefs (${c.debriefs})` : `debriefs ${c.debriefs}`, c.debriefs],
   ];
