@@ -193,6 +193,8 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
     answer for 30 minutes (`◆ #14 12:31 …`), else `aide working 12s on #15 "…"`, else `aide idle`.
     **t** turns that line into the prompt: ⏎ sends, Esc or ← go back (what you typed waits for the
     next `t`), ↑ fills in your last question. With `off`, `t` opens the prompt on the hint line.
+    While the aide is stopped or down the line is hidden; `t` then starts the aide and opens the
+    prompt at once.
   - **Bell**: `off` (default), `sessions` (`needs-you` in the file) or `all` (`for-you`). With
     `sessions` the list rings the terminal bell once when a session starts to need you (tmux then
     flags the window); `all` also rings for a new `NEEDS YOU · DECIDE` item. What already waits when

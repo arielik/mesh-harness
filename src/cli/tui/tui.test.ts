@@ -1152,6 +1152,7 @@ function aideFake(o: { view?: Record<string, unknown>; aide?: () => Promise<unkn
     aideAsk: rec("aideAsk", o.ask ?? (async () => ({ turn: 2, origin: "person", queued: true }))),
     aideTurns: rec("aideTurns", async () => ({ turns: f.turns })),
     aideNotes: rec("aideNotes", async () => f.notes),
+    aideStart: rec("aideStart", async () => ({ state: "starting" })),
     instructionDecide: rec("instructionDecide", async (id: unknown, d: unknown) => ({ instruction: { ...(f.notes.instructions[0] as object), id }, result: d === "keep" ? "kept" : "rejected" })),
   });
   return f;
@@ -1193,6 +1194,39 @@ describe("RL-45 AC-8 t asks the aide", () => {
     await stop();
     expect(seen).toEqual([true, true, true, true, true]);
     expect(count(f, "aideAsk")).toBe(0);
+  });
+
+  it("t while the aide is stopped or down starts it and opens the prompt; while it runs, no start", async () => {
+    const seen: { state: string; prompt: boolean; starts: number; text: string }[] = [];
+    for (const state of ["stopped", "down", "idle"]) {
+      const f = aideFake({ view: { enabled: true, state, turnsToday: 0, packs: [], openProposals: 0 } });
+      const { t, stop } = await start(f);
+      await sleep(60);
+      t.mark();
+      await t.press("t");
+      await sleep(80);
+      const text = t.since();
+      // Esc closes the prompt, so the q of stop() quits.
+      await t.press(ESC);
+      await stop();
+      seen.push({ state, prompt: text.includes("▌"), starts: count(f, "aideStart"), text });
+    }
+    expect(seen.map((x) => [x.state, x.prompt, x.starts])).toEqual([
+      ["stopped", true, 1],
+      ["down", true, 1],
+      ["idle", true, 0],
+    ]);
+    expect(seen[0]?.text).toContain("aide starting");
+  });
+
+  it("t while the aide is off starts nothing", async () => {
+    const f = aideFake({ view: { enabled: false, state: "off", turnsToday: 0, packs: [], openProposals: 0 } });
+    const { t, stop } = await start(f, LEGACY_AIDE);
+    await sleep(60);
+    await t.press("t");
+    await sleep(60);
+    await stop();
+    expect(count(f, "aideStart")).toBe(0);
   });
 
   it("Esc and Ctrl+C cancel; an empty value makes no call; a delivered ask says so", async () => {

@@ -165,7 +165,9 @@ daemon closes the window; the next question starts it again.
 
 **Ask it.**
 
-- In `mesh`, press `t`, type the question and press Enter. `T` opens the aide panel: the state,
+- In `mesh`, press `t`, type the question and press Enter. When the aide is stopped or down, `t`
+  also starts it (as `mesh aide start`) and the prompt opens while it starts; a question sent
+  before it is up waits in the queue. `T` opens the aide panel: the state,
   the pending standing instructions and the last turns. In the panel, Enter on the top line goes to
   the aide's window; Enter on a pending instruction asks you to keep or reject it. The header shows
   `aide: working` while a turn runs, and the notice `aide answered (T)` shows when an answer comes.

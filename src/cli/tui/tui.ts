@@ -246,6 +246,12 @@ const OLD_DAEMON = "this daemon is older than 0.1.51; restart it with: mesh upgr
 export const AIDE_OFF_TEXT = "the aide is off; turn it on: mesh setup --aide on";
 export const NO_AIDE_TEXT = "this daemon has no aide";
 export const OLD_AIDE_DAEMON = "this daemon is older than the aide session; restart it: mesh upgrade --restart";
+/** `t` while the aide is stopped or down: the TUI starts it and opens the prompt at once. */
+export const AIDE_STARTING_TEXT = "starting the aide (tmux session mesh-aide); type your question";
+/** The start answered: the aide's state, or where to answer the trust question. */
+export function aideStartedText(state: string): string {
+  return state === "starting" ? "aide starting: if Claude asks to trust the folder, answer it: mesh aide" : `aide ${state}`;
+}
 /** RL-45 REQ-TU-2: the longest question the `t` prompt takes, in characters. */
 export const ASK_MAX = 4000;
 /** RL-45 REQ-TU-4: how long the `aide answered (T)` notice stays. */
@@ -2005,6 +2011,29 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       status = daemonErrorText(e);
       draw();
     };
+    /**
+     * `t` while the aide is stopped or down: `POST /local/aide/start` (cause `command`, so it also starts from
+     * down) runs beside the key queue while the prompt is open. An ask sent before the start answers queues.
+     * The reply's status shows only while the starting text still shows; an error always shows.
+     */
+    let aideStarting = false;
+    const startAideForAsk = () => {
+      if (aideStarting || typeof client.aideStart !== "function") return;
+      aideStarting = true;
+      status = AIDE_STARTING_TEXT;
+      void (async () => {
+        try {
+          const r = await client.aideStart();
+          if (status === AIDE_STARTING_TEXT) status = aideStartedText(r.state);
+        } catch (e) {
+          status = aideAskError(e);
+        } finally {
+          aideStarting = false;
+        }
+        await loadAide();
+        draw();
+      })().catch(keyError);
+    };
     const keyQueue = createKeyQueue(
       (key) => {
         if (!isPaste(key)) return onKey(key);
@@ -2386,6 +2415,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
             return draw();
           }
           prompt = { kind: "aide", label: "ask aide: ", value: settings.aide === "line" ? aideDraft : "", target: "aide" };
+          // The aide does not run: start it, and the prompt is open while it starts.
+          if (aide?.state === "stopped" || aide?.state === "down") startAideForAsk();
           return draw();
         }
         if (aideOpen) {

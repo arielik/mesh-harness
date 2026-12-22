@@ -70,7 +70,8 @@ function spread(left: string, right: string, width: number): { left: string; gap
 
 /**
  * RL-62 REQ-62-31 (O1, owner decision 2026-12-21): no aide line while the aide is stopped or down and has no answer
- * from the last 30 min: `t` does nothing useful then, so no `t asks` is drawn; the header says the state instead.
+ * from the last 30 min: no `t asks` is drawn; the header says the state instead. `t` then starts the aide and the
+ * prompt takes the line while it starts.
  */
 export function aideLineHidden(st: AideLineState): boolean {
   return st.kind === "idle" && (st.state === "stopped" || st.state === "down");
