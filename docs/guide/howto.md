@@ -64,10 +64,11 @@ IDLE (1)
 Each column has a fixed width; STATUS takes the rest of the line. NAME is the name you gave
 the session (`mesh run --session`), REPO its repo or folder, CTX the context the session used on
 its last call (input and cache tokens, read from the end of its transcript; `—` until it made
-one) as a percent of its context window: 200k, or 1M once the session has gone past 200k (0.1.80 and
-later; yellow from 70 %, red from 85 %). A session on a 1M model shows against 200k until it passes
-200k; set its window in `~/.config/mesh/tui.json` (`"ctxWindow": { "claude-opus-4-7": 1000000 }`),
-or show tokens with the `ctx` setting. STEP (not shown by default) is the mesh step the session holds,
+one) as a percent of its context window (0.1.80 and later; yellow from 70 %, red from 85 %). The
+window is the `Ctx size` setting (0.1.90 and later; 500k by default), or 1M once the session has gone
+past it; `auto` gives the rule of 0.1.80: 200k, or 1M past 200k. Set the window of one model in
+`~/.config/mesh/tui.json` (`"ctxWindow": { "claude-opus-4-7": 1000000 }`), which wins over
+`Ctx size`, or show tokens with the `ctx` setting. STEP (not shown by default) is the mesh step the session holds,
 `—` for a session that holds none. When the terminal is narrow, columns drop from the right; NAME,
 STATUS and AGE stay. When the list is taller than the window it scrolls with the cursor; `↑ N more
 lines` and `↓ N more lines` say what is out of view. The cursor row is marked `›` and tinted.
@@ -198,6 +199,8 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
   - **Needs-you age** (0.1.81 and later, `"forYouAge"` in the file): `1d`, `3d`, `7d` (default),
     `30d` or `all`. `NEEDS YOU · DECIDE` items older than this fold into one row (above); `all` folds
     nothing.
+  - **Ctx size** (0.1.90 and later, `"ctxSize"` in the file): `auto`, `200k`, `500k` (default) or
+    `1m`. The context window CTX counts against (above); a `"ctxWindow"` entry for the model wins.
 
   Two keys are in the file only: `"mouse": "on"` (off by default; with it a click selects a row, a
   click on the selected row jumps, the wheel moves, and a plain drag no longer selects text) and

@@ -1,6 +1,6 @@
 /**
- * RL-59 T1: the TUI settings (docs/analysis/2026-12-19-tui-redesign-v2.md section 4). Nine are in the `c` panel
- * (columns, ctx, layout, aide, bell; RL-60 forYouAge; RL-62 preview, debriefs, subSessions); two are in the file
+ * RL-59 T1: the TUI settings (docs/analysis/2026-12-19-tui-redesign-v2.md section 4). Ten are in the `c` panel
+ * (columns, ctx, layout, aide, bell; RL-60 forYouAge; RL-62 preview, debriefs, subSessions; ctxSize); two are in the file
  * only (`mouse`, `ctxWindow`). All live in
  * ~/.config/mesh/tui.json next to keys other code keeps there (the escape-time hint); a save keeps them.
  *
@@ -39,6 +39,18 @@ export type DebriefMode = (typeof DEBRIEF_MODES)[number];
 /** RL-62 F6: child sessions under their parent, unfolded (`open`) or folded at the start, or flat as in 0.1.82. */
 export const SUB_SESSION_MODES = ["open", "folded", "flat"] as const;
 export type SubSessionMode = (typeof SUB_SESSION_MODES)[number];
+/** The default context window of a session (a `ctxWindow` entry for its model wins). `auto`: 200k, or 1M once past 200k. */
+export const CTX_SIZES = ["auto", "200k", "500k", "1m"] as const;
+export type CtxSize = (typeof CTX_SIZES)[number];
+/** A `ctxSize` in tokens; undefined for `auto`. */
+export function ctxSizeTokens(c: CtxSize): number | undefined {
+  return c === "auto" ? undefined : c === "1m" ? 1_000_000 : Number(c.slice(0, -1)) * 1000;
+}
+/** The window table the views use: `ctxWindow` from the file, with `ctxSize` as the default under `*`. */
+export function ctxWindows(s: Pick<TuiSettings, "ctxSize" | "ctxWindow">): Readonly<Record<string, number>> {
+  const n = ctxSizeTokens(s.ctxSize);
+  return n === undefined ? s.ctxWindow : { "*": n, ...s.ctxWindow };
+}
 
 export interface TuiSettings {
   columns: readonly ColumnKey[];
@@ -54,13 +66,15 @@ export interface TuiSettings {
   debriefs: DebriefMode;
   /** RL-62 REQ-62-36: how child sessions show. */
   subSessions: SubSessionMode;
+  /** The default context window (see CTX_SIZES). */
+  ctxSize: CtxSize;
   /** File only: SGR mouse reports (click selects, click again jumps, wheel scrolls). Off: a drag selects text. */
   mouse: MouseMode;
   /** File only: the context window per model, for a session the 200k / 1M rule gets wrong. */
   ctxWindow: Readonly<Record<string, number>>;
 }
 
-export const DEFAULT_SETTINGS: TuiSettings = { columns: DEFAULT_COLUMNS, ctx: "percent", layout: "auto", aide: "line", bell: "off", forYouAge: "7d", preview: "off", debriefs: "pane", subSessions: "open", mouse: "off", ctxWindow: {} };
+export const DEFAULT_SETTINGS: TuiSettings = { columns: DEFAULT_COLUMNS, ctx: "percent", layout: "auto", aide: "line", bell: "off", forYouAge: "7d", preview: "off", debriefs: "pane", subSessions: "open", ctxSize: "500k", mouse: "off", ctxWindow: {} };
 
 function oneOf<T extends string>(values: readonly T[], v: unknown): T | undefined {
   return typeof v === "string" && (values as readonly string[]).includes(v) ? (v as T) : undefined;
@@ -103,13 +117,14 @@ export function loadSettings(configDir: string): TuiSettings {
     preview: oneOf(PREVIEW_MODES, j.preview) ?? DEFAULT_SETTINGS.preview,
     debriefs: oneOf(DEBRIEF_MODES, j.debriefs) ?? DEFAULT_SETTINGS.debriefs,
     subSessions: oneOf(SUB_SESSION_MODES, j.subSessions) ?? DEFAULT_SETTINGS.subSessions,
+    ctxSize: oneOf(CTX_SIZES, j.ctxSize) ?? DEFAULT_SETTINGS.ctxSize,
     mouse: oneOf(MOUSE_MODES, j.mouse) ?? DEFAULT_SETTINGS.mouse,
     ctxWindow: windows(j.ctxWindow),
   };
 }
 
 /** The settings the `c` panel changes; saved into tui.json, every other key of the file stays. */
-export type SavedSetting = Partial<Pick<TuiSettings, "ctx" | "layout" | "aide" | "bell" | "forYouAge" | "preview" | "debriefs" | "subSessions" | "columns">>;
+export type SavedSetting = Partial<Pick<TuiSettings, "ctx" | "layout" | "aide" | "bell" | "forYouAge" | "preview" | "debriefs" | "subSessions" | "ctxSize" | "columns">>;
 
 export function saveSettings(configDir: string, s: SavedSetting): void {
   const p = tuiConfigPath(configDir);
@@ -126,14 +141,14 @@ export function layoutFor(flag: string | undefined, env: Record<string, string |
 // ---------------------------------------------------------------------------------------------
 // The `c` panel: one row per setting; ←/→ or Space change a value (saved at once), ⏎ on Columns opens the picker.
 
-export type SettingRow = "columns" | "ctx" | "layout" | "aide" | "bell" | "forYouAge" | "preview" | "debriefs" | "subSessions";
-export const SETTING_ROWS: readonly SettingRow[] = ["columns", "ctx", "layout", "aide", "bell", "forYouAge", "preview", "debriefs", "subSessions"];
+export type SettingRow = "columns" | "ctx" | "layout" | "aide" | "bell" | "forYouAge" | "preview" | "debriefs" | "subSessions" | "ctxSize";
+export const SETTING_ROWS: readonly SettingRow[] = ["columns", "ctx", "layout", "aide", "bell", "forYouAge", "preview", "debriefs", "subSessions", "ctxSize"];
 
 export interface SettingsPanel {
   cursor: number;
 }
 
-const CHOICES: Record<Exclude<SettingRow, "columns">, readonly string[]> = { ctx: CTX_MODES, layout: LAYOUTS, aide: AIDE_MODES, bell: BELL_MODES, forYouAge: FOR_YOU_AGES, preview: PREVIEW_MODES, debriefs: DEBRIEF_MODES, subSessions: SUB_SESSION_MODES };
+const CHOICES: Record<Exclude<SettingRow, "columns">, readonly string[]> = { ctx: CTX_MODES, layout: LAYOUTS, aide: AIDE_MODES, bell: BELL_MODES, forYouAge: FOR_YOU_AGES, preview: PREVIEW_MODES, debriefs: DEBRIEF_MODES, subSessions: SUB_SESSION_MODES, ctxSize: CTX_SIZES };
 
 export const SETTING_ABOUT: Record<SettingRow, string> = {
   columns: "the columns of the list (⏎ chooses)",
@@ -145,6 +160,7 @@ export const SETTING_ABOUT: Record<SettingRow, string> = {
   preview: "on: a live preview of the selected session's pane in Detail · off: none, no pane is read",
   debriefs: "pane: debriefs in their own pane at the bottom · off: no pane (the header counts them, O lists them)",
   subSessions: "open: child sessions under their parent · folded: parents start folded (→ unfolds) · flat: no tree",
+  ctxSize: "the context window CTX counts against · auto: 200k, 1M once past it · a ctxWindow model entry wins",
 };
 
 /** The value of a row as text. */

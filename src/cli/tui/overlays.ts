@@ -71,7 +71,7 @@ export function renderKeys(v: Frame & { top?: number | undefined }): string[] {
   return [...head, ...shown, ...footer].slice(0, Math.max(0, v.height));
 }
 
-const LABELS: Record<SettingRow, string> = { columns: "Columns", ctx: "CTX", layout: "Layout", aide: "Aide", bell: "Bell", forYouAge: "Needs-you age", preview: "Preview", debriefs: "Debriefs", subSessions: "Sub-sessions" };
+const LABELS: Record<SettingRow, string> = { columns: "Columns", ctx: "CTX", layout: "Layout", aide: "Aide", bell: "Bell", forYouAge: "Needs-you age", preview: "Preview", debriefs: "Debriefs", subSessions: "Sub-sessions", ctxSize: "Ctx size" };
 /** The label column of the `c` panel: the longest label and a space. */
 const LABEL_W = Math.max(...Object.values(LABELS).map((l) => l.length)) + 1;
 

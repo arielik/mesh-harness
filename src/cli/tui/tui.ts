@@ -22,7 +22,7 @@ import { AIDE_TYPING_HINTS, AideLineTurns, aideLineHidden, aideLineState, render
 import { ActivityPoller, composeLayout, detailPanelWidth, drawnLayout, nextLayout, PreviewPoller, previewVersion, type ForYouRow } from "./layouts.ts";
 import { actOutcome, buildForYou, freshRows, itemKeys, OLDER_KEY, olderRow, itemPages, openHints, openLines, pagerLines, proposalTextPages, renderPager, SnoozeStore, type ForYouItem, type PagerState } from "./foryou.ts";
 import { Screen, statsEnabled, visibleWidth, type Region } from "./screen.ts";
-import { BELL_LABELS, type BellMode, DEFAULT_SETTINGS, forYouAgeMs, settingsKey, type Layout, type SavedSetting, type SettingsPanel, type TuiSettings } from "./settings.ts";
+import { BELL_LABELS, type BellMode, ctxWindows, DEFAULT_SETTINGS, forYouAgeMs, settingsKey, type Layout, type SavedSetting, type SettingsPanel, type TuiSettings } from "./settings.ts";
 import { createTheme } from "./theme.ts";
 import { buildDebriefs, type DebriefItem } from "./debriefs.ts";
 import {
@@ -607,7 +607,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       upgradeKey: outdatedNotice !== undefined,
       theme,
       ctx: settings.ctx,
-      ctxWindow: settings.ctxWindow,
+      ctxWindow: ctxWindows(settings),
       top: listTop,
       find,
       unread,

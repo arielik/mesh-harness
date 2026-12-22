@@ -153,7 +153,7 @@ export const CTX_WINDOW_1M = 1_000_000;
 
 /**
  * RL-59 T1 (v2 S4/S5): the context window of a session: `ctxWindow[model]` (the model with or without its
- * `claude-` prefix), else 1M once its context went past 200k, else 200k. Known gap: a 1M session under 200k
+ * `claude-` prefix), else `windows["*"]` (the `ctxSize` setting) or 200k, raised to 1M once the context went past it. Known gap: a 1M session under 200k
  * counts against 200k (Claude Code's session file names no window).
  */
 export function ctxWindowOf(s: Pick<Session, "model" | "ctxTokens">, windows?: Readonly<Record<string, number>>): number {
@@ -161,7 +161,9 @@ export function ctxWindowOf(s: Pick<Session, "model" | "ctxTokens">, windows?: R
     const w = windows[s.model] ?? windows[s.model.replace(/^claude-/, "")] ?? windows[`claude-${s.model}`];
     if (w !== undefined && w > 0) return w;
   }
-  return (s.ctxTokens ?? 0) > CTX_WINDOW ? CTX_WINDOW_1M : CTX_WINDOW;
+  // The `ctxSize` setting arrives as `*`; a session past it (and under 1M) counts against 1M.
+  const base = windows?.["*"] !== undefined && windows["*"] > 0 ? windows["*"] : CTX_WINDOW;
+  return (s.ctxTokens ?? 0) > base && base < CTX_WINDOW_1M ? CTX_WINDOW_1M : base;
 }
 
 /** RL-59 T1: the context in use as a percent of its window, or undefined when unknown. */

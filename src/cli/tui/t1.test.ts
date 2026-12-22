@@ -14,7 +14,7 @@ import { ctxPercent, ctxWindowOf } from "./columns.ts";
 import { MOUSE_OFF, MOUSE_ON } from "./mouse.ts";
 import { keyLines, renderKeys, renderSettings } from "./overlays.ts";
 import { findMatch, HINT_TAIL, hintLine, listHints, renderList, viewport } from "./render.ts";
-import { DEFAULT_SETTINGS, layoutFor, loadSettings, saveSettings, settingsKey, type SavedSetting } from "./settings.ts";
+import { ctxWindows, cycleSetting, DEFAULT_SETTINGS, layoutFor, loadSettings, saveSettings, settingsKey, type SavedSetting } from "./settings.ts";
 import { createTheme, MESH_NIGHT } from "./theme.ts";
 import { runTui, type TuiOptions } from "./tui.ts";
 
@@ -308,6 +308,14 @@ describe("RL-59 T1 CTX percent", () => {
     // ctxWindow by model, with or without the claude- prefix.
     expect(ctxWindowOf({ model: "claude-opus-x", ctxTokens: 10 }, { "opus-x": 500_000 })).toBe(500_000);
     expect(ctxWindowOf({ model: "claude-opus-x", ctxTokens: 10 }, { "claude-opus-x": 400_000 })).toBe(400_000);
+    // The ctxSize setting (as "*"): the default window, 1M once past it; a model entry wins.
+    expect(ctxWindows(DEFAULT_SETTINGS)).toEqual({ "*": 500_000 });
+    expect(ctxWindows({ ctxSize: "auto", ctxWindow: {} })).toEqual({});
+    expect(ctxWindowOf({ ctxTokens: 300_000 }, ctxWindows(DEFAULT_SETTINGS))).toBe(500_000);
+    expect(ctxWindowOf({ ctxTokens: 600_000 }, ctxWindows(DEFAULT_SETTINGS))).toBe(1_000_000);
+    expect(ctxWindowOf({ ctxTokens: 300_000 }, ctxWindows({ ctxSize: "200k", ctxWindow: {} }))).toBe(1_000_000);
+    expect(ctxWindowOf({ model: "opus-x", ctxTokens: 10 }, ctxWindows({ ctxSize: "1m", ctxWindow: { "opus-x": 400_000 } }))).toBe(400_000);
+    expect(cycleSetting(DEFAULT_SETTINGS, "ctxSize", 1)).toEqual({ ctxSize: "1m" });
     const theme = createTheme({ COLORTERM: "truecolor" });
     const warn = `\x1b[38;2;224;175;104m`;
     const bad = `\x1b[38;2;247;118;142m`;
@@ -353,7 +361,7 @@ describe("RL-59 T1 settings", () => {
     expect(settingsKey(p, DEFAULT_SETTINGS, "\x1b[D")).toEqual({ kind: "set", change: { subSessions: "flat" } });
     // j stops at the last row.
     expect(settingsKey(p, DEFAULT_SETTINGS, "j")).toEqual({ kind: "none" });
-    expect(p.cursor).toBe(8);
+    expect(p.cursor).toBe(9);
     const lines = renderSettings({ cursor: 6 }, DEFAULT_SETTINGS, { width: 120, height: 24, header: "mesh", color: false }).join("\n");
     expect(lines).toMatch(/› Preview +off +on: a live preview/);
   });
@@ -398,7 +406,8 @@ describe("RL-59 T1 settings", () => {
     await s.t.press("q");
     const list = s.t.screen();
     await s.stop();
-    expect(before).toContain("46%");
+    // 92k of the default 500k ctxSize.
+    expect(before).toContain("18%");
     for (const k of ["SETTINGS", "Columns", "CTX", "Layout", "Aide", "Bell", '"mouse"', "ctxWindow"]) expect(panel).toContain(k);
     expect(changed).toContain("ctx: tokens (saved)");
     // RL-66 REQ-NYV-3: the status line shows the shown bell label.
