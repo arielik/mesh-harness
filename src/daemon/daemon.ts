@@ -529,6 +529,9 @@ export class Daemon {
   private provenanceSent = new Set<string>();
   /** session:step pairs already bound at the hub after a SessionStart. */
   private boundSteps = new Set<string>();
+  /** A step's plan mode (null: none), from the step cache or one hub read; a step's mode never changes. */
+  private stepModes = new Map<string, string | null>();
+  private stepModesReading = new Set<string>();
   /** MM-3: machine-wide offer messages being handled now, and how handled ones were acked. */
   private offersInFlight = new Set<number>();
   /** MM-4: launches started for an offer (by offer message id), counted for maxSessions until seen or expired. */
@@ -2968,7 +2971,7 @@ export class Daemon {
   tick(): void {
     const now = this.deps.now();
     this.checkOpenCodeServers();
-    this.commit(applyTick(this.sessions, this.ctx(), this.runs?.liveRunSids()));
+    this.commit(applyTick(this.sessions, this.ctx(), this.runs?.liveRunSids(), this.debriefSids()));
     // RL-62 REQ-62-24: the 6 h cap and ended sessions.
     this.refreshSubagents();
     this.autopilot();
@@ -2987,6 +2990,40 @@ export class Daemon {
     this.store.pruneEventLog(now - 30 * 24 * 60 * 60_000);
     this.store.pruneStepCache(now - 30 * 24 * 60 * 60_000);
     this.store.pruneAgentRuns(now - 60 * 24 * 60 * 60_000);
+  }
+
+  /**
+   * The live sessions that hold a debrief step: they wait for their person by design, so they never
+   * stall. A step whose mode is not known yet is read from the step cache, else from the hub once
+   * (in the background; the next tick uses the answer).
+   */
+  private debriefSids(): Set<string> {
+    const out = new Set<string>();
+    for (const s of this.sessions) {
+      if (s.state === "ended" || s.step === undefined) continue;
+      if (this.stepModeOf(s.step) === "debrief") out.add(s.sid);
+    }
+    return out;
+  }
+
+  private stepModeOf(step: string): string | null | undefined {
+    const known = this.stepModes.get(step);
+    if (known !== undefined) return known;
+    const cached = this.store.cachedStep(step);
+    if (cached) {
+      const mode = cached.ctx.step.policy?.mode ?? null;
+      this.stepModes.set(step, mode);
+      return mode;
+    }
+    const link = this.link;
+    if (!link || link.offline || this.stepModesReading.has(step)) return undefined;
+    this.stepModesReading.add(step);
+    void link
+      .rpc<StepView>("GET", `/v1/steps/${encodeURIComponent(step)}`)
+      .then((v) => void this.stepModes.set(step, v.context.step.policy?.mode ?? null))
+      .catch(() => undefined)
+      .finally(() => this.stepModesReading.delete(step));
+    return undefined;
   }
 
   /** Nudge stalled sessions, escalate after two nudges (plan §3.6). */

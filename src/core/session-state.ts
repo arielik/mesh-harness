@@ -321,6 +321,9 @@ function applyEntry(s: Session, e: AgentEntry, now: number, shells?: number, sto
     } else if (e.status === "idle") {
       // A question asked in plain text also reads idle; keep it (spike S7).
       if (s.state === "needs_you" && s.needs === "question") return;
+      // Stalled is idle that has lasted (applyTick): an idle reading keeps it. Setting idle here made the
+      // row flip between stalled (each tick) and idle (each reconcile) and sent session.stalled again each time.
+      if (s.state === "stalled" && !runsShells(s)) return;
       // A command still running under Claude: the session is at work, not free.
       if (runsShells(s)) setWorking(s);
       else setIdle(s);
@@ -657,9 +660,11 @@ export function endSessions(sessions: Session[], sids: ReadonlySet<string>, reas
 
 /**
  * Time-based rules: quiet flag, stalled, presumed end. RL-7: sessions in `keep` (a running headless
- * run's sessions) are never stalled or presumed ended; the run's end ends them.
+ * run's sessions) are never stalled or presumed ended; the run's end ends them. Sessions in `noStall`
+ * (a debrief step's session: it waits for its person by design) are never stalled; one stalled
+ * already goes back to idle.
  */
-export function applyTick(sessions: Session[], ctx: Ctx, keep?: ReadonlySet<string>): Result {
+export function applyTick(sessions: Session[], ctx: Ctx, keep?: ReadonlySet<string>, noStall?: ReadonlySet<string>): Result {
   const rules = ctx.rules ?? DEFAULT_RULES;
   const changed: string[] = [];
   const next = sessions.map((orig) => {
@@ -674,7 +679,9 @@ export function applyTick(sessions: Session[], ctx: Ctx, keep?: ReadonlySet<stri
       s.quiet = false;
     }
     const kept = keep?.has(s.sid) === true;
-    if (!kept && s.state === "idle" && s.step !== undefined && !runsShells(s) && ctx.now - (s.lastStopAt ?? s.lastEventAt) > rules.stallAfterMs) {
+    const mayStall = !kept && noStall?.has(s.sid) !== true;
+    if (!mayStall && s.state === "stalled") s.state = "idle";
+    if (mayStall && s.state === "idle" && s.step !== undefined && !runsShells(s) && ctx.now - (s.lastStopAt ?? s.lastEventAt) > rules.stallAfterMs) {
       s.state = "stalled";
     }
     if (!kept && !s.seenByReconciler && ctx.now - activity > rules.presumedEndAfterMs) {

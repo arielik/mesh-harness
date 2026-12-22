@@ -191,6 +191,28 @@ describe("time rules", () => {
     expect(only(applyTick(sessions, ctx(DEFAULT_RULES.stallAfterMs - 1)).sessions).state).toBe("idle");
   });
 
+  it("keeps a stalled session stalled when the reconciler reads it idle (no flicker)", () => {
+    const idle: AgentEntry = { kind: "interactive", pid: 100, sessionId: "c1", status: "idle" };
+    let sessions = run([hook("Stop", 0), { obs: [idle], at: 1 }]);
+    sessions = sessions.map((s) => ({ ...s, step: "G1.a" }));
+    sessions = applyTick(sessions, ctx(DEFAULT_RULES.stallAfterMs + 1)).sessions;
+    expect(only(sessions).state).toBe("stalled");
+    const r = applyObservation(sessions, [idle], ctx(DEFAULT_RULES.stallAfterMs + 5_000));
+    expect(only(r.sessions).state).toBe("stalled");
+    // A new turn still leaves the stall.
+    const busy = applyObservation(r.sessions, [{ ...idle, status: "busy" }], ctx(DEFAULT_RULES.stallAfterMs + 10_000));
+    expect(only(busy.sessions).state).toBe("working");
+  });
+
+  it("never stalls a session in noStall (a debrief), and takes one stalled back to idle", () => {
+    let sessions = run([hook("Stop", 0)]);
+    sessions = sessions.map((s) => ({ ...s, step: "G1.debrief" }));
+    const no = new Set(["sid-1"]);
+    expect(only(applyTick(sessions, ctx(DEFAULT_RULES.stallAfterMs + 1), undefined, no).sessions).state).toBe("idle");
+    const stalled = applyTick(sessions, ctx(DEFAULT_RULES.stallAfterMs + 1)).sessions;
+    expect(only(applyTick(stalled, ctx(DEFAULT_RULES.stallAfterMs + 2), undefined, no).sessions).state).toBe("idle");
+  });
+
   it("presumes a hook-only session ended after long silence", () => {
     const sessions = run([hook("Stop", 0)]);
     expect(only(applyTick(sessions, ctx(DEFAULT_RULES.presumedEndAfterMs + 1)).sessions).endedReason).toBe("presumed ended");

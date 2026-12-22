@@ -261,6 +261,22 @@ describe("M2: messages, questions, autopilot", () => {
     expect(alice.notes.filter((n) => n.includes("stalled"))).toHaveLength(1);
   });
 
+  it("never stalls (or nudges) a session that holds a debrief step", async () => {
+    const { alice } = people;
+    const G = await goal(alice);
+    const step = `${G}.proto`;
+    hook(alice, "SessionStart", 100);
+    await tool(alice, 100, "mesh_claim", { step });
+    hook(alice, "Stop", 100, { stop_hook_active: false, last_assistant_message: "The review page is open." });
+    // The step's cached context says debrief (the plan here has none; the daemon reads the mode from it).
+    const view: Json = await (await fetch(`${hub.url}/v1/steps/${step}`, { headers: { authorization: `Bearer ${alice.login.token}` } })).json();
+    alice.store.cacheStep({ ...view.context, step: { ...view.context.step, policy: { ...view.context.step.policy, mode: "debrief" } } }, clock);
+    clock += 6 * 60_000;
+    alice.daemon.tick();
+    expect(sessionOf(alice, 100).state).toBe("idle");
+    expect(sessionOf(alice, 100).nudges ?? 0).toBe(0);
+  });
+
   it("binds a session started by `mesh run --step` (X-Mesh-Step) to the claimed step", async () => {
     const { alice } = people;
     const G = await goal(alice);

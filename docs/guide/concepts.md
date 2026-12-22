@@ -1,6 +1,6 @@
 # Concepts
 
-**Session.** A Claude Code session the daemon knows about: interactive in tmux, background, or `claude -p`. Its state is one of *working*, *needs you* (permission, question, dialog, input), *idle*, *stalled* or *ended*. `claude agents --json` is the authority for its status; hooks make it fast.
+**Session.** A Claude Code session the daemon knows about: interactive in tmux, background, or `claude -p`. Its state is one of *working*, *needs you* (permission, question, dialog, input), *idle*, *stalled* or *ended*. A session that holds a step and stays idle for 5 minutes is *stalled*; a session that holds a debrief step never is, because it waits for its person by design. `claude agents --json` is the authority for its status; hooks make it fast.
 
 **Goal.** A piece of work for the team, with an owner. It starts with a *design* step (a goal made by a pulse or by ingest starts with its plan approved instead; see [Pulses](#pulses)). Optional `refs` hold the team's own ids (`--refs spec=SPEC-7,backlog=ROW-42`). A plan approved on a done goal that adds work reopens it to in_progress; a replan reopens it to design; dropped goals stay closed, and so do done goals a pulse, a calibration or a spot check opened, and clean-audit goals (0.1.45, RL-28). Until the approval a done goal with a pending plan stays done, and `GET /v1/goals?state=open` lists it with the open goals.
 
