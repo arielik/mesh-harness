@@ -267,6 +267,34 @@ describe("message delivery (plan §6.4)", () => {
     expect((await http("POST", "/local/kill", null)).status).toBe(400);
   });
 
+  it("0.1.90: scope idle kills an idle session (SIGTERM, no SIGCONT); scope any a working one; idle refuses working", async () => {
+    await post("session-start", fixture("interactive.SessionStart.startup"));
+    await observe([live("idle")]);
+    const [s] = await sessions();
+    expect(s?.state).toBe("idle");
+    f.alive = { 4242: false };
+    const r = await http("POST", "/local/kill", { sid: s?.sid, scope: "idle" });
+    expect(r.status).toBe(200);
+    expect(r.json).toMatchObject({ signal: "SIGTERM", session: { state: "ended", endedReason: "killed by you" } });
+    expect(f.signals).toEqual([[4242, "SIGTERM"]]);
+    expect((await http("POST", "/local/kill", { sid: s?.sid, scope: "nope" })).status).toBe(400);
+  });
+
+  it("0.1.90: scope idle refuses a working session; scope any kills it", async () => {
+    await post("session-start", fixture("interactive.SessionStart.startup"));
+    await observe([live("busy")]);
+    const [s] = await sessions();
+    expect(s?.state).toBe("working");
+    let r = await http("POST", "/local/kill", { sid: s?.sid, scope: "idle" });
+    expect(r.status).toBe(409);
+    expect(r.json.error).toContain("not idle; X kills any session");
+    expect(f.signals ?? []).toEqual([]);
+    f.alive = { 4242: false };
+    r = await http("POST", "/local/kill", { sid: s?.sid, scope: "any" });
+    expect(r.status).toBe(200);
+    expect(f.signals).toEqual([[4242, "SIGTERM"]]);
+  });
+
   it("RL-39 r1 M1: refuses when the pid is no longer this session's Claude (a reused pid)", async () => {
     await post("session-start", fixture("interactive.SessionStart.startup"));
     f.stopped = { 4242: true };

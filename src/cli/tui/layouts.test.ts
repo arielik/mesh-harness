@@ -789,9 +789,11 @@ describe("RL-62 WP4 preview setting, KEYS fact, aide line", () => {
     expect(panel).toContain("KEYS           ⏎ jump · s say");
     for (const k of ["a autopilot", "L labels", "n next step"]) expect(panel).not.toContain(k);
     expect(sessionKeys(sess(2, { claudeOutdated: true, suspended: true }), "session")).toBe("⏎ jump · s say · x kill · U restart");
-    expect(sessionKeys(sess(2), "parent-open")).toBe("⏎ jump · ← fold · s say");
-    expect(sessionKeys(sess(2), "parent-folded")).toBe("⏎ jump · → unfold · s say");
-    expect(sessionKeys(sess(2), "child")).toBe("⏎ jump to its parent");
+    expect(sessionKeys(sess(2, { state: "working" }), "parent-open")).toBe("⏎ jump · ← fold · s say");
+    expect(sessionKeys(sess(2, { state: "working" }), "parent-folded")).toBe("⏎ jump · → unfold · s say");
+    // An idle session: x kills it.
+    expect(sessionKeys(sess(2, { state: "idle" }), "session")).toBe("⏎ jump · s say · x kill");
+    expect(sessionKeys(sess(2, { state: "working" }), "child")).toBe("⏎ jump to its parent");
   });
 
   it("test_RL62_REQ31_aide_line_hidden_when_stopped_or_down: no line and no t asks; an answer still shows", () => {

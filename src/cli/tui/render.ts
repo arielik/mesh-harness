@@ -140,7 +140,7 @@ export interface View {
   login?: string | undefined;
   /** `l` logs in: the hints name it. */
   loginKey?: boolean | undefined;
-  /** RL-39: the selected session is suspended: the hints name `x kill`. */
+  /** RL-39: the selected session is suspended or idle: the hints name `x kill`. */
   killKey?: boolean | undefined;
   /** RL-33: the Ctrl+R confirm line (RL-39: and the kill confirm), in place of the hints. */
   confirm?: string | undefined;

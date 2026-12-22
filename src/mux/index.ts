@@ -28,6 +28,7 @@ export {
   setPaneOption,
   sessionPane,
   setSessionOption,
+  returnOnExit,
   tmuxVersion,
   windowName,
   type TmuxOpts,

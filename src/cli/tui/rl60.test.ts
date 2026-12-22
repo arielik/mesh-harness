@@ -332,7 +332,7 @@ describe("RL-60 S4 keys typed while away", () => {
     expect(typedWhileAway).toBe(true);
     expect(stillRunning).toBe(true);
     expect(screen).toContain("back from bg-1");
-    expect(screen).not.toMatch(/Kill|kill /);
+    expect(screen).not.toMatch(/Kill \S+ \(pid|killing|killed/);
     expect(f.count("kill")).toBe(0);
     expect(f.count("act")).toBe(0);
     expect(moved).toContain("›");

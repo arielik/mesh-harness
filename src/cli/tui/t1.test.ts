@@ -152,7 +152,7 @@ describe("RL-59 T1 screen layer and viewport", () => {
     await sleep(2_100);
     const after = s.t.frames.length;
     const sessionsAfter = s.f.calls.filter((c) => c === "sessions").length;
-    // A key that moves the cursor writes the two rows that changed, not the frame.
+    // A key that moves the cursor writes the two rows that changed and the hint line (the idle row adds x kill), not the frame.
     await s.t.press("j");
     const moved = s.t.frames.slice(after).join("");
     await s.stop();
@@ -160,7 +160,7 @@ describe("RL-59 T1 screen layer and viewport", () => {
     expect(after).toBe(before);
     expect(moved).toContain("\x1b[?2026h");
     // eslint-disable-next-line no-control-regex -- cursor moves
-    expect(moved.match(/\x1b\[\d+;1H/g)?.length).toBe(2);
+    expect(moved.match(/\x1b\[\d+;1H/g)?.length).toBe(3);
     expect(moved).not.toContain("\x1b[2J");
   }, 10_000);
 

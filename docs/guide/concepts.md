@@ -785,7 +785,9 @@ checkout, then the least depth, then the newest HEAD), so a second clone or work
 folder name does not stop it. In the terminal UI, `y` inside an opened debrief runs
 `mesh debrief <step> --session debrief-<random> --no-tui --no-bind`: the new tmux session
 `debrief-<random>` has the Claude debrief session as its only window, and the UI switches you to it.
-When that session ends, tmux moves you to another session (`detach-on-destroy off`). The `mesh-debrief`
+When that session ends, tmux brings you back to the UI's tmux session and closes `debrief-<random>`
+(0.1.91 and later: a `pane-died` hook with `remain-on-exit on`; before, tmux moved you to the most
+recently active other session, `detach-on-destroy off`). The `mesh-debrief`
 skill (installed by `mesh setup`) has the session call `mesh_context` (its `debrief items` input
 lists the items most severe first, with evidence locations and near-matches; the report is another
 input, both fenced as untrusted data) and review each item as a critic against the current code: a

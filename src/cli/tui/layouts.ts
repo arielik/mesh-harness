@@ -304,7 +304,7 @@ export function sessionKeys(s: Session, row: HintContext | undefined, home?: str
       : row === "child-loose"
         ? ["⏎ jump"]
         : ["⏎ jump", row === "parent-open" ? "← fold" : row === "parent-folded" ? "→ unfold" : "", "s say"];
-  return [...keys, s.suspended ? "x kill" : "", s.claudeOutdated ? "U restart" : ""].filter(Boolean).join(" · ");
+  return [...keys, s.suspended || s.state === "idle" ? "x kill" : "", s.claudeOutdated ? "U restart" : ""].filter(Boolean).join(" · ");
 }
 
 /** A labelled fact as lines at a width: the label dim, the text wrapped under itself (at most `max` lines). */

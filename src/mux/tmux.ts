@@ -195,6 +195,21 @@ export async function setSessionOption(session: string, option: string, value: s
   return (await tmux(o, ["set-option", "-t", `=${session}:`, option, value])).code === 0;
 }
 
+/**
+ * When the program in `pane` (the only pane of `session`) exits, move the client that shows `session` to `returnTo`
+ * and close `session`. With only `detach-on-destroy off`, tmux moves the client to the most recently active other
+ * session, which is often not the one the person came from. It sets a `pane-died` hook on the session, then
+ * `remain-on-exit on` on the pane's window (only once the hook is there, so a dead pane never stays). Names with
+ * characters other than letters, digits, `_` and `-` are refused (false): they go into a tmux command string.
+ */
+export async function returnOnExit(session: string, pane: string, returnTo: string, o: TmuxOpts = {}): Promise<boolean> {
+  const safe = /^[\w-]+$/;
+  if (!safe.test(session) || !safe.test(returnTo) || session === returnTo) return false;
+  const hook = `if-shell -F '#{session_attached}' 'switch-client -t =${returnTo}:' ; kill-session -t =${session}`;
+  if ((await tmux(o, ["set-hook", "-t", `=${session}:`, "pane-died", hook])).code !== 0) return false;
+  return (await tmux(o, ["set-option", "-w", "-t", pane, "remain-on-exit", "on"])).code === 0;
+}
+
 /** RL-49 REQ-TS-2: the most clients that `moveClientsBack` moves. */
 const MOVE_CLIENTS_MAX = 4;
 

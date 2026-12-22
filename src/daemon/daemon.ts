@@ -1505,6 +1505,29 @@ export class Daemon {
     // The flag is from the last reconcile: ask /proc again, so a session resumed since is never killed.
     const now = this.stoppedOf([pid])?.get(pid);
     if (now !== true) throw new HttpError(409, now === false ? `${name} runs again (pid ${pid}); not killed` : `cannot read the state of pid ${pid}; not killed`);
+    return await this.terminate(s, true, "suspended");
+  }
+
+  /**
+   * Kill a live session's Claude that its person chose in the list: `idle` (the `x` key) kills a suspended or an idle
+   * session, `any` (the `X` key, after a confirm) any live one. A suspended session goes through `killSuspended`.
+   * The same pid check, SIGTERM, grace and SIGKILL; the session ends as "killed by you".
+   */
+  async killSession(sid: string, scope: "idle" | "any"): Promise<{ session: Session; signal: "SIGTERM" | "SIGKILL" }> {
+    const s = this.sessions.find((x) => x.sid === sid && x.state !== "ended");
+    if (!s) throw new HttpError(404, "no live session with that id");
+    if (s.suspended) return await this.killSuspended(sid);
+    const name = sessionName(s);
+    if (s.pid === undefined) throw new HttpError(409, `${name} has no known pid; not killed`);
+    if (scope === "idle" && s.state !== "idle") throw new HttpError(409, `${name} is ${s.state.replace("_", " ")}, not idle; X kills any session`);
+    return await this.terminate(s, false, s.state);
+  }
+
+  /** RL-39: the pid check and the signals of a kill; `stopped`: the process is stopped, so it gets SIGCONT too. */
+  private async terminate(s: Session, stopped: boolean, what: string): Promise<{ session: Session; signal: "SIGTERM" | "SIGKILL" }> {
+    const sid = s.sid;
+    const name = sessionName(s);
+    const pid = s.pid as number;
     // RL-39 r1 M1: the pid must still be this session's Claude (not a reused pid): `claude agents`
     // lists it, with one of the session's Claude ids when it names one.
     const listed = (await this.deps.listAgents())?.find((e) => e.pid === pid);
@@ -1516,7 +1539,7 @@ export class Daemon {
     // RL-45 REQ-AS-3: a kill of the supervised aide is a daemon end, not a crash.
     this.supervisor?.beforeKill(sid);
     if (!signal(pid, "SIGTERM")) throw new HttpError(409, `could not signal pid ${pid}`);
-    signal(pid, "SIGCONT");
+    if (stopped) signal(pid, "SIGCONT");
     let used: "SIGTERM" | "SIGKILL" = "SIGTERM";
     const alive = this.deps.alive ?? (() => false);
     const until = Date.now() + (this.deps.killGraceMs ?? KILL_GRACE_MS);
@@ -1525,7 +1548,7 @@ export class Daemon {
       signal(pid, "SIGKILL");
       used = "SIGKILL";
     }
-    this.deps.log(`killed suspended session ${name} (pid ${pid}, ${used})`);
+    this.deps.log(`killed ${what} session ${name} (pid ${pid}, ${used})`);
     // RL-39 r1 M2: like a remote stop, the hub hears of it at once (a step it held pauses from now).
     this.endRunSessions(new Set([sid]), "killed by you");
     return { session: this.sessions.find((x) => x.sid === sid) as Session, signal: used };
@@ -3144,9 +3167,12 @@ export class Daemon {
       if (req.method === "POST" && path === "/local/labels") return send(res, 200, await this.labels(await readJson(req)));
       if (req.method === "POST" && path === "/local/kill") {
         const raw = await readJson(req);
-        const b = (typeof raw === "object" && raw !== null ? raw : {}) as { sid?: unknown };
+        const b = (typeof raw === "object" && raw !== null ? raw : {}) as { sid?: unknown; scope?: unknown };
         if (typeof b.sid !== "string" || b.sid === "") throw new HttpError(400, "expected {sid}");
-        return send(res, 200, await this.killSuspended(b.sid));
+        // No scope (mesh kill, a TUI before 0.1.90): a suspended session only.
+        if (b.scope === undefined || b.scope === "suspended") return send(res, 200, await this.killSuspended(b.sid));
+        if (b.scope !== "idle" && b.scope !== "any") throw new HttpError(400, "scope: suspended, idle or any");
+        return send(res, 200, await this.killSession(b.sid, b.scope));
       }
       if (req.method === "POST" && path === "/local/say") {
         const body = SayRequest.safeParse(await readJson(req));

@@ -115,9 +115,12 @@ export class DaemonClient {
     return SayResponse.parse(await this.call("POST", "/local/say", { target, text }));
   }
 
-  /** RL-39: kill a suspended (Ctrl+Z) session's Claude; the daemon refuses any other session. */
-  async kill(sid: string): Promise<{ session: Session; signal: "SIGTERM" | "SIGKILL" }> {
-    const r = (await this.call("POST", "/local/kill", { sid })) as { session: unknown; signal: "SIGTERM" | "SIGKILL" };
+  /**
+   * RL-39: kill a session's Claude. No scope: a suspended (Ctrl+Z) one only. `idle`: also an idle one (the `x` key);
+   * `any`: any live one (the `X` key). A daemon before 0.1.90 knows no scope and kills only a suspended session.
+   */
+  async kill(sid: string, scope?: "idle" | "any"): Promise<{ session: Session; signal: "SIGTERM" | "SIGKILL" }> {
+    const r = (await this.call("POST", "/local/kill", { sid, ...(scope ? { scope } : {}) })) as { session: unknown; signal: "SIGTERM" | "SIGKILL" };
     return { session: Session.parse(r.session), signal: r.signal };
   }
 

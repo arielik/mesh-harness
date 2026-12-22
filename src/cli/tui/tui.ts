@@ -3,7 +3,7 @@
 
 import { dirname } from "node:path";
 import { remoteControlWanted } from "../../claude/index.ts";
-import { jumpToPane, run as runCommand, serverFromEnv, type Runner } from "../../mux/index.ts";
+import { jumpToPane, paneWhere, run as runCommand, serverFromEnv, type Runner } from "../../mux/index.ts";
 import { attentionKey, HOOKS_VERSION, parseLabels, type Attention, type AttentionAct, type InstalledClaude, type RestartRefusal, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
 import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus, type EventsHandle, type EventsOptions, type EventsState } from "../client.ts";
 import { SeenStore, unreadSids } from "../../core/seen.ts";
@@ -93,15 +93,20 @@ export { ATTACH_FAIL_MS, attachResult, jump, jumpFailText, suspendedText, type A
 const ALT_ON = `\x1b[?1049h\x1b[?25l${PASTE_ON}`;
 const ALT_OFF = `${PASTE_OFF}\x1b[?25h\x1b[?1049l`;
 
-/** RL-39: the confirm line of `x` and the question of `mesh kill`. */
+/** RL-39: the confirm line of `x` and `X`, and the question of `mesh kill`. */
 export function killConfirmText(s: Session, now: number): string {
   const id = s.claudeSessionIds.at(-1);
   const resume = id ? ` Its conversation stays: claude --resume ${id}.` : "";
   // RL-39 r1 M4: a step it holds pauses on the hub once it ends.
   const step = s.step ? ` It holds step ${s.step}, which pauses.` : "";
-  return `Kill ${whoOf(s)} (pid ${s.pid ?? "?"}, suspended, last active ${age(now - s.lastEventAt)} ago)?${step}${resume} y kill · any other key cancels`;
+  return `Kill ${whoOf(s)} (pid ${s.pid ?? "?"}, ${s.suspended ? "suspended" : s.state.replace("_", " ")}, last active ${age(now - s.lastEventAt)} ago)?${step}${resume} y kill · any other key cancels`;
 }
 
+
+/** The `x` key kills this session: a live one that is suspended (Ctrl+Z) or idle. */
+export function killable(s: Pick<Session, "state" | "suspended" | "pid"> | undefined): boolean {
+  return s !== undefined && s.state !== "ended" && s.pid !== undefined && (s.suspended === true || s.state === "idle");
+}
 
 /** The hub's state for the TUI header: Solo, offline (working locally), or nothing when all is well. */
 export function hubLabel(st: DaemonStatus): string {
@@ -325,7 +330,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
   let daemonStatus: DaemonStatus | undefined;
   let confirm:
     | { kind: "install" | "restart"; text: string }
-    | { kind: "kill" | "upgrade"; text: string; sid: string; who: string }
+    | { kind: "kill" | "upgrade"; text: string; sid: string; who: string; scope?: "idle" | "any" | undefined }
     | { kind: "instruction"; text: string; id: number }
     | undefined;
   /** RL-57: the session U restarts now (one at a time). */
@@ -595,7 +600,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       offers: offers.length,
       debriefs: debriefs.length,
       loginKey: opts.login !== undefined && currentLogin() !== undefined,
-      killKey: list.find((s) => s.sid === selected)?.suspended === true,
+      killKey: killable(list.find((s) => s.sid === selected)),
       columns,
       home: opts.home,
       aide: headAide,
@@ -1946,7 +1951,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       const warned = warnings.length ? ` · warning: ${warnings.join("; ")}` : "";
       try {
         const start = opts.startCommand ?? startDebriefSession;
-        const r = await start({ step, self, cwd: opts.cwd ?? process.cwd(), server, env: opts.env, ...(opts.runner ? { runner: opts.runner } : {}) });
+        // When Claude exits, the client comes back to this TUI's tmux session.
+        const returnTo = opts.env.TMUX_PANE ? (await paneWhere(opts.env.TMUX_PANE, tmux))?.session : undefined;
+        const r = await start({ step, self, cwd: opts.cwd ?? process.cwd(), server, env: opts.env, returnTo, ...(opts.runner ? { runner: opts.runner } : {}) });
         const j = await jumpToPane(r.pane, tmux);
         status = (j.ok ? `started mesh debrief ${step} in ${r.session}${opts.env.MESH_TUI_TMUX === "1" ? "; prefix + m comes back" : ""}` : `started mesh debrief ${step} in ${r.session}; could not switch to it (tmux: ${cleanLine(j.error)}); attach with: tmux attach -t ${r.session}`) + warned;
       } catch (e) {
@@ -2150,10 +2157,12 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           // RL-59 fix M1: the kill runs beside the key queue; the other keys stay live.
           void (async () => {
             try {
-              const r = await client.kill(c.sid);
+              const r = await client.kill(c.sid, c.scope);
               status = `killed ${c.who}${r.signal === "SIGKILL" ? " (SIGKILL: it did not exit on SIGTERM)" : ""}`;
             } catch (e) {
-              status = e instanceof Error ? e.message : String(e);
+              const said = e instanceof Error ? e.message : String(e);
+              // A daemon before 0.1.90 knows no scope: it kills only a suspended session.
+              status = c.scope && said.includes("only a suspended") ? `${said} (the daemon is older than this TUI: mesh upgrade)` : said;
             }
             await refresh();
           })().catch(keyError);
@@ -2725,13 +2734,17 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       } else if (key === "s") {
         prompt = { kind: "say", label: `say to ${s.name ?? s.repo?.name ?? s.sid.slice(0, 8)}: `, value: "", target: s.sid };
         draw();
-      } else if (key === "x") {
-        // RL-39: kill a stale suspended (Ctrl+Z) Claude, after a y.
-        if (!s.suspended) {
-          status = `x kills only a suspended (Ctrl+Z) session; ${whoOf(s)} is not`;
+      } else if (key === "x" || key === "X") {
+        // RL-39: x kills a suspended (Ctrl+Z) or an idle session; X any live one. Both after a y.
+        if (s.state === "ended" || s.pid === undefined) {
+          status = `${whoOf(s)} has no running Claude to kill`;
           return draw();
         }
-        confirm = { kind: "kill", text: killConfirmText(s, Date.now()), sid: s.sid, who: whoOf(s) };
+        if (key === "x" && !killable(s)) {
+          status = `x kills an idle or suspended session; ${whoOf(s)} is ${s.state.replace("_", " ")} · X kills it anyway (asks)`;
+          return draw();
+        }
+        confirm = { kind: "kill", text: killConfirmText(s, Date.now()), sid: s.sid, who: whoOf(s), scope: key === "X" ? "any" : "idle" };
         draw();
       } else if (key === "U") {
         // RL-57 REQ-R-16: a row that cannot restart says why without asking.

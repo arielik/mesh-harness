@@ -12,6 +12,7 @@ import { VtScreen } from "../../../test/helpers/vt-screen.ts";
 import type { DaemonClient } from "../client.ts";
 import type { Runner } from "../../mux/index.ts";
 import { startDebriefSession } from "../new-session.ts";
+import { returnOnExit } from "../../mux/index.ts";
 import type { Attention, DebriefSummary, Session } from "../../protocol/index.ts";
 import { runTui, type TuiOptions } from "./tui.ts";
 
@@ -354,6 +355,35 @@ describe("RL-62 REQ-62-18 the opened debrief", () => {
     expect(tmuxArgs).toContain("-S /tmp/s display-message -p -t =debrief-ab12: #{pane_id}");
     expect(tmuxArgs).toContain("-S /tmp/s set-option -t =debrief-ab12: detach-on-destroy off");
     expect(tmuxArgs.some((a) => a.includes("new-session"))).toBe(false);
+  });
+
+  it("startDebriefSession with returnTo: Claude's exit brings the client back there and closes the debrief session", async () => {
+    const calls: string[][] = [];
+    const runner: Runner = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (args.includes("has-session")) return { code: 1, stdout: "", stderr: "" };
+      if (args.includes("display-message")) return { code: 0, stdout: "%9\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    await startDebriefSession({ step: "G1.debrief", self: ["/node", "/mesh.mjs"], cwd: "/w", server: { socketPath: "/tmp/s" }, env: {}, runner, rand: () => "ab12", returnTo: "mesh" });
+    const tmuxCalls = calls.filter((c) => c[0] === "tmux").map((c) => c.slice(1));
+    const hook = tmuxCalls.findIndex((a) => a.includes("set-hook"));
+    const remain = tmuxCalls.findIndex((a) => a.includes("remain-on-exit"));
+    expect(tmuxCalls[hook]).toEqual(["-S", "/tmp/s", "set-hook", "-t", "=debrief-ab12:", "pane-died", "if-shell -F '#{session_attached}' 'switch-client -t =mesh:' ; kill-session -t =debrief-ab12"]);
+    expect(tmuxCalls[remain]).toEqual(["-S", "/tmp/s", "set-option", "-w", "-t", "%9", "remain-on-exit", "on"]);
+    // The hook first: a dead pane never stays without it.
+    expect(hook).toBeLessThan(remain);
+  });
+
+  it("returnOnExit refuses unsafe names and sets nothing; a failed hook sets no remain-on-exit", async () => {
+    const calls: string[][] = [];
+    const ok: Runner = async (_c, args) => (calls.push([...args]), { code: 0, stdout: "", stderr: "" });
+    expect(await returnOnExit("debrief-ab12", "%9", "my 'mesh'", { runner: ok })).toBe(false);
+    expect(await returnOnExit("debrief-ab12", "%9", "debrief-ab12", { runner: ok })).toBe(false);
+    expect(calls).toEqual([]);
+    const failHook: Runner = async (_c, args) => (calls.push([...args]), { code: args.includes("set-hook") ? 1 : 0, stdout: "", stderr: "" });
+    expect(await returnOnExit("debrief-ab12", "%9", "mesh", { runner: failHook })).toBe(false);
+    expect(calls.some((a) => a.includes("remain-on-exit"))).toBe(false);
   });
 
   it("startDebriefSession throws the command's error and makes no session", async () => {

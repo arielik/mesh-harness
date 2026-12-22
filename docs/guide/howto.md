@@ -169,8 +169,10 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
   keeps its step's `--settings` deny rules and a design step's `--add-dir` folders (when mesh cannot
   read them it refuses). If Claude asks "Resume from summary",
   answer it in its pane; the session shows under NEEDS YOU until you do.
-- **x** kills a suspended session's Claude after you press `y` (any other key cancels). Its
-  conversation stays: `claude --resume <id>` brings it back.
+- **x** kills an idle or suspended (Ctrl+Z) session's Claude after you press `y` (any other key
+  cancels); the hint line shows `x kill` when it applies. **X** (0.1.91 and later) kills any live
+  session, a working one too, after the same `y`. Its conversation stays: `claude --resume <id>`
+  brings it back. Before 0.1.91, `x` killed only a suspended session.
 - **s** sends a message. It is typed into an idle session, or handed over when the session's turn ends.
 - **c** opens the settings (0.1.80 and later), saved at once in `~/.config/mesh/tui.json` (other keys
   of the file stay): ↑↓ or `j`/`k` move, ←→ or space change a value, `c`, `q` or Esc close.

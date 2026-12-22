@@ -907,7 +907,7 @@ describe("login notice and l", () => {
   });
 });
 
-describe("RL-39: x kills a suspended session after a y", () => {
+describe("RL-39: x kills a suspended or idle session after a y; X any", () => {
   beforeEach(() => {
     restore = [];
   });
@@ -946,19 +946,39 @@ describe("RL-39: x kills a suspended session after a y", () => {
     await sleep(80);
     const text = t.since();
     await stop();
-    expect(f.calls.filter((c) => c.name === "kill").map((c) => c.args)).toEqual([["s1"]]);
+    expect(f.calls.filter((c) => c.name === "kill").map((c) => c.args)).toEqual([["s1", "idle"]]);
     expect(text).toContain("killed twin-9b");
   });
 
-  it("refuses a session that is not suspended", async () => {
+  it("x kills an idle session after a y", async () => {
     const f = fakeClient({ sessions: [{ ...stale, suspended: undefined }] });
     const { t, stop } = await start(f);
     t.mark();
-    await t.press("x", "y");
-    const text = t.since();
+    await t.press("x");
+    const asked = t.since();
+    await t.press("y");
+    await sleep(80);
     await stop();
-    expect(text).toContain("x kills only a suspended (Ctrl+Z) session; twin-9b is not");
+    expect(asked).toContain("Kill twin-9b (pid 4242, idle, last active 3d ago)?");
+    expect(f.calls.filter((c) => c.name === "kill").map((c) => c.args)).toEqual([["s1", "idle"]]);
+  });
+
+  it("x refuses a working session and names X; X kills it after a y", async () => {
+    const f = fakeClient({ sessions: [{ ...stale, suspended: undefined, state: "working" }] });
+    const { t, stop } = await start(f);
+    t.mark();
+    await t.press("x", "y");
+    const refused = t.since();
     expect(count(f, "kill")).toBe(0);
+    t.mark();
+    await t.press("X");
+    const asked = t.since();
+    await t.press("y");
+    await sleep(80);
+    await stop();
+    expect(refused).toContain("x kills an idle or suspended session; twin-9b is working · X kills it anyway (asks)");
+    expect(asked).toContain("Kill twin-9b (pid 4242, working,");
+    expect(f.calls.filter((c) => c.name === "kill").map((c) => c.args)).toEqual([["s1", "any"]]);
   });
 });
 

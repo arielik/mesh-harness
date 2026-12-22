@@ -6,7 +6,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { claudeStatePath, folderTrusted, remoteControlArgv, remoteControlSupport, remoteControlWanted } from "../claude/index.ts";
-import { hasSession, jumpToPane, newSession, paneSocket, run, serverFromEnv, sessionPane, setSessionOption, type Runner, type TmuxServer } from "../mux/index.ts";
+import { hasSession, jumpToPane, newSession, paneSocket, returnOnExit, run, serverFromEnv, sessionPane, setSessionOption, type Runner, type TmuxServer } from "../mux/index.ts";
 import type { DaemonConfig, InstalledClaude } from "../protocol/index.ts";
 import { DaemonClient } from "./client.ts";
 import type { Command } from "./commands.ts";
@@ -160,7 +160,8 @@ export const DEBRIEF_START_MS = 90_000;
  * RL-62 REQ-62-18: start the debrief `step` from the TUI. Runs `mesh debrief <step> --session debrief-<rand4> --no-tui
  * --no-bind` (argv `self`) and waits for it: `mesh run` claims the step and makes the new tmux session with Claude
  * in its first window, so the session lives as long as the Claude session. Sets `detach-on-destroy off` on it (best
- * effort): when Claude exits, the client moves to another session and is not detached. It does not switch the
+ * effort): when Claude exits, the client moves to another session and is not detached. With `returnTo` (the TUI's
+ * tmux session) the client goes back there and the debrief session closes (`returnOnExit`). It does not switch the
  * client: the caller does. Throws with the command's error output when it fails.
  */
 export async function startDebriefSession(o: {
@@ -171,6 +172,8 @@ export async function startDebriefSession(o: {
   env: Record<string, string | undefined>;
   runner?: Runner;
   rand?: () => string;
+  /** The tmux session to go back to when Claude exits. */
+  returnTo?: string | undefined;
 }): Promise<{ session: string; pane: string }> {
   const tmux = { ...o.server, ...(o.runner ? { runner: o.runner } : {}) };
   let session: string | undefined;
@@ -192,6 +195,7 @@ export async function startDebriefSession(o: {
   const pane = await sessionPane(session, tmux);
   if (!pane) throw new Error(`mesh debrief ${o.step} ran, but tmux session ${session} is not there`);
   await setSessionOption(session, "detach-on-destroy", "off", tmux);
+  if (o.returnTo) await returnOnExit(session, pane, o.returnTo, tmux);
   return { session, pane };
 }
 
