@@ -450,10 +450,12 @@ const markText = (actor: { proposedBy?: string | undefined }): string => (actor.
 
 /** RL-28 REQ-REOPEN-7: the `state` values of `GET /v1/goals`. */
 const GOAL_LIST_STATES: readonly string[] = ["open", "done", "dropped", "all"];
+/** RL-68: an agent key without its source host, as the daemon writes it: the repo name in lower case and the agent name. */
+const shortAgentKey = (key: string): string => {
+  const [agent, repo] = key.split("/").reverse();
+  return repo === undefined ? key : `${repo.toLowerCase()}/${agent}`;
+};
 /** RL-28 REQ-REOPEN-8: a done goal a person may reopen (not clean-audit, pulse, calibration or spot-check). */
-/** RL-68: an agent key without its source host: the repo name and the agent name. */
-const shortAgentKey = (key: string): string => key.split("/").slice(-2).join("/");
-
 const reopenable = (g: Goal): boolean => !g.sink && g.refs?.pulse === undefined && !g.calibration && !g.spotCheck;
 /** The list state of a goal: a done goal waiting for an amendment's decision is open. */
 const listState = (g: { state: string; planPending: boolean }): string => (g.state === "dropped" ? "dropped" : g.state === "done" && !g.planPending ? "done" : "open");
