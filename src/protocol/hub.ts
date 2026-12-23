@@ -668,6 +668,60 @@ export interface SpotCheckResult {
   left: number;
 }
 
+const SpotAnswer = SpotCheckRequest.pick({ sample: true, verdict: true, expected: true });
+
+/** RL-68: body of `POST /v1/steps/:id/spot-verdicts`: the assignee's verdicts on samples of an open spot check. */
+export const SpotVerdictsRequest = z
+  .object({ verdicts: z.array(SpotAnswer.extend({ reason: z.string().max(2000).optional() }).strict()).min(1).max(50) })
+  .strict();
+export type SpotVerdictsRequest = z.infer<typeof SpotVerdictsRequest>;
+
+/** RL-68: body of `POST /v1/steps/:id/spot-decisions`: the held `decides_for` step checks samples of `review`, a spot-check step. */
+export const SpotDecideRequest = z
+  .object({
+    review: StageDecideRequest.shape.review,
+    verdicts: z.array(SpotAnswer.extend({ reason: z.string().min(1).max(2000) }).strict()).min(1).max(50),
+    agent: ReviewUpload.shape.agent,
+    sid: z.string().optional(),
+  })
+  .strict();
+export type SpotDecideRequest = z.infer<typeof SpotDecideRequest>;
+
+/** RL-68: reply of both routes. `left`: samples without a verdict; `done`: the spot check finished. */
+export interface SpotVerdictsResult {
+  step: string;
+  goal: string;
+  decided: number[];
+  /** Samples left to the person with the agent's advice. */
+  advised: number[];
+  left: number;
+  done: boolean;
+}
+
+/** RL-68: reply of `GET /v1/steps/:id/spot-check`. */
+export interface SpotCheckView {
+  step: string;
+  goal: string;
+  state: StepState;
+  assignee: string;
+  agent: { key: string; hash: string };
+  samples: SpotCheckSampleView[];
+}
+export type SpotCheckSampleView = SpotSample & {
+  sample: number;
+  /** The checked agent's reason for its decision. */
+  reason: string;
+  title: string;
+  severity?: Severity | undefined;
+  category?: string | undefined;
+  rule?: string | undefined;
+  path?: string | undefined;
+  symbol?: string | undefined;
+  evidence: { path: string; lines?: [number, number] | undefined; note?: string | undefined }[];
+  /** The item's state now. */
+  state?: ItemState | undefined;
+};
+
 /** RL-4: a debrief disposition as the lists show it. */
 export type DecidedView = DispositionRow & { title: string; revertable: boolean };
 
@@ -1310,7 +1364,7 @@ export interface FleetView {
 }
 
 /** RL-11: the feature names `GET /healthz` reports (sorted; a release adds names, never removes one). */
-export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "aide-pin", "alert-notify", "attention-goal-state", "attention-snooze", "changes", "commits", "debrief-auto-close", "debrief-skip", "debrief-sla", "debrief-source", "debrief-split", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "proposed-by", "pulse-runs", "pulse-spread", "questions-list", "review-decisions", "run-activity", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-checks", "stage-caps", "stage-caps-s2", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-close", "step-park", "step-trial", "team-attention", "team-offers", "trial", "usage-hold"];
+export const HUB_FEATURES: readonly string[] = ["agent-compare", "agent-runs", "aide-pin", "alert-notify", "attention-goal-state", "attention-snooze", "changes", "commits", "debrief-auto-close", "debrief-skip", "debrief-sla", "debrief-source", "debrief-split", "decide-for", "decider-suspend", "efficiency", "findings-rollup", "fleet-pause", "goal-members", "health", "items-reopen", "items-resolve", "overlap-policy", "preset-check", "profile-fit", "proposed-by", "pulse-runs", "pulse-spread", "questions-list", "review-decisions", "run-activity", "run-push", "run-stop", "runs", "session-stop", "skills", "spot-check-decide", "spot-checks", "stage-caps", "stage-caps-s2", "stage-decide-remote", "stage-overrule", "stage-skip-on-fail", "step-assign-for", "step-close", "step-park", "step-trial", "team-attention", "team-offers", "trial", "usage-hold"];
 
 /** RL-30: how a subagent run ended, from its workflow state (REQ-AGRUN-6). */
 export const AgentOutcome = z.enum(["ok", "failed", "cancelled", "unknown"]);

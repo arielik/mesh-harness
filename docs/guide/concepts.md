@@ -911,6 +911,8 @@ final and never changes the item. Event `spot-check.decided`. The step finishes 
 record (`items: []`, `dispositions: []`) and `mesh_done`, which is refused while a sample has no
 verdict. A `disagree` counts toward calibration (above).
 
+**A spot check without a session** (RL-68, feature `spot-check-decide`). `GET /v1/steps/:id/spot-check` lists the samples with their items, evidence and reasons. The assignee, or a service acting for them, sends verdicts with `POST /v1/steps/:id/spot-verdicts` (`{verdicts: [{sample, verdict, reason?, expected?}]}`); the last one finishes the step. Another agent can check too: a headless step whose plan has `decides_for: G307.check` runs `mesh items G307.check --json` and `mesh decide G307.check <sample> agree|disagree --reason <text>` (`POST /v1/steps/:id/spot-decisions`). Its `agree` is a verdict that names the agent. Its `disagree`, and any view on an S1 item, is kept as `advice` for the person and never counts toward calibration. The checked agent is refused under any hash (`409 self-check`), and so is an agent that decided the sampled item itself (`422 spot-check-invalid`).
+
 **Health.** `GET /v1/health` shows `decisions` (`total`, `byPeople`) and `humanDecisionShare` per
 pulse and in the total, and `spotChecks` (`open`, `oldestMs`, `decided`, `disagreed`) in the total;
 see Pulse health.

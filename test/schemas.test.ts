@@ -687,7 +687,7 @@ describe("RL-6 AC-16 checks, schema, routes", () => {
 
   it("test_AC16_version", () => {
     // RL-12 AC-12: the release is v0.1.31 (was v0.1.30).
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.95");
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.96");
   });
 
   it("test_AC07_route_table", () => {
@@ -783,7 +783,7 @@ describe("RL-9 AC-18/AC-19 routes and schema", () => {
   });
 
   it("test_AC19_version", () => {
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.95"); // RL-12 AC-12 (was 0.1.30)
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.96"); // RL-12 AC-12 (was 0.1.30)
   });
 
   it("test_AC19_schema_version", () => {
@@ -822,7 +822,7 @@ describe("RL-10 AC-12/AC-13 routes and schema", () => {
   });
 
   it("test_AC13_version", () => {
-    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.95"); // RL-12 AC-12 (was 0.1.30)
+    expect((JSON.parse(read("package.json")) as { version: string }).version).toBe("0.1.96"); // RL-12 AC-12 (was 0.1.30)
   });
 
   it("test_AC13_schema_version", () => {
@@ -905,6 +905,8 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
       const get = (paths[p] as { get: { parameters: { name: string }[] } }).get;
       get.parameters = get.parameters.filter((x) => x.name !== "snoozed");
     }
+    // RL-68 adds the spot-check read and the two verdict paths and nothing else.
+    for (const x of ["spot-check", "spot-verdicts", "spot-decisions"]) delete paths[`/v1/steps/{id}/${x}`];
     const { createHash } = await import("node:crypto");
     expect(createHash("sha256").update(JSON.stringify(doc)).digest("hex")).toBe(BEFORE);
   });
@@ -931,6 +933,8 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
     after.push("debrief-skip", "pulse-spread", "usage-hold");
     // RL-64 REQ-NYV-16 adds `attention-snooze`.
     after.push("attention-snooze");
+    // RL-68 REQ-SPOT-7 adds `spot-check-decide`.
+    after.push("spot-check-decide");
     after.sort();
     expect([...HUB_FEATURES]).toEqual(after);
   });

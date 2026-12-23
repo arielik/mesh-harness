@@ -32,6 +32,8 @@ import {
   DevicePoll,
   DisposeRequest,
   SpotCheckRequest,
+  SpotDecideRequest,
+  SpotVerdictsRequest,
   DoneRequest,
   IDEMPOTENCY_HEADER,
   ON_BEHALF_OF_HEADER,
@@ -678,6 +680,10 @@ export function buildRoutes(svc: HubService): Route[] {
     r("GET", "/v1/debriefs", "member", async (c, a) => c.json(await svc.debriefs(a))),
     r("POST", "/v1/steps/:id/dispositions", "member", async (c, a) => c.json(await svc.disposeStep(a, param(c, "id"), await body(c, DisposeRequest)), 201)),
     r("POST", "/v1/steps/:id/spot-checks", "member", async (c, a) => c.json(await svc.spotCheckVerdict(a, param(c, "id"), await body(c, SpotCheckRequest)), 201)),
+    // RL-68: a spot check read and decided from a client, or by another agent's run.
+    r("GET", "/v1/steps/:id/spot-check", "member", async (c) => c.json(await svc.spotCheckView(param(c, "id"))), "goals:read"),
+    forPerson(r("POST", "/v1/steps/:id/spot-verdicts", "member", async (c, a) => c.json(await svc.spotVerdicts(a, param(c, "id"), await body(c, SpotVerdictsRequest))), "goals:decide"), { required: true }),
+    r("POST", "/v1/steps/:id/spot-decisions", "member", async (c, a) => c.json(await svc.spotDecide(a, param(c, "id"), await body(c, SpotDecideRequest)))),
     r("POST", "/v1/steps/:id/dispositions/revert", "member", async (c, a) => c.json(await svc.revertDisposition(a, param(c, "id"), await body(c, RevertRequest)))),
     // RL-29: a whole review decided from a client (the assignee, or a service acting for them).
     // RL-31: a person (or a service acting for one) overrules a stage decision; the stage's decisions.

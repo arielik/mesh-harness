@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { skillStatus } from "../claude/index.ts";
 import { lineageRepo, repoName, runOf } from "../core/index.ts";
-import { MESH_DEBRIEF_SKILL, RunFile, Severity, type ConsumedItem, type DebriefView, type StageDecideResult, type ItemView, type ResolveItemResult, type ReopenItemResult, type RetargetResult, type SinkResult, type Step, type StepView, type StoredReview } from "../protocol/index.ts";
+import { MESH_DEBRIEF_SKILL, RunFile, Severity, type ConsumedItem, type DebriefView, type SpotCheckView, type SpotVerdictsResult, type StageDecideResult, type ItemView, type ResolveItemResult, type ReopenItemResult, type RetargetResult, type SinkResult, type Step, type StepView, type StoredReview } from "../protocol/index.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, parseArgs, type CliEnv } from "./context.ts";
 import { HubCallError, HubClient } from "./hub-client.ts";
@@ -315,6 +315,16 @@ export function itemsCommand(c: CliEnv): Command {
       }
       try {
         const hub = HubClient.from(c.paths);
+        // RL-68: a spot-check step lists its sampled decisions, each with its item and evidence.
+        if (/^G\d+\.check$/.test(target)) {
+          const view = (await hub.get<StepView>(`/v1/steps/${encodeURIComponent(target)}`)).context.step;
+          if (view.policy?.inputs?.includes("spot-check")) {
+            const s = await hub.get<SpotCheckView>(`/v1/steps/${encodeURIComponent(target)}/spot-check`);
+            if (a.has("json")) c.io.out(JSON.stringify(s, null, 2));
+            else for (const x of s.samples) c.io.out(`${x.sample}  ${x.verdict?.verdict ?? "open"}  ${x.severity ?? "-"}  ${x.disposition} by ${s.agent.key}  ${x.title}`);
+            return 0;
+          }
+        }
         const named = target.includes("|") ? { lineage: target } : await lineageOfStep(hub, target);
         if (!named) {
           c.io.err(`${target} has no review record`);
@@ -357,7 +367,10 @@ function runAgent(stateDir: string, runId: string | undefined): { key: string; h
   }
 }
 
-const DECIDE_USAGE = "usage: mesh decide <review-step> <fingerprint> accepted|deferred|dismissed --reason <text> [--until YYYY-MM-DD] [--requires fp,fp] [--step <held step>]";
+const DECIDE_USAGE = [
+  "usage: mesh decide <review-step> <fingerprint> accepted|deferred|dismissed --reason <text> [--until YYYY-MM-DD] [--requires fp,fp] [--step <held step>]",
+  "       mesh decide <spot-check-step> <sample number> agree|disagree --reason <text> [--expected confirmed|accepted|deferred|dismissed] [--step <held step>]",
+].join("\n");
 
 /** RL-34: `mesh decide`: one decision of the held decides_for step (default $MESH_STEP) on an item of another goal's review. */
 export function decideCommand(c: CliEnv): Command {
@@ -366,7 +379,7 @@ export function decideCommand(c: CliEnv): Command {
     help: DECIDE_USAGE,
     summary: "a headless run whose plan names a review of another goal decides one of its open items: <review-step> <fp> accepted|deferred|dismissed --reason <text>",
     async run(args) {
-      const a = parseArgs(args, ["reason", "until", "requires", "step"]);
+      const a = parseArgs(args, ["reason", "until", "requires", "step", "expected"]);
       const [review, fingerprint, disposition] = a.positional;
       const reason = a.str("reason");
       const step = a.str("step") ?? c.env.MESH_STEP;
@@ -377,6 +390,23 @@ export function decideCommand(c: CliEnv): Command {
       const until = a.str("until");
       const requires = a.str("requires");
       const agent = runAgent(c.paths.stateDir, c.env.MESH_RUN);
+      // RL-68: a verdict on a sample of a spot check.
+      if (disposition === "agree" || disposition === "disagree") {
+        const expected = a.str("expected");
+        try {
+          const r = await HubClient.from(c.paths).post<SpotVerdictsResult>(`/v1/steps/${encodeURIComponent(step)}/spot-decisions`, {
+            review,
+            verdicts: [{ sample: Number(fingerprint), verdict: disposition, reason, ...(expected ? { expected } : {}) }],
+            ...(agent ? { agent } : {}),
+          });
+          c.io.out(`sample ${fingerprint}: ${disposition}${r.advised.length ? " (left to the person)" : ""}; ${r.left} left`);
+          return 0;
+        } catch (e) {
+          if (!(e instanceof HubCallError)) throw e;
+          c.io.err(e.message);
+          return 1;
+        }
+      }
       const d = { fingerprint, disposition, reason, ...(until ? { until } : {}), ...(requires ? { requires: requires.split(",").filter(Boolean) } : {}) };
       try {
         const r = await HubClient.from(c.paths).post<StageDecideResult>(`/v1/steps/${encodeURIComponent(step)}/stage-decisions`, { review, dispositions: [d], ...(agent ? { agent } : {}) });

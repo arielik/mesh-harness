@@ -112,6 +112,7 @@ Example, for a dashboard that also starts steps for people: `mesh hub token --se
 | `POST /v1/messages` | `sessions:message` | required | the target session is visible to the person |
 | `POST /v1/goals/:id/drop` | `goals:write` | optional | goal owner; no held step |
 | `POST /v1/goals`, `POST /v1/goals/from-preset` | `goals:write` | optional | the person owns the new goal |
+| `POST /v1/steps/:id/spot-verdicts` | `goals:decide` | required | the assignee of an open spot check (0.1.96) |
 | `POST /v1/steps/:id/dispositions/overrule` | `goals:decide` | required | the goal's owner or a review assignee; keeps `admin` (0.1.48) |
 | `POST /v1/deciders/suspend` | `goals:decide` | required | any member (0.1.48) |
 | `POST /v1/deciders/lift` | `goals:decide` | required | the person who suspended; keeps `approver` and `admin` (0.1.48) |

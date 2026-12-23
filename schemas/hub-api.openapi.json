@@ -13863,6 +13863,290 @@
         }
       }
     },
+    "/v1/steps/{id}/spot-check": {
+      "get": {
+        "operationId": "getVStepsIdSpotcheck",
+        "summary": "The sampled decisions of a spot-check step, each with its item, evidence, reason, verdict and advice (RL-68).",
+        "description": "Any logged-in user (bearer token or web session). Also service tokens with the scope `goals:read`.",
+        "tags": [
+          "steps"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Login required."
+          },
+          "403": {
+            "description": "Forbidden."
+          }
+        }
+      }
+    },
+    "/v1/steps/{id}/spot-verdicts": {
+      "post": {
+        "operationId": "postVStepsIdSpotverdicts",
+        "summary": "The assignee of an open spot check (or a service acting for them) agrees or disagrees with sampled decisions; the last verdict finishes the step (RL-68).",
+        "description": "Any logged-in user (bearer token or web session). Also service tokens with the scope `goals:decide`.",
+        "tags": [
+          "steps"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": false,
+            "description": "Repeat-safe retries: a repeated key returns the first response.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-mesh-on-behalf-of",
+            "in": "header",
+            "required": false,
+            "description": "Service tokens only: the user id of the person this request acts for (required for a service on this route).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "verdicts": {
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "sample": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "verdict": {
+                          "type": "string",
+                          "enum": [
+                            "agree",
+                            "disagree"
+                          ]
+                        },
+                        "expected": {
+                          "type": "string",
+                          "enum": [
+                            "confirmed",
+                            "dismissed",
+                            "deferred",
+                            "accepted"
+                          ]
+                        },
+                        "reason": {
+                          "type": "string",
+                          "maxLength": 2000
+                        }
+                      },
+                      "required": [
+                        "sample",
+                        "verdict"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "verdicts"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request: { error, details }."
+          },
+          "401": {
+            "description": "Login required."
+          },
+          "403": {
+            "description": "Forbidden."
+          }
+        }
+      }
+    },
+    "/v1/steps/{id}/spot-decisions": {
+      "post": {
+        "operationId": "postVStepsIdSpotdecisions",
+        "summary": "The held headless step whose plan names a spot-check step (decides_for) checks its samples as an agent other than the checked one; a disagreement stays for the person (RL-68).",
+        "description": "Any logged-in user (bearer token or web session).",
+        "tags": [
+          "steps"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": false,
+            "description": "Repeat-safe retries: a repeated key returns the first response.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "review": {
+                    "type": "string",
+                    "pattern": "^G[0-9]+\\.[a-z0-9][a-z0-9-]{0,39}$"
+                  },
+                  "verdicts": {
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "sample": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "verdict": {
+                          "type": "string",
+                          "enum": [
+                            "agree",
+                            "disagree"
+                          ]
+                        },
+                        "expected": {
+                          "type": "string",
+                          "enum": [
+                            "confirmed",
+                            "dismissed",
+                            "deferred",
+                            "accepted"
+                          ]
+                        },
+                        "reason": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 2000
+                        }
+                      },
+                      "required": [
+                        "sample",
+                        "verdict",
+                        "reason"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "agent": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      "hash": {
+                        "type": "string",
+                        "maxLength": 64
+                      }
+                    },
+                    "required": [
+                      "key"
+                    ]
+                  },
+                  "sid": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "review",
+                  "verdicts"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request: { error, details }."
+          },
+          "401": {
+            "description": "Login required."
+          }
+        }
+      }
+    },
     "/v1/steps/{id}/dispositions/revert": {
       "post": {
         "operationId": "postVStepsIdDispositionsRevert",

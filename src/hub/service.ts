@@ -149,9 +149,15 @@ import type {
   HashSide,
   GoalCalibration,
   GoalSpotCheck,
+  SpotAdvice,
   SpotCheckRequest,
   SpotCheckResult,
+  SpotCheckSampleView,
+  SpotCheckView,
+  SpotDecideRequest,
   SpotSample,
+  SpotVerdictsRequest,
+  SpotVerdictsResult,
   DismissalRef,
   Disposition,
   ItemHistoryEntry,
@@ -3138,36 +3144,7 @@ export class HubService {
         payload: { round: n, lineage, coverage: "complete", assessment, items: 0, artifact: artifact.id, dispositions: dispositions.length, ignored: 0, already: earlier.length, undeclaredRules: 0, ...viaOf(actor) },
       });
 
-      // The step is done without a claim; the holder fields are cleared (no session finished it).
-      const round: Round = {
-        n,
-        user: actor.userId,
-        finishedAt: now,
-        outcome: "done",
-        summary,
-        artifactIds: (await this.store.listArtifacts({ step: step.id, round: n })).map((a) => a.id),
-        ...(step.read && step.read.round === n ? { read: { user: step.read.user, at: step.read.at } } : {}),
-      };
-      const finished: Step = { ...step, state: "done", outcome: "done", summary, rounds: [...(step.rounds ?? []), round], updatedAt: now };
-      for (const f of ["holderUser", "holderSid", "holderMachine", "claimedAt", "pausedAt", "roundStartedAt"] as const) delete finished[f];
-      let all = steps.map((s) => (s.id === step.id ? finished : s));
-      const settled = await this.settleSteps(all, now);
-      all = all.map((s) => settled.changed.find((x) => x.id === s.id) ?? s);
-      await this.saveStepFrom(finished, step);
-      const others = endOffersLeavingReady(steps, settled.changed, now);
-      await this.store.saveSteps(others.steps);
-      await this.emitOffersEnded(actor, others.ended);
-      await this.emit({ at: now, type: "step.done", user: actor.userId, goal: goal.id, step: step.id, payload: { summary, round: n, ...viaOf(actor) } });
-      if (step.holderSid) await this.message(step.holderSid, actor.userId, "finished", `MESH: ${step.id} was finished from a client by ${actor.userId} (${tally})`);
-      const nowReady = settled.changed.filter((s) => s.state === "ready").map((s) => s.id);
-      for (const r of nowReady) await this.emitReady(goal.id, r);
-      await this.emitSkipped(goal.id, settled.skipped, now);
-      await this.sinkAfter(goal, all, [step.id, ...settled.skipped], now);
-      if (HubService.goalComplete(goal, all) && goal.state !== "done") {
-        const doneGoal: Goal = { ...goal, state: "done", updatedAt: now };
-        await this.store.saveGoal(doneGoal);
-        await this.markGoalDone(doneGoal, now);
-      }
+      const { all, settled, nowReady } = await this.finishUnclaimed(actor, goal, step, steps, n, summary, tally, now);
       if (b.decisions.some((x) => x.disposition === "dismissed")) await this.calibrationAfterDismissal(lineage, goal.id, now);
 
       const changed = new Set(settled.changed.map((s) => s.id));
@@ -3184,6 +3161,40 @@ export class HubService {
       await this.supersedeReviews(nowReady, now);
       return result;
     });
+  }
+
+  /** The step is done without a claim; the holder fields are cleared (no session finished it). */
+  private async finishUnclaimed(actor: Actor, goal: Goal, step: Step, steps: readonly Step[], n: number, summary: string, tally: string, now: number) {
+    const round: Round = {
+      n,
+      user: actor.userId,
+      finishedAt: now,
+      outcome: "done",
+      summary,
+      artifactIds: (await this.store.listArtifacts({ step: step.id, round: n })).map((a) => a.id),
+      ...(step.read && step.read.round === n ? { read: { user: step.read.user, at: step.read.at } } : {}),
+    };
+    const finished: Step = { ...step, state: "done", outcome: "done", summary, rounds: [...(step.rounds ?? []), round], updatedAt: now };
+    for (const f of ["holderUser", "holderSid", "holderMachine", "claimedAt", "pausedAt", "roundStartedAt"] as const) delete finished[f];
+    let all = steps.map((s) => (s.id === step.id ? finished : s));
+    const settled = await this.settleSteps(all, now);
+    all = all.map((s) => settled.changed.find((x) => x.id === s.id) ?? s);
+    await this.saveStepFrom(finished, step);
+    const others = endOffersLeavingReady(steps, settled.changed, now);
+    await this.store.saveSteps(others.steps);
+    await this.emitOffersEnded(actor, others.ended);
+    await this.emit({ at: now, type: "step.done", user: actor.userId, goal: goal.id, step: step.id, payload: { summary, round: n, ...viaOf(actor) } });
+    if (step.holderSid) await this.message(step.holderSid, actor.userId, "finished", `MESH: ${step.id} was finished from a client by ${actor.userId} (${tally})`);
+    const nowReady = settled.changed.filter((s) => s.state === "ready").map((s) => s.id);
+    for (const r of nowReady) await this.emitReady(goal.id, r);
+    await this.emitSkipped(goal.id, settled.skipped, now);
+    await this.sinkAfter(goal, all, [step.id, ...settled.skipped], now);
+    if (HubService.goalComplete(goal, all) && goal.state !== "done") {
+      const doneGoal: Goal = { ...goal, state: "done", updatedAt: now };
+      await this.store.saveGoal(doneGoal);
+      await this.markGoalDone(doneGoal, now);
+    }
+    return { all, settled, nowReady };
   }
 
   /** RL-29: why a review is not open for a decision; a superseded one names the review that took it over. */
@@ -7484,6 +7495,182 @@ export class HubService {
     });
   }
 
+  /** RL-68 `GET /v1/steps/:id/spot-check`: the samples with their items, for a client or another agent. */
+  async spotCheckView(id: string): Promise<SpotCheckView> {
+    return this.store.tx(async () => {
+      const step = await this.stepOr404(id, true);
+      const goal = await this.goalOr404(step.goal);
+      const c = this.spotCheckOf(step, goal);
+      const samples: SpotCheckSampleView[] = [];
+      for (const [i, x] of c.samples.entries()) {
+        const d = await this.decisionDetail(x);
+        samples.push({ ...x, ...d.item, sample: i + 1, reason: d.entry?.reason ?? "", state: d.state } as SpotCheckSampleView);
+      }
+      return { step: step.id, goal: goal.id, state: step.state, assignee: debriefAssignee(step.policy, goal.ownerId), agent: { key: c.key, hash: c.hash }, samples };
+    });
+  }
+
+  /** RL-68: the problems of verdicts on samples of `c`, one text per failing entry. */
+  private spotProblems(c: GoalSpotCheck, stepId: string, verdicts: readonly { sample: number; verdict: string; expected?: Disposition | undefined }[]): string[] {
+    const seen = new Set<number>();
+    const problems: string[] = [];
+    for (const v of verdicts) {
+      const s = c.samples[v.sample - 1];
+      let problem: string | undefined;
+      if (!s) problem = `${stepId} has no such sample`;
+      else if (seen.has(v.sample)) problem = "listed twice";
+      else if (s.verdict) problem = "already has a verdict";
+      else if (v.expected !== undefined && v.verdict === "agree") problem = "expected is only for disagree";
+      else if (v.expected !== undefined && v.expected === s.disposition) problem = `expected ${v.expected} is the agent's decision; record agree`;
+      seen.add(v.sample);
+      if (problem) problems.push(`sample ${v.sample}: ${problem}`);
+    }
+    return problems;
+  }
+
+  /** RL-68: save the samples, emit one event per entry, finish the step when no sample waits. */
+  private async saveSpotVerdicts(actor: Actor, goal: Goal, step: Step, c: GoalSpotCheck, next: ReadonlyMap<number, SpotSample>, now: number): Promise<SpotVerdictsResult> {
+    const samples = c.samples.map((x, i) => next.get(i + 1) ?? x);
+    const saved: Goal = { ...goal, spotCheck: { ...c, samples }, updatedAt: now };
+    await this.store.saveGoal(saved);
+    const decided: number[] = [];
+    const advised: number[] = [];
+    for (const [n, s] of next) {
+      const v = s.verdict ?? (s.advice as SpotAdvice);
+      (s.verdict ? decided : advised).push(n);
+      await this.emit({
+        at: now,
+        type: s.verdict ? "spot-check.decided" : "spot-check.advised",
+        user: actor.userId,
+        goal: goal.id,
+        step: step.id,
+        payload: { key: c.key, hash: c.hash, sample: n, lineage: s.lineage, fp: s.fp, verdict: v.verdict, ...(v.expected !== undefined ? { expected: v.expected } : {}), ...(v.agent ? { agent: v.agent.key } : {}), ...viaOf(actor) },
+      });
+    }
+    const left = samples.filter((x) => !x.verdict).length;
+    if (left === 0) await this.finishSpotCheck(actor, saved, step, samples, now);
+    else await this.saveStepFrom({ ...step, updatedAt: now }, step);
+    if (decided.some((n) => next.get(n)?.verdict?.verdict === "disagree")) await this.calibrationTrigger({ key: c.key, hash: c.hash }, now);
+    return { step: step.id, goal: goal.id, decided, advised, left, done: left === 0 };
+  }
+
+  /** RL-68: the review record a session would have written, then the step's end. */
+  private async finishSpotCheck(actor: Actor, goal: Goal, step: Step, samples: readonly SpotSample[], now: number): Promise<void> {
+    const n = (step.rounds?.length ?? 0) + 1;
+    const disagreed = samples.filter((x) => x.verdict?.verdict === "disagree").length;
+    const byAgents = samples.filter((x) => x.verdict?.agent).length;
+    const tally = `${samples.length - disagreed} agree, ${disagreed} disagree`;
+    const summary = byAgents === 0 ? `${tally} by ${actor.userId}` : `${tally} (${byAgents} by another agent, ${samples.length - byAgents} by a person)`;
+    const assessment = disagreed > 0 ? "issues" : "clean";
+    const steps = await this.store.listSteps({ goal: goal.id });
+    if (!(await this.store.getReview(step.id, n))) {
+      const lineage = lineageOf(goal, step);
+      const record: StoredRecord = { subject: {}, coverage: "complete", assessment, items: [], dispositions: [], summary };
+      const content = Buffer.from(JSON.stringify(record), "utf8");
+      const artifact: StoredArtifact = {
+        id: this.newArtifactId(now),
+        goal: goal.id,
+        step: step.id,
+        round: n,
+        kind: "review",
+        mediaType: "application/json",
+        bytes: content.length,
+        sha256: createHash("sha256").update(content).digest("hex"),
+        redactions: 0,
+        title: "review record",
+        createdAt: now,
+        by: actor.userId,
+      };
+      await this.store.addArtifact(artifact, content);
+      await this.store.addReview({ goal: goal.id, step: step.id, round: n, lineage, raising: false, complete: true, record, artifact: artifact.id, undeclaredRules: 0, decider: { kind: "person", user: actor.userId }, by: actor.userId, at: now });
+      await this.emit({
+        at: now,
+        type: "review.recorded",
+        user: actor.userId,
+        goal: goal.id,
+        step: step.id,
+        payload: { round: n, lineage, coverage: "complete", assessment, items: 0, artifact: artifact.id, dispositions: 0, ignored: 0, already: 0, undeclaredRules: 0, ...viaOf(actor) },
+      });
+    }
+    await this.finishUnclaimed(actor, goal, step, steps, n, summary, tally, now);
+  }
+
+  /** RL-68 `POST /v1/steps/:id/spot-verdicts`: the assignee's verdicts from a client, all or nothing. */
+  async spotVerdicts(actor: Actor, id: string, b: SpotVerdictsRequest): Promise<SpotVerdictsResult> {
+    return await this.goalTx(async () => {
+      const step = await this.stepOr404(id, true);
+      const goal = await this.goalOr404(step.goal);
+      if (!goal.spotCheck) throw refuse(409, "not-a-spot-check", `${step.id} is not a spot-check step`);
+      const c = this.spotCheckOf(step, goal);
+      const assignee = debriefAssignee(step.policy, goal.ownerId);
+      if (actor.userId !== assignee) throw refuse(403, "not-assignee", `${step.id} is a spot check for ${assignee}; only they can decide it`);
+      if (!(step.state === "ready" || step.state === "paused" || (step.state === "claimed" && step.holderUser === actor.userId))) throw refuse(409, "review-not-open", await this.notOpenText(step));
+      this.refuseSpot(step.id, this.spotProblems(c, step.id, b.verdicts));
+      const now = this.now();
+      const next = new Map<number, SpotSample>();
+      for (const v of b.verdicts) {
+        const reason = v.reason?.trim() || v.verdict;
+        next.set(v.sample, { ...(c.samples[v.sample - 1] as SpotSample), verdict: { verdict: v.verdict, reason, answer: reason, ...(v.expected !== undefined ? { expected: v.expected } : {}), by: actor.userId, at: now } });
+      }
+      return await this.saveSpotVerdicts(actor, goal, step, c, next, now);
+    });
+  }
+
+  private refuseSpot(id: string, problems: string[]): void {
+    if (problems.length === 0) return;
+    const e = refuse(422, "spot-check-invalid", `the verdicts on ${id} have ${problems.length} problem(s): ${problems.join("; ")}`);
+    e.problems = problems;
+    throw e;
+  }
+
+  /**
+   * RL-68 `POST /v1/steps/:id/spot-decisions`: the held headless step whose plan names `review`
+   * (`decides_for`), a spot-check step, checks its samples. The agent is never the checked one, and
+   * never one that decided the sampled item itself. An agreement below S1 is a verdict; a disagreement
+   * and an S1 item stay with the person, with the agent's view as advice (never counted).
+   */
+  async spotDecide(actor: Actor, id: string, b: SpotDecideRequest): Promise<SpotVerdictsResult> {
+    return await this.goalTx(async () => {
+      const held = await this.stepOr404(id, true);
+      if (held.state !== "claimed" && held.state !== "paused") throw refuse(409, "not-held", `${held.id} is ${held.state}; only a held step decides`);
+      if (held.holderUser !== actor.userId) throw refuse(403, "not-holder", `${held.id} is held by ${held.holderUser}`);
+      if (b.sid) this.refuseForeign(await this.callerMachine(actor, b.sid), b.sid);
+      if (held.policy?.decides_for !== b.review) throw refuse(403, "not-named", `the plan of ${held.id} does not name ${b.review} (decides_for: ${held.policy?.decides_for ?? "none"})`);
+      const step = await this.store.getStep(b.review);
+      if (!step) throw refuse(404, "no-review", `no step ${b.review}`);
+      const goal = await this.goalOr404(step.goal);
+      if (!goal.spotCheck || step.id !== `${goal.id}.check`) throw refuse(409, "not-a-spot-check", `${step.id} is not a spot-check step`);
+      const c = goal.spotCheck;
+      const own = await this.goalOr404(held.goal);
+      const assignee = debriefAssignee(step.policy, goal.ownerId);
+      if (actor.userId !== own.ownerId || (own.ownerId !== goal.ownerId && own.ownerId !== assignee)) throw refuse(403, "not-reviewer", `only the owner of ${goal.id} or the assignee of ${step.id} decides it through their own goal`);
+      const decider = await this.deciderOf(held, actor, b.agent);
+      if (decider.kind !== "agent" || !b.agent) throw refuse(403, "not-an-agent", `${held.id} is not a headless run that names its agent`);
+      if (decider.key === c.key) throw refuse(409, "self-check", `${decider.key} made these decisions; another agent or a person checks them`);
+      if (coveredBy(await this.store.listDeciderSuspensions(), decider)) throw refuse(409, "decider-suspended", `decider ${decider.key} is suspended`);
+      if (step.state !== "ready") throw refuse(409, "review-not-open", await this.notOpenText(step));
+      const problems = this.spotProblems(c, step.id, b.verdicts);
+      for (const v of b.verdicts) {
+        const s = c.samples[v.sample - 1];
+        if (!s) continue;
+        const history = await this.store.itemHistory(s.lineage, s.fp);
+        if (history.some((h) => h.kind === "disposition" && h.decider.kind === "agent" && h.decider.key === decider.key)) problems.push(`sample ${v.sample}: ${decider.key} decided this item itself`);
+      }
+      this.refuseSpot(step.id, problems);
+      const now = this.now();
+      const agent = { key: decider.key, ...(decider.hash ? { hash: decider.hash } : {}) };
+      const next = new Map<number, SpotSample>();
+      for (const v of b.verdicts) {
+        const s = c.samples[v.sample - 1] as SpotSample;
+        const view = { verdict: v.verdict, reason: v.reason, ...(v.expected !== undefined ? { expected: v.expected } : {}), by: actor.userId, at: now, agent };
+        const severity = (await this.store.getItem(s.lineage, s.fp))?.severity;
+        const settles = v.verdict === "agree" && severity !== undefined && severity !== "S1";
+        next.set(v.sample, settles ? { ...s, verdict: { ...view, answer: v.reason } } : { ...s, advice: { ...view, goal: own.id, step: held.id } });
+      }
+      return await this.saveSpotVerdicts(actor, goal, step, c, next, now);
+    });
+  }
+
   /** The `spot-check` input of a spot-check goal's step: its samples with the decisions and items. */
   private async spotCheckInput(goal: Goal): Promise<{ title: string; content: string } | undefined> {
     const c = goal.spotCheck;
@@ -10057,6 +10244,8 @@ export function describeEvent(type: string, subject: string | undefined, payload
     // RL-18: spot checks (key, hash12, sample number, fp and values only).
     case "spot-check.opened":
       return `opened spot check ${String(payload.sample)} of ${String(payload.key)}@${String(payload.hash ?? "").slice(0, 12)} (${String(payload.disposition)} ${String(payload.fp)})`;
+    case "spot-check.advised":
+      return `${String(payload.agent)} on spot check ${String(payload.sample)} of ${String(payload.key)}@${String(payload.hash ?? "").slice(0, 12)}: ${String(payload.verdict)}, left to a person`;
     case "spot-check.decided":
       return `spot check ${String(payload.sample)} of ${String(payload.key)}@${String(payload.hash ?? "").slice(0, 12)}: ${String(payload.verdict)}`;
     default:

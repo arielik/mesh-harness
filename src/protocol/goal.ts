@@ -123,8 +123,18 @@ export const SpotVerdict = z.object({
   expected: Disposition.optional(),
   by: z.string(),
   at: z.number(),
+  /** RL-68: the agent that agreed, when a run of a `decides_for` step gave the verdict (absent: a person). */
+  agent: z.object({ key: z.string(), hash: z.string().optional() }).optional(),
 });
 export type SpotVerdict = z.infer<typeof SpotVerdict>;
+
+/** RL-68: another agent's view that a person still has to settle (it disagrees, or the item is S1). Never counted. */
+export const SpotAdvice = SpotVerdict.omit({ answer: true, agent: true }).extend({
+  agent: z.object({ key: z.string(), hash: z.string().optional() }),
+  goal: z.string(),
+  step: z.string(),
+});
+export type SpotAdvice = z.infer<typeof SpotAdvice>;
 
 /** RL-18: one sampled agent decision (its history entry's ref, its value, why and when it was sampled). */
 export const SpotSample = DismissalRef.extend({
@@ -132,6 +142,8 @@ export const SpotSample = DismissalRef.extend({
   why: z.enum(["rate", "minimum"]),
   sampledAt: z.number(),
   verdict: SpotVerdict.optional(),
+  /** RL-68: the latest view of another agent on a sample that waits for a person. */
+  advice: SpotAdvice.optional(),
 });
 export type SpotSample = z.infer<typeof SpotSample>;
 
