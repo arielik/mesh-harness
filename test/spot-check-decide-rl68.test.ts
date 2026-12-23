@@ -13,14 +13,14 @@ afterEach(async () => {
   ck = undefined;
 });
 
-const OTHER = { key: "beta/deputy", hash: sha("other-deputy") };
+const OTHER = { key: "alpha/deputy", hash: sha("other-deputy") };
 const ASSIGN = `description: assign
 steps:
   - id: deputy
     kind: review
     repo: "{repo}"
     mode: headless
-    agent: deputy
+    agent: "{agent}"
     decides_for: "{review_step}"
     may_set: [accepted, deferred, dismissed]
     title: Deputy
@@ -39,8 +39,8 @@ async function fixture(severity = "S2") {
   const S = (await k.ev("spot-check.opened"))[0]?.goal as string;
   return { k, S, X: `${S}.check` };
 }
-async function assign(k: Ck, review: string): Promise<string> {
-  const r = await k.r.call(k.c.ann, "POST", "/v1/goals/from-preset", { preset: snap("deputy-spot-check", ASSIGN), params: { repo: ALPHA, review_step: review } });
+async function assign(k: Ck, review: string, agent = "deputy"): Promise<string> {
+  const r = await k.r.call(k.c.ann, "POST", "/v1/goals/from-preset", { preset: snap("deputy-spot-check", ASSIGN), params: { repo: ALPHA, review_step: review, agent } });
   expect(r.status, JSON.stringify(r.json)).toBe(201);
   const id = `${r.json.goal.id as string}.deputy`;
   await k.k.claim(k.c.ann, id);
@@ -80,6 +80,11 @@ describe("RL-68 spot checks decided without a session", { timeout: 120_000 }, ()
     expect(b.advice).toMatchObject({ verdict: "disagree", expected: "confirmed", agent: OTHER, step: B });
     expect((await k.r.stepOf(X)).state).toBe("ready");
     expect(await calibrations(k)).toHaveLength(0);
+    // The disagreement stands: a later agree of an agent does not close it.
+    const later = await k.r.call(k.c.ann, "POST", `/v1/steps/${B}/spot-decisions`, { review: X, agent: OTHER, verdicts: [{ sample: 2, verdict: "agree", reason: "on second thought" }] });
+    expect(later.json.problems).toStrictEqual([`sample 2: ${OTHER.key} disagreed; it waits for a person`]);
+    // The findings route does not finish a spot check with open samples.
+    expect(code(await k.r.call(k.c.ann, "POST", `/v1/steps/${X}/decisions`, { decisions: [] }))).toStrictEqual([409, "not-a-review"]);
     const end = await k.r.call(k.c.ann, "POST", `/v1/steps/${X}/spot-verdicts`, { verdicts: [{ sample: 2, verdict: "agree" }] });
     expect(end.json).toMatchObject({ left: 0, done: true });
     expect((await k.goalView(S)).goal.state).toBe("done");
@@ -90,7 +95,14 @@ describe("RL-68 spot checks decided without a session", { timeout: 120_000 }, ()
     const B = await assign(k, X);
     const send = (over: Json) => k.r.call(k.c.ann, "POST", `/v1/steps/${B}/spot-decisions`, { review: X, agent: OTHER, verdicts: [{ sample: 1, verdict: "agree", reason: "r" }], ...over });
     const before = await samplesOf(k, S);
-    expect(code(await send({ agent: { key: CHECK, hash: sha("a new version") } }))).toStrictEqual([409, "self-check"]);
+    // The plan's agent counts: another, empty or absent name is refused.
+    for (const agent of [{ key: CHECK, hash: V }, { key: "" }, undefined]) expect(code(await send({ agent }))).toStrictEqual([403, "not-an-agent"]);
+    // A step that runs the checked agent, whatever host or hash it reports.
+    const own = await assign(k, X, CHECK.split("/")[1]);
+    for (const key of [CHECK, `git.example.com/team/${CHECK}`]) {
+      const r = await k.r.call(k.c.ann, "POST", `/v1/steps/${own}/spot-decisions`, { review: X, agent: { key, hash: sha("a new version") }, verdicts: [{ sample: 1, verdict: "agree", reason: "r" }] });
+      expect(code(r)).toStrictEqual([409, "self-check"]);
+    }
     expect(code(await send({ agent: undefined }))).toStrictEqual([403, "not-an-agent"]);
     expect(code(await send({ review: "G999.check" }))).toStrictEqual([403, "not-named"]);
     expect((await k.r.call(k.c.ann, "POST", "/v1/deciders/suspend", { key: OTHER.key, reason: "pause" })).status).toBe(201);

@@ -451,6 +451,9 @@ const markText = (actor: { proposedBy?: string | undefined }): string => (actor.
 /** RL-28 REQ-REOPEN-7: the `state` values of `GET /v1/goals`. */
 const GOAL_LIST_STATES: readonly string[] = ["open", "done", "dropped", "all"];
 /** RL-28 REQ-REOPEN-8: a done goal a person may reopen (not clean-audit, pulse, calibration or spot-check). */
+/** RL-68: an agent key without its source host: the repo name and the agent name. */
+const shortAgentKey = (key: string): string => key.split("/").slice(-2).join("/");
+
 const reopenable = (g: Goal): boolean => !g.sink && g.refs?.pulse === undefined && !g.calibration && !g.spotCheck;
 /** The list state of a goal: a done goal waiting for an amendment's decision is open. */
 const listState = (g: { state: string; planPending: boolean }): string => (g.state === "dropped" ? "dropped" : g.state === "done" && !g.planPending ? "done" : "open");
@@ -3037,6 +3040,7 @@ export class HubService {
       const p = step.policy;
       if (!isDebrief(p)) throw refuse(409, "not-a-review", `${step.id} is not a review (a debrief step)`);
       const goal = await this.goalOr404(step.goal);
+      if (goal.spotCheck) throw refuse(409, "not-a-review", `${step.id} is a spot check; send its verdicts to /v1/steps/${step.id}/spot-verdicts`);
       const assignee = await this.assigneeOf(step, goal);
       if (actor.userId !== assignee) throw refuse(403, "not-assignee", `${step.id} is a review for ${assignee}; only they can decide it`);
       if (!(step.state === "ready" || step.state === "paused" || (step.state === "claimed" && step.holderUser === actor.userId))) throw refuse(409, "review-not-open", await this.notOpenText(step));
@@ -7529,7 +7533,7 @@ export class HubService {
   }
 
   /** RL-68: save the samples, emit one event per entry, finish the step when no sample waits. */
-  private async saveSpotVerdicts(actor: Actor, goal: Goal, step: Step, c: GoalSpotCheck, next: ReadonlyMap<number, SpotSample>, now: number): Promise<SpotVerdictsResult> {
+  private async saveSpotVerdicts(actor: Actor, goal: Goal, step: Step, c: GoalSpotCheck, next: ReadonlyMap<number, SpotSample>, now: number, decider: Decider = { kind: "person", user: actor.userId }): Promise<SpotVerdictsResult> {
     const samples = c.samples.map((x, i) => next.get(i + 1) ?? x);
     const saved: Goal = { ...goal, spotCheck: { ...c, samples }, updatedAt: now };
     await this.store.saveGoal(saved);
@@ -7548,14 +7552,14 @@ export class HubService {
       });
     }
     const left = samples.filter((x) => !x.verdict).length;
-    if (left === 0) await this.finishSpotCheck(actor, saved, step, samples, now);
+    if (left === 0) await this.finishSpotCheck(actor, saved, step, samples, now, decider);
     else await this.saveStepFrom({ ...step, updatedAt: now }, step);
     if (decided.some((n) => next.get(n)?.verdict?.verdict === "disagree")) await this.calibrationTrigger({ key: c.key, hash: c.hash }, now);
     return { step: step.id, goal: goal.id, decided, advised, left, done: left === 0 };
   }
 
   /** RL-68: the review record a session would have written, then the step's end. */
-  private async finishSpotCheck(actor: Actor, goal: Goal, step: Step, samples: readonly SpotSample[], now: number): Promise<void> {
+  private async finishSpotCheck(actor: Actor, goal: Goal, step: Step, samples: readonly SpotSample[], now: number, decider: Decider): Promise<void> {
     const n = (step.rounds?.length ?? 0) + 1;
     const disagreed = samples.filter((x) => x.verdict?.verdict === "disagree").length;
     const byAgents = samples.filter((x) => x.verdict?.agent).length;
@@ -7582,7 +7586,7 @@ export class HubService {
         by: actor.userId,
       };
       await this.store.addArtifact(artifact, content);
-      await this.store.addReview({ goal: goal.id, step: step.id, round: n, lineage, raising: false, complete: true, record, artifact: artifact.id, undeclaredRules: 0, decider: { kind: "person", user: actor.userId }, by: actor.userId, at: now });
+      await this.store.addReview({ goal: goal.id, step: step.id, round: n, lineage, raising: false, complete: true, record, artifact: artifact.id, undeclaredRules: 0, decider, by: actor.userId, at: now });
       await this.emit({
         at: now,
         type: "review.recorded",
@@ -7644,17 +7648,23 @@ export class HubService {
       const own = await this.goalOr404(held.goal);
       const assignee = debriefAssignee(step.policy, goal.ownerId);
       if (actor.userId !== own.ownerId || (own.ownerId !== goal.ownerId && own.ownerId !== assignee)) throw refuse(403, "not-reviewer", `only the owner of ${goal.id} or the assignee of ${step.id} decides it through their own goal`);
-      const decider = await this.deciderOf(held, actor, b.agent);
-      if (decider.kind !== "agent" || !b.agent) throw refuse(403, "not-an-agent", `${held.id} is not a headless run that names its agent`);
-      if (decider.key === c.key) throw refuse(409, "self-check", `${decider.key} made these decisions; another agent or a person checks them`);
+      // The agent is the one the plan runs; the caller's key only has to agree with it.
+      const planned = held.policy?.agent;
+      if (!b.agent || !planned || !(await this.runHeld(held))) throw refuse(403, "not-an-agent", `${held.id} is not a headless run that names its agent`);
+      const key = shortAgentKey(own.agents?.[planned]?.key ?? (planned.includes("/") ? planned : `${repoName(held.repo)}/${planned}`));
+      if (shortAgentKey(b.agent.key) !== key) throw refuse(403, "not-an-agent", `${held.id} runs ${key}, not "${b.agent.key}"`);
+      const decider = { kind: "agent" as const, key, ...(b.agent.hash ? { hash: b.agent.hash } : {}) };
+      if (key === shortAgentKey(c.key)) throw refuse(409, "self-check", `${decider.key} made these decisions; another agent or a person checks them`);
       if (coveredBy(await this.store.listDeciderSuspensions(), decider)) throw refuse(409, "decider-suspended", `decider ${decider.key} is suspended`);
       if (step.state !== "ready") throw refuse(409, "review-not-open", await this.notOpenText(step));
       const problems = this.spotProblems(c, step.id, b.verdicts);
       for (const v of b.verdicts) {
         const s = c.samples[v.sample - 1];
         if (!s) continue;
+        // A disagreement waits for the person: no agent may close the sample after it.
+        if (v.verdict === "agree" && s.advice?.verdict === "disagree") problems.push(`sample ${v.sample}: ${s.advice.agent.key} disagreed; it waits for a person`);
         const history = await this.store.itemHistory(s.lineage, s.fp);
-        if (history.some((h) => h.kind === "disposition" && h.decider.kind === "agent" && h.decider.key === decider.key)) problems.push(`sample ${v.sample}: ${decider.key} decided this item itself`);
+        if (history.some((h) => h.kind === "disposition" && h.decider.kind === "agent" && shortAgentKey(h.decider.key) === key)) problems.push(`sample ${v.sample}: ${decider.key} decided this item itself`);
       }
       this.refuseSpot(step.id, problems);
       const now = this.now();
@@ -7667,7 +7677,7 @@ export class HubService {
         const settles = v.verdict === "agree" && severity !== undefined && severity !== "S1";
         next.set(v.sample, settles ? { ...s, verdict: { ...view, answer: v.reason } } : { ...s, advice: { ...view, goal: own.id, step: held.id } });
       }
-      return await this.saveSpotVerdicts(actor, goal, step, c, next, now);
+      return await this.saveSpotVerdicts(actor, goal, step, c, next, now, decider);
     });
   }
 
