@@ -9,9 +9,13 @@ import {
   installInto,
   inspectSettingsFile,
   installSettingsFile,
+  ownStatusLine,
+  statusLineCommand,
   uninstallSettingsFile,
   type HookTarget,
 } from "./installer.ts";
+import { execFileSync } from "node:child_process";
+import { createServer } from "node:http";
 
 const FIX = join(import.meta.dirname, "..", "..", "test", "fixtures", "settings");
 const T: HookTarget = { port: 27777, key: "0123456789abcdef0123456789abcdef" };
@@ -42,6 +46,7 @@ describe("hook installer", () => {
       installed: ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd", "SubagentStart", "SubagentStop", "PostToolUse", "UserPromptExpansion"],
       stale: [],
       version: HOOKS_VERSION,
+      statusLine: "current",
     });
   });
 
@@ -129,7 +134,7 @@ describe("RL-30 skill hooks (AC-13)", () => {
   it("installs nine groups at v3, PostToolUse with matcher Skill, and restores the file byte for byte", () => {
     const p = tmpFile("existing.json");
     const original = readFileSync(p, "utf8");
-    expect(installSettingsFile(p, T)).toEqual({ changed: true, kinds: [...HOOK_KINDS] });
+    expect(installSettingsFile(p, T)).toEqual({ changed: true, kinds: [...HOOK_KINDS], statusLine: "current" });
     const hooks = groupsOf(p);
     const mesh = Object.entries(hooks).flatMap(([k, gs]) => gs.filter((g) => JSON.stringify(g).includes("/mesh/hook/")).map((g) => [k, g] as const));
     expect(mesh).toHaveLength(9);
@@ -175,5 +180,98 @@ describe("RL-30 skill hooks (AC-13)", () => {
       expect(groupsOf(p).PostToolUse).toEqual([expect.objectContaining({ matcher: "Skill" })]);
       expect(inspectSettingsFile(p, T).stale).toEqual([]);
     }
+  });
+});
+
+describe("status-line wrapper (account usage)", () => {
+  const own = { type: "command", command: "~/.claude/statusline.sh # mine", padding: 1, refreshInterval: 5 };
+
+  it("wraps the user's status line, keeps its other keys, and uninstall gives it back byte for byte", () => {
+    const p = tmpFile();
+    const original = `${JSON.stringify({ statusLine: own }, null, 2)}\n`;
+    writeFileSync(p, original);
+    expect(installSettingsFile(p, T).statusLine).toBe("current");
+    const sl = JSON.parse(readFileSync(p, "utf8")).statusLine;
+    expect(sl).toMatchObject({ type: "command", padding: 1, refreshInterval: 5 });
+    expect(sl.command).toContain("/mesh/statusline");
+    expect(ownStatusLine(sl.command)).toBe(own.command);
+    expect(installSettingsFile(p, T).changed).toBe(false);
+    expect(uninstallSettingsFile(p).changed).toBe(true);
+    expect(readFileSync(p, "utf8")).toBe(original);
+  });
+
+  it("gives the user's status line back when the user changed other keys after install", () => {
+    const p = tmpFile();
+    writeFileSync(p, JSON.stringify({ statusLine: own }));
+    installSettingsFile(p, T);
+    const j = JSON.parse(readFileSync(p, "utf8"));
+    j.model = "opus";
+    writeFileSync(p, JSON.stringify(j));
+    uninstallSettingsFile(p);
+    expect(JSON.parse(readFileSync(p, "utf8"))).toEqual({ model: "opus", statusLine: own });
+  });
+
+  it("adds a status line when there was none, and removes it on uninstall", () => {
+    expect(installInto({}, T).statusLine).toEqual({ type: "command", command: statusLineCommand(T, undefined), padding: 0 });
+    const p = tmpFile();
+    writeFileSync(p, JSON.stringify({ model: "opus" }));
+    installSettingsFile(p, T);
+    installSettingsFile(p, { ...T, port: 28888 });
+    uninstallSettingsFile(p);
+    expect(JSON.parse(readFileSync(p, "utf8"))).toEqual({ model: "opus" });
+  });
+
+  it("is off with statusLine false: setup unwraps it, and the hooks stay", () => {
+    const p = tmpFile();
+    writeFileSync(p, JSON.stringify({ statusLine: own }));
+    installSettingsFile(p, T);
+    expect(installSettingsFile(p, { ...T, statusLine: false }).statusLine).toBe("absent");
+    const j = JSON.parse(readFileSync(p, "utf8"));
+    expect(j.statusLine).toEqual(own);
+    expect(Object.keys(j.hooks)).toHaveLength(9);
+  });
+
+  it("reports another port as stale, and leaves a status line that is not a command alone", () => {
+    const p = tmpFile();
+    writeFileSync(p, JSON.stringify({ statusLine: own }));
+    installSettingsFile(p, { ...T, port: 28888 });
+    expect(inspectSettingsFile(p, T).statusLine).toBe("stale");
+    installSettingsFile(p, T);
+    expect(inspectSettingsFile(p, T).statusLine).toBe("current");
+    const odd = { statusLine: { type: "other", text: "x" } };
+    expect(installInto(odd, T).statusLine).toEqual(odd.statusLine);
+  });
+
+  it("in a shell: runs the user's command on the same input and posts only an input with rate_limits", async () => {
+    const got: { key: unknown; body: string }[] = [];
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        got.push({ key: req.headers["x-mesh-key"], body });
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const run = async (cmd: string, input: string) => {
+        const { execFile } = await import("node:child_process");
+        return await new Promise<string>((resolve, reject) => {
+          const child = execFile("sh", ["-c", cmd], (e, out) => (e ? reject(e) : resolve(out)));
+          child.stdin?.end(input);
+        });
+      };
+      const t = { ...T, port };
+      const input = JSON.stringify({ session_id: "s1", rate_limits: { seven_day: { used_percentage: 51, resets_at: 1798466400 } } });
+      expect(await run(statusLineCommand(t, "wc -c # a comment"), input)).toBe(`${input.length}\n`);
+      expect(got).toEqual([{ key: T.key, body: input }]);
+      expect(await run(statusLineCommand(t, "cat"), '{"session_id":"s1"}')).toBe('{"session_id":"s1"}');
+      expect(await run(statusLineCommand(t, undefined), input)).toBe("");
+      expect(got).toHaveLength(2);
+    } finally {
+      server.close();
+    }
+    expect(execFileSync("sh", ["-c", statusLineCommand({ ...T, port: 1 }, "echo ok")], { input: '{"rate_limits":{}}' }).toString()).toBe("ok\n");
   });
 });

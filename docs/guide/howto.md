@@ -275,6 +275,22 @@ mesh setup --remote-control off        # always (daemon.json: "claudeRemoteContr
 
 `mesh status` prints `remote control: off (…)` while it is off, with the reason.
 
+**Account usage** (0.1.96 and later). The list's header and `mesh status` show the plan usage of your
+Claude account, as `/usage` shows it: `5h 23% · 7d 51%` (a window your plan does not have, or one that
+has reset since, is left out). mesh gets the numbers from the Claude Code status line: `mesh setup`
+puts a small wrapper around your `statusLine` command in `~/.claude/settings.json`. The wrapper sends
+the status-line input to the daemon when it has `rate_limits`, then runs your own command with the
+same input, so your status line looks as before. Claude Code gives `rate_limits` only on a
+subscription login, so the numbers come once a session has talked to the API, and they are as new as
+the last status line of any session. `mesh setup --uninstall` gives your status line back.
+
+```bash
+mesh setup --statusline off     # your status line alone, no usage (daemon.json: "statusLine": false); on turns it back on
+```
+
+`mesh doctor` says when the wrapper is missing or out of date. Sessions that are already open start
+to use the wrapper at their next status-line refresh.
+
 **When a new mesh is out** (0.1.51 and later), a green line appears above the key hints, on every panel:
 
 ```

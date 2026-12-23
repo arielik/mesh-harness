@@ -15,11 +15,15 @@ export {
   installSettingsFile,
   MESH_HOOK_PATH,
   meshHookGroup,
+  ownStatusLine,
+  statusLineCommand,
+  statusLineState,
   PROMPT_EXPANSION_SINCE,
   uninstallFrom,
   uninstallSettingsFile,
   type HookStatus,
   type HookTarget,
+  type StatusLineState,
 } from "./installer.ts";
 export { helpListsRemoteControl, remoteControlArgv, remoteControlSupport, remoteControlWanted, type RemoteControlInput } from "./remote-control.ts";
 export { claudeVersion, compareVersions, MIN_AIDE_CLAUDE_VERSION, MIN_CLAUDE_VERSION, parseVersion } from "./version.ts";

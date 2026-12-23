@@ -816,3 +816,24 @@ describe("GET /local/status: loginHub", () => {
     }
   });
 });
+
+describe("account usage from the status line", () => {
+  const input = (pct: number) => ({ session_id: SID, rate_limits: { seven_day: { used_percentage: pct, resets_at: 1798466400 } } });
+
+  it("keeps the last usage a status line gave and shows it in the status", async () => {
+    expect((await http("GET", "/local/status")).json.usage).toBeUndefined();
+    expect((await http("POST", "/mesh/statusline", input(51))).status).toBe(200);
+    expect((await http("GET", "/local/status")).json.usage).toEqual({ sevenDay: { usedPercent: 51, resetsAt: 1798466400_000 }, at: f.now });
+    f.now += 1000;
+    await http("POST", "/mesh/statusline", input(51));
+    expect(((await http("GET", "/local/status")).json.usage as { at: number }).at).toBe(f.now - 1000);
+    await http("POST", "/mesh/statusline", input(52));
+    expect((await http("GET", "/local/status")).json.usage).toMatchObject({ sevenDay: { usedPercent: 52 }, at: f.now });
+  });
+
+  it("ignores an input without rate_limits, and refuses one without the key", async () => {
+    await http("POST", "/mesh/statusline", { session_id: SID });
+    expect((await http("GET", "/local/status")).json.usage).toBeUndefined();
+    expect((await http("POST", "/mesh/statusline", input(1), { "x-mesh-key": "nope" })).status).toBe(401);
+  });
+});

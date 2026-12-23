@@ -23,3 +23,4 @@ export * from "./aide-pack.ts";
 export * from "./aide.ts";
 export * from "./dispatch.ts";
 export * from "./claude-restart.ts";
+export * from "./usage.ts";
