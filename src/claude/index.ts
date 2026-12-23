@@ -29,4 +29,5 @@ export { claudeMdInstalled, installClaudeMd, installMcp, MCP_NAME, mcpInstalled,
 export { computeHarness } from "./harness.ts";
 export { agentPaths, readAgentFiles, scanWorkflowRuns } from "./workflow.ts";
 export { claudeStatePath, folderTrusted } from "./trust.ts";
+export { parsePrompt, pasteBlock, pastedText, type PromptState } from "./prompt-screen.ts";
 export { processRunner, processStartId, type HeadlessRunner, type HeadlessSpec } from "./headless.ts";

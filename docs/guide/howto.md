@@ -144,7 +144,8 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
   A Claude stopped with Ctrl+Z shows as `suspended (Ctrl+Z) in %N`: its pane shows whatever runs in
   that shell now, so ⏎ tells you to run `fg` there instead of jumping, and mesh types nothing into it.
 - **N** (shift-n; `n` still looks for a next step) starts a new Claude Code session. A picker opens at
-  the folder you started `mesh` in: `.` (start here), `..`, then its subfolders, git checkouts marked
+  the first folder of `aide.roots` ([send work to a repo](#send-work-to-a-repo)), or at the folder you
+  started `mesh` in when none is set: `.` (start here), `..`, then its subfolders, git checkouts marked
   `git`. Type to filter (a filter that starts with `.` shows hidden folders), ↑↓ move, → or Tab opens
   a folder, ← (or Backspace on an empty filter) goes up, ⏎ starts, `N` or Esc closes. mesh makes a tmux
   session named `<folder>-<random>` (`payments-api-k3x9`) that runs `claude` in that folder, lists it at
@@ -304,6 +305,54 @@ mesh say payments-api "also update the changelog"          # queued in OpenCode,
 ```
 
 OpenCode sessions you start yourself with plain `opencode` (the shared background server) report their state, but mesh doesn't know their terminal, so `mesh jump` can't reach them.
+
+### Send work to a repo
+
+Tell mesh once where your repos are (up to 16 folders, separated by commas; `""` removes them):
+
+```bash
+mesh setup --aide-roots ~/src
+```
+
+This writes `aide.roots` in `daemon.json` and applies without a daemon restart. mesh looks for git
+checkouts up to two folder levels down, as it does for `workspaceRoots`. Headless runs still use only
+`workspaceRoots`. `N` then opens its folder picker at the first of these folders.
+
+In the list, press `t` and start the text with `@` and a repo name:
+
+```
+send to: @payments-api add a CSV export to the invoices page▌
+new session in ~/src/payments-api (main) · 1 live session here · ↑↓ chooses
+```
+
+- **Enter sends it.** mesh starts Claude Code in that folder, in a new tmux session, and gives it the
+  text as its first prompt. The repo's own CLAUDE.md, skills and permissions apply. You stay in the list.
+- **Tab** completes the name. **↑** and **↓** choose a session that already runs in that repo instead of a new one.
+- **Several repos**: `@payments-api,web move CI to v5`. Tab goes from one repo to the next, and ↑ ↓ act on it. At
+  most 8 targets, of which 5 are new sessions; `maxSessions` counts too.
+- **Pasted text** keeps its line breaks (shown as `↵`). The limit is 4000 characters.
+- **A slash command** of one line (`@web /review`) runs as that command in a new session. A session that already runs
+  gets it as text.
+- mesh asks for a `y` only for more than 3 targets, a checkout far behind its remote (`staleCheckout`), or a
+  session that waits for your answer. Any other key sends nothing, and `t` brings the text back.
+- It works with the aide off, too. A text without `@` is a question for [the aide](aide.md).
+
+One line above the key hints follows each send, with failures first:
+
+```
+d12: 2 of 3 working · infra: trust question
+```
+
+| The line says | What it means |
+|---|---|
+| `trust question` | Claude asks whether you trust the folder. Go there and answer; the text waits, for up to 24 hours |
+| `unsent draft`, `scrolled back (copy mode)`, `vim NORMAL mode` | mesh does not type over what you are doing there. It sends the text when the prompt is empty again |
+| `busy` | The session gets the text when its turn ends |
+| `working`, `done` | Claude took the text; its turn ended |
+| `not seen at the prompt (%12)` | mesh pasted the text and Claude did not report it within 20 s. mesh does not paste twice: look at that pane |
+| `Claude reported no prompt for the command; look at %12` | The same for a slash command. A command that only opens a panel (`/status`) always ends like this |
+
+The texts are kept for 7 days in `<stateDir>/dispatch.db`, which only your user can read. They never go to the hub.
 
 ## 3. Join a team hub
 

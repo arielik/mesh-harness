@@ -29,6 +29,7 @@ export {
   type TurnState,
   type TurnText,
 } from "./aide-store.ts";
+export { DISPATCH_MIGRATIONS, DispatchStore, type DispatchRow, type TargetRow } from "./dispatch-store.ts";
 export { DAEMON_MIGRATIONS, DaemonStore, type HubMessageRef, type HubMessageSeen, type PendingCall } from "./daemon-store.ts";
 export {
   HUB_MIGRATIONS,

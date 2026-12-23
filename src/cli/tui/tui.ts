@@ -4,8 +4,8 @@
 import { dirname } from "node:path";
 import { remoteControlWanted } from "../../claude/index.ts";
 import { jumpToPane, paneWhere, run as runCommand, serverFromEnv, type Runner } from "../../mux/index.ts";
-import { attentionKey, HOOKS_VERSION, parseLabels, type Attention, type AttentionAct, type InstalledClaude, type RestartRefusal, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
-import { DaemonHttpError, DaemonTimeout, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus, type EventsHandle, type EventsOptions, type EventsState } from "../client.ts";
+import { attentionKey, dispatchLine, HOOKS_VERSION, parseLabels, type DispatchRequest, type Attention, type AttentionAct, type InstalledClaude, type RestartRefusal, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
+import { DaemonHttpError, DaemonTimeout, newerProposalsText, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus, type EventsHandle, type EventsOptions, type EventsState } from "../client.ts";
 import { SeenStore, unreadSids } from "../../core/seen.ts";
 import { NOTHING_WAITS, waiting, type ForYouInput, type WaitingEntry } from "../../core/waiting.ts";
 import type { Invalidation, LocalEvent } from "../../protocol/local-events.ts";
@@ -14,7 +14,7 @@ import { LoginCancelled } from "../login.ts";
 import { listFolders, startDebriefSession, startFolderSession } from "../new-session.ts";
 import { refusalText, restartRefusal, restartSession } from "../restart.ts";
 import { selfArgv } from "../reexec.ts";
-import { DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type EmptyMemo, type Picker } from "./columns.ts";
+import { cell, DEFAULT_COLUMNS, openPicker, pickerColumns, pickerKey, type ColumnKey, type EmptyMemo, type Picker } from "./columns.ts";
 import { createKeyQueue, createKeyReader, ESCAPE_NOTICE_MS, isPaste, PASTE_OFF, PASTE_ON, pasteText } from "./keys.ts";
 import { isMouse, MOUSE_OFF, MOUSE_ON, parseMouse, type MouseEvent } from "./mouse.ts";
 import { renderKeys, renderSettings } from "./overlays.ts";
@@ -85,6 +85,7 @@ import {
   type WatchState,
 } from "./render.ts";
 import { treeRows, type SessionRow, type TreeRow } from "./tree.ts";
+import { directKey, directPreview, directTargets, isDirect, newDirectState, type DirectState } from "./direct.ts";
 import { jump } from "../jump-pane.ts";
 
 export { ATTACH_FAIL_MS, attachResult, jump, jumpFailText, suspendedText, type AttachChild, type AttachDeps, type AttachEnd, type JumpResult } from "../jump-pane.ts";
@@ -155,8 +156,10 @@ export interface TuiOptions {
   home?: string | undefined;
   /** RL-56 F1: a notice shown as the first status line (set by the `tui` command). */
   initialStatus?: string | undefined;
-  /** RL-56 F2: the root folder of the N picker; default process.cwd(). */
+  /** RL-56 F2: the root folder of the N picker when `newRoot` gives none; default process.cwd(). */
   cwd?: string | undefined;
+  /** RL-67: the first folder of `aide.roots`, read at each `N`. */
+  newRoot?: (() => string | undefined) | undefined;
   /** RL-56 F2: starts a new Claude session (src/cli/new-session.ts); tests inject a fake. */
   startFolder?: typeof startFolderSession | undefined;
   /** RL-56 F2: the tmux runner of the N start, its switch and its `mesh` session check (tests). */
@@ -244,6 +247,10 @@ const OLD_DAEMON = "this daemon is older than 0.1.51; restart it with: mesh upgr
 
 /** RL-45 REQ-TU-2: the status texts of `t` and `T`. */
 export const AIDE_OFF_TEXT = "the aide is off; turn it on: mesh setup --aide on";
+/** RL-67: `t` with the aide off. */
+export const AIDE_OFF_PROMPT_TEXT = "the aide is off (mesh setup --aide on) · @repo your text starts work in a repo without it";
+/** RL-67: the daemon has no dispatch route. */
+export const OLD_DISPATCH_DAEMON = "this daemon is older than @repo; restart it: mesh upgrade --restart";
 export const NO_AIDE_TEXT = "this daemon has no aide";
 export const OLD_AIDE_DAEMON = "this daemon is older than the aide session; restart it: mesh upgrade --restart";
 /** `t` while the aide is stopped or down: the TUI starts it and opens the prompt at once. */
@@ -296,6 +303,11 @@ export function askChunk(chunk: string): string {
   return chunk.replace(/\t/g, " ").replace(PROMPT_DROP, "");
 }
 
+/** RL-67 REQ-DP-5: as `askChunk`, but the line breaks of a paste stay (the `t` prompt: a question or a dispatch). */
+export function askLines(chunk: string): string {
+  return chunk.replace(/\r\n?/g, "\n").split("\n").map(askChunk).join("\n");
+}
+
 /** RL-33: the status text for a 409 from `POST /local/update-check`, by its reason. */
 export function updateCheckOffText(reason: string): string {
   switch (reason) {
@@ -338,6 +350,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     | { kind: "install" | "restart"; text: string }
     | { kind: "kill" | "upgrade"; text: string; sid: string; who: string; scope?: "idle" | "any" | undefined }
     | { kind: "instruction"; text: string; id: number }
+    | { kind: "dispatch"; text: string; req: DispatchRequest; value: string }
     | undefined;
   /** RL-57: the session U restarts now (one at a time). */
   let restarting: string | undefined;
@@ -426,6 +439,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
    */
   const aideTurns = new AideLineTurns(async (id) => (await client.aideTurn(id)).turn);
   let aideDraft = "";
+  /** RL-67 REQ-DP-3: the direct form of the open `t` prompt, and a text that was not sent (the next `t` brings it back). */
+  let direct: DirectState = newDirectState();
+  let directDraft = "";
   let lastAsked: string | undefined;
   const previewPoll = new PreviewPoller((sid, n) => client.preview(sid, n), () => requestDraw());
   const activityPoll = new ActivityPoller(() => client.activityFeed(), () => requestDraw());
@@ -482,6 +498,10 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     return "session";
   };
 
+  /** RL-67 REQ-DP-3: the line under the prompt while it holds `@repo …`. */
+  const directHint = (): string | undefined => (prompt?.kind === "aide" && isDirect(prompt.value) ? directPreview(prompt.value, direct, data.sessions, opts.home ?? opts.env.HOME) : undefined);
+  const promptLabel = (): string => (prompt?.kind === "aide" && isDirect(prompt.value) ? "send to: " : (prompt?.label ?? ""));
+
   const draw = () => {
     if (paused || stopped) return;
     // RL-59 T4: the activity feed and the preview are read only while the list shows them.
@@ -502,7 +522,11 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     const header = panelHeader(opts.header + hubTag, aidePart, color);
     // RL-45 REQ-TU-2: a prompt opened on a panel takes the panel's last line.
     const write = (lines: string[]) => {
-      if (prompt && lines.length) lines[lines.length - 1] = promptLine(prompt.label, prompt.value, width);
+      const hint = directHint();
+      if (hint !== undefined && lines.length > 1) {
+        lines[lines.length - 2] = promptLine(promptLabel(), prompt?.value ?? "", width);
+        lines[lines.length - 1] = cell(hint, width).trimEnd();
+      } else if (prompt && lines.length) lines[lines.length - 1] = promptLine(prompt.label, prompt.value, width);
       paintLines(lines, t0);
     };
     const t0 = performance.now();
@@ -601,7 +625,9 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       height: out.rows ?? 30,
       header: opts.header + hubTag,
       status,
-      input: prompt && !inLine ? { label: prompt.label, value: prompt.value } : undefined,
+      input: prompt && !inLine ? { label: promptLabel(), value: prompt.value } : undefined,
+      inputHint: inLine ? undefined : directHint(),
+      dispatches: (daemonStatus?.dispatches ?? []).map(dispatchLine),
       color,
       offers: offers.length,
       debriefs: debriefs.length,
@@ -623,7 +649,7 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       find,
       unread,
       aideLine,
-      hints: inLine ? AIDE_TYPING_HINTS : openItemNow && opened && !prompt ? `${openHints(openItemNow, opened.page, openPages)} · ? keys` : undefined,
+      hints: inLine ? (directHint() ?? AIDE_TYPING_HINTS) : openItemNow && opened && !prompt ? `${openHints(openItemNow, opened.page, openPages)} · ? keys` : undefined,
       forYou: fyRows,
       debriefRows: dbRows,
       subSessions: settings.subSessions,
@@ -1171,7 +1197,10 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
     }
     // RL-46 REQ-TP-2: a daemon without the proposals route shows no proposals.
     try {
-      aideProposals = orderedProposals((await client.proposals()).proposals);
+      const r = await client.proposals();
+      aideProposals = orderedProposals(r.proposals);
+      // RL-67 (Rollout): a row of a newer daemon is said, not shown.
+      if (r.newer) status = newerProposalsText(r.newer);
     } catch {
       aideProposals = [];
     }
@@ -1868,14 +1897,15 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         status = p.error;
       }
     };
-    /** RL-56 REQ-NS-1: `N` opens the panel at the TUI's working folder, closing the other panels. */
+    /** RL-56 REQ-NS-1, RL-67: `N` opens the panel at the repo folder, else at the TUI's working folder, closing the other panels. */
     const openNew = () => {
       closeAide();
       if (machines) closeMachines();
       closePulses();
       goals = undefined;
       offersOpen = false;
-      const root = opts.cwd ?? process.cwd();
+      // RL-67: the first repo folder of `aide.roots` when there is one.
+      const root = opts.newRoot?.() ?? opts.cwd ?? process.cwd();
       newPanel = { root, dir: root, entries: [], filter: "", cursor: 0 };
       status = undefined;
       loadNew(newPanel);
@@ -2011,6 +2041,39 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
       status = daemonErrorText(e);
       draw();
     };
+    /** RL-67: the repos of the direct form, read once per open prompt. */
+    let reposFor: DirectState | undefined;
+    const loadRepos = () => {
+      const st = direct;
+      if (reposFor === st) return;
+      reposFor = st;
+      void (async () => {
+        try {
+          st.repos = await client.dispatchRepos();
+        } catch (e) {
+          st.error = e instanceof DaemonHttpError && e.status === 404 ? OLD_DISPATCH_DAEMON : daemonErrorText(e);
+        }
+        if (direct === st) draw();
+      })();
+    };
+    /** RL-67 REQ-DP-4, REQ-DP-7: send; the daemon names what needs a `y`. A text that was not sent comes back at the next `t`. */
+    const sendDispatch = async (req: DispatchRequest, value: string) => {
+      status = "sending…";
+      draw();
+      try {
+        const r = await client.dispatch(req);
+        status = `d${r.id} sent to ${r.targets.map((t) => cleanLine(t.name)).join(", ")}`;
+      } catch (e) {
+        if (e instanceof DaemonHttpError && e.body.code === "dispatch-confirm" && !confirm && !prompt) {
+          status = undefined;
+          confirm = { kind: "dispatch", text: `${cleanLine(e.message)}. Send? y sends · any other key cancels`, req, value };
+          return draw();
+        }
+        directDraft = value;
+        status = `not sent: ${e instanceof DaemonHttpError && e.status === 404 && e.body.code === undefined ? OLD_DISPATCH_DAEMON : daemonErrorText(e)} · t brings the text back`;
+      }
+      await refresh();
+    };
     /**
      * `t` while the aide is stopped or down: `POST /local/aide/start` (cause `command`, so it also starts from
      * down) runs beside the key queue while the prompt is open. An ask sent before the start answers queues.
@@ -2039,7 +2102,8 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         if (!isPaste(key)) return onKey(key);
         // A paste is text for an open prompt (controls dropped, as askChunk does); elsewhere it is ignored.
         if (!prompt) return;
-        const text = askChunk(pasteText(key));
+        // RL-67 REQ-DP-5: the `t` prompt keeps the line breaks.
+        const text = prompt.kind === "aide" ? askLines(pasteText(key)) : askChunk(pasteText(key));
         return text ? onKey(text) : undefined;
       },
       (e) => {
@@ -2176,6 +2240,14 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           await loadAideLists();
           return draw();
         }
+        if (c.kind === "dispatch") {
+          if (key !== "y" && key !== "Y") {
+            directDraft = c.value;
+            status = "not sent; t brings the text back";
+            return draw();
+          }
+          return void sendDispatch({ ...c.req, confirmed: true }, c.value).catch(keyError);
+        }
         if (c.kind === "kill") {
           if (key !== "y" && key !== "Y") {
             status = `not killed: ${c.who}`;
@@ -2223,6 +2295,14 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
         return draw();
       }
       if (prompt) {
+        // RL-67 REQ-DP-3: Tab and ↑ ↓ of the direct form.
+        if (prompt.kind === "aide" && isDirect(prompt.value)) {
+          const next = directKey(prompt.value, key, direct, data.sessions);
+          if (next !== undefined) {
+            prompt.value = next;
+            return draw();
+          }
+        }
         // RL-59 T4: the aide line as the prompt: Esc or ← go back (the draft waits for the next t); ↑ your last question.
         if (prompt.kind === "aide" && settings.aide === "line") {
           if (key === "\x1b" || key === "\x1b[D" || key === "\x1bOD") {
@@ -2279,6 +2359,23 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           } else if (p.kind === "aide") {
             // RL-45 REQ-TU-2: an empty value sends nothing.
             const text = p.value.trim();
+            if (isDirect(text)) {
+              const r = directTargets(p.value, direct, data.sessions);
+              if ("error" in r) {
+                prompt = p;
+                status = r.error;
+                return draw();
+              }
+              aideDraft = "";
+              const server = serverFromEnv(opts.env.TMUX);
+              // RL-59 fix M1: the send runs beside the key queue.
+              return void sendDispatch({ ...r, ...(opts.env.PATH ? { path: opts.env.PATH } : {}), ...(server?.socketPath ? { tmuxSocket: server.socketPath } : {}) }, p.value).catch(keyError);
+            }
+            if (text && aide?.state === "off") {
+              prompt = p;
+              status = AIDE_OFF_TEXT;
+              return draw();
+            }
             aideDraft = "";
             if (text) {
               lastAsked = text;
@@ -2319,9 +2416,12 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           prompt.value = [...prompt.value].slice(0, -1).join("");
           draw();
         } else if (prompt.kind === "aide") {
-          const add = askChunk(key);
+          const add = askLines(key);
           if (add) {
-            prompt.value = [...(prompt.value + add)].slice(0, ASK_MAX).join("");
+            // The names of the direct form do not count for the text's limit.
+            const room = ASK_MAX + (isDirect(prompt.value) ? (/^\S*\s?/.exec(prompt.value)?.[0].length ?? 0) : 0);
+            prompt.value = [...(prompt.value + add)].slice(0, room).join("");
+            if (isDirect(prompt.value)) loadRepos();
             draw();
           }
         } else if (!key.startsWith("\x1b") && key >= " ") {
@@ -2410,11 +2510,12 @@ export async function runTui(client: DaemonClient, opts: TuiOptions): Promise<nu
           return draw();
         }
         if (key === "t") {
-          if (aide?.state === "off") {
-            status = AIDE_OFF_TEXT;
-            return draw();
-          }
-          prompt = { kind: "aide", label: "ask aide: ", value: settings.aide === "line" ? aideDraft : "", target: "aide" };
+          // RL-67 REQ-DP-3: `@repo text` works with the aide off, so the prompt opens also then.
+          if (aide?.state === "off") status = AIDE_OFF_PROMPT_TEXT;
+          direct = newDirectState();
+          prompt = { kind: "aide", label: aide?.state === "off" ? "@repo text: " : "ask aide: ", value: directDraft || (settings.aide === "line" ? aideDraft : ""), target: "aide" };
+          directDraft = "";
+          if (isDirect(prompt.value)) loadRepos();
           // The aide does not run: start it, and the prompt is open while it starts.
           if (aide?.state === "stopped" || aide?.state === "down") startAideForAsk();
           return draw();

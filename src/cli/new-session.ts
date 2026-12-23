@@ -218,6 +218,8 @@ export async function startFolderSession(o: {
   daemon?: Pick<DaemonClient, "launch">;
   runner?: Runner;
   rand?: () => string;
+  /** RL-67 REQ-DP-11: the session's name for Claude and mesh; absent: the folder's name. */
+  name?: string | undefined;
   /** RL-57 D7: daemon.json's `claudeRemoteControl`; absent: read from env's paths (not set up: on). */
   config?: { claudeRemoteControl?: boolean | undefined } | undefined;
   /** RL-57 D7: whether the installed Claude has `--remote-control`; absent: ask `claudeBin --help` through runner. */
@@ -241,7 +243,7 @@ export async function startFolderSession(o: {
     }
   }
   if (session === undefined) throw new Error(`could not find a free tmux session name for ${dir}`);
-  const name = basename(dir) || dir;
+  const name = o.name ?? (basename(dir) || dir);
   // RL-57 D7: Remote Control on, named like the session (§2: without a name Claude picks an auto name).
   const rc = await sessionRemoteControl(name, { config: "config" in o ? o.config : configFromEnv(o.env), env: o.env, claudeBin: o.claudeBin, installed: o.installed, runner: o.runner });
   const pane = await newSession(session, { name: folderSlug(dir), cwd: dir, argv: [o.claudeBin, "-n", name, ...rc], env: passEnv(o.env) }, tmux);

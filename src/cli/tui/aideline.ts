@@ -7,14 +7,14 @@
  */
 import type { AideTurn, AideView } from "../client.ts";
 import { cell, textWidth } from "./columns.ts";
-import { cleanLine, guardWidth } from "./render.ts";
+import { cleanLine, guardWidth, shownBreaks } from "./render.ts";
 import type { Theme } from "./theme.ts";
 
 /** How long the last answer stays on the line. */
 export const AIDE_ANSWER_MS = 30 * 60_000;
 
 /** The hint line while the aide line is the prompt. */
-export const AIDE_TYPING_HINTS = "typing to the aide · ⏎ sends · Esc back to the list · ↑ your last question";
+export const AIDE_TYPING_HINTS = "typing to the aide · ⏎ sends · Esc back to the list · ↑ your last question · @repo sends work to a repo";
 
 /** What the line shows. */
 export type AideLineState =
@@ -113,9 +113,10 @@ export function renderAideLine(st: AideLineState, width: number, th: Theme): str
 /** The aide line as the prompt: `◆ ask › text▌`, `⏎ sends · Esc` at the right; the end of a long text shows. */
 export function renderAidePrompt(value: string, width: number, th: Theme): string {
   const right = "⏎ sends · Esc";
-  const label = `${th.glyph("aide")} ask › `;
+  // RL-67: `@repo text` goes to the repo, not to the aide.
+  const label = `${th.glyph("aide")} ${value.startsWith("@") ? "send" : "ask"} › `;
   const room = Math.max(4, width - guardWidth(label) - guardWidth(right) - 2);
-  const v = `${value}▌`;
+  const v = `${shownBreaks(value)}▌`;
   const text = textWidth(v) <= room ? v : cell(v, room, false, true).trimEnd();
   const left = label + text;
   const gap = width - guardWidth(left) - guardWidth(right);

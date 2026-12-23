@@ -1225,6 +1225,8 @@ describe("RL-45 AC-8 t asks the aide", () => {
     await sleep(60);
     await t.press("t");
     await sleep(60);
+    // Esc closes the prompt (RL-67: it opens for @repo), so the q of stop() quits.
+    await t.press(ESC);
     await stop();
     expect(count(f, "aideStart")).toBe(0);
   });
@@ -1245,7 +1247,7 @@ describe("RL-45 AC-8 t asks the aide", () => {
     expect(text).not.toContain("asked the aide (queued)");
   });
 
-  it("a paste with \\r and \\x1b adds neither; a tab is a space; the value stops at 4000 characters", async () => {
+  it("a paste keeps its line breaks (RL-67 REQ-DP-5) and drops \\x1b; a tab is a space; the value stops at 4000 characters", async () => {
     // RL-59 WP1: the TUI turns bracketed paste on, so a paste arrives wrapped and reaches the prompt as one key.
     const f = aideFake();
     const { t, stop } = await start(f);
@@ -1255,16 +1257,17 @@ describe("RL-45 AC-8 t asks the aide", () => {
     await sleep(80);
     await stop();
     const asks = argsOf(f, "aideAsk");
-    expect(asks[0]).toEqual(["abcd e", "tui"]);
+    expect(asks[0]).toEqual(["ab\ncd e", "tui"]);
     expect((asks[1]?.[0] as string).length).toBe(4000);
   });
 
-  it("with the aide off: t says how to turn it on and opens nothing", async () => {
+  it("with the aide off: t says how to turn it on and asks nothing (RL-67: the prompt takes @repo)", async () => {
     const f = aideFake({ view: { enabled: false, state: "off", turnsToday: 0, packs: [], openProposals: 0 } });
     const { t, stop } = await start(f);
     t.mark();
     await t.press("t", "x", ENTER);
     const text = t.since();
+    await t.press(ESC);
     await stop();
     expect(text).toContain("the aide is off; turn it on: mesh setup --aide on");
     expect(text).not.toContain("ask aide: ");
@@ -1289,6 +1292,136 @@ describe("RL-45 AC-8 t asks the aide", () => {
     expect(text).toContain("the aide is off; turn it on: mesh setup --aide on");
     expect(text).toContain("this daemon is older than the aide session; restart it: mesh upgrade --restart");
     expect(text).toContain("too many asks");
+  });
+});
+
+describe("RL-67 the direct form in the t prompt", () => {
+  beforeEach(() => {
+    restore = [];
+  });
+  const REPO = (name: string) => ({ name, dir: `/h/src/${name}`, repo: { id: `git.example/team/${name}`, name }, branch: "main", worktree: false, depth: 1 });
+  const REPLY = { id: 12, targets: [{ name: "payments-api", state: "queued" }] };
+  function directFake(o: { dispatch?: (req: { confirmed?: boolean }) => Promise<unknown>; repos?: () => Promise<unknown>; off?: boolean; dispatches?: unknown[] } = {}) {
+    const f = aideFake(o.off ? { view: { enabled: false, state: "off", turnsToday: 0, packs: [], openProposals: 0 } } : {});
+    const rec = (name: string, fn: (...a: never[]) => Promise<unknown>) => async (...a: unknown[]) => {
+      f.calls.push({ name, args: a });
+      return fn(...(a as never[]));
+    };
+    Object.assign(f.client, {
+      dispatchRepos: rec("dispatchRepos", o.repos ?? (async () => ({ roots: ["/h/src"], repos: [REPO("payments-api"), REPO("web")] }))),
+      dispatch: rec("dispatch", o.dispatch ?? (async () => REPLY)),
+      status: rec("status", async () => ({ hub: "ok", version: "test", ...(o.dispatches ? { dispatches: o.dispatches } : {}) })),
+    });
+    return f;
+  }
+  const ENV = { PATH: "/person/bin", TMUX: "/tmp/s,1,0", HOME: "/h" };
+
+  it("@repo, Tab, the preview, Enter: one dispatch with the terminal's PATH and tmux server; no aide turn", async () => {
+    for (const extra of [{}, LEGACY_AIDE]) {
+      const f = directFake();
+      const { t, stop } = await start(f, { env: ENV, ...extra });
+      await t.press("t", "@", "pay");
+      await sleep(60);
+      expect(t.screen()).toContain("Tab completes: payments-api");
+      await t.press("\t");
+      expect(t.screen()).toContain("new session in ~/src/payments-api (main)");
+      await t.press(" add a CSV export");
+      expect(t.screen()).toContain("@payments-api add a CSV export▌");
+      await t.press(ENTER);
+      await sleep(80);
+      const text = t.screen();
+      await stop();
+      expect(argsOf(f, "dispatch")).toEqual([[{ targets: [{ dir: "/h/src/payments-api" }], text: "add a CSV export", path: "/person/bin", tmuxSocket: "/tmp/s" }]]);
+      expect(text).toContain("d12 sent to payments-api");
+      expect(count(f, "aideAsk")).toBe(0);
+      expect(count(f, "dispatchRepos")).toBe(1);
+      for (const r of restore.splice(0).reverse()) r();
+    }
+  });
+
+  it("a pasted text keeps its lines; the prompt shows them as ↵", async () => {
+    const f = directFake();
+    const { t, stop } = await start(f, { env: ENV });
+    await t.press("t", "@web ", "\x1b[200~one\r\n- two\nthree\x1b[201~");
+    expect(t.screen()).toContain("@web one↵ - two↵ three▌");
+    await t.press(ENTER);
+    await sleep(60);
+    await stop();
+    expect(argsOf(f, "dispatch")[0]?.[0]).toMatchObject({ text: "one\n- two\nthree" });
+  });
+
+  it("works with the aide off, also on a panel; a question then says how to turn it on and keeps the text", async () => {
+    const f = directFake({ off: true });
+    const { t, stop } = await start(f, { env: ENV });
+    await t.press("t", "what is up", ENTER);
+    expect(t.screen()).toContain("the aide is off; turn it on");
+    expect(t.screen()).toContain("what is up▌");
+    await t.press(ESC, "p");
+    await sleep(60);
+    await t.press("t", ...Array.from({ length: 10 }, () => "\x7f"), "@web go");
+    await sleep(60);
+    expect(t.screen()).toContain("send to: @web go▌");
+    expect(t.screen()).toContain("new session in ~/src/web (main)");
+    await t.press(ENTER);
+    await sleep(60);
+    await stop();
+    expect(count(f, "aideAsk")).toBe(0);
+    expect(count(f, "aideStart")).toBe(0);
+    expect(argsOf(f, "dispatch")).toHaveLength(1);
+  });
+
+  it("REQ-DP-4: the daemon's reasons ask for a y; another key sends nothing and t brings the text back", async () => {
+    const f = directFake({
+      dispatch: async (req) => {
+        if (req.confirmed) return REPLY;
+        throw new DaemonHttpError(409, "4 targets", { error: "4 targets", code: "dispatch-confirm" });
+      },
+    });
+    const { t, stop } = await start(f, { env: ENV });
+    await t.press("t", "@web go", ENTER);
+    await sleep(60);
+    expect(t.screen()).toContain("4 targets. Send? y sends");
+    await t.press("n");
+    expect(argsOf(f, "dispatch")).toHaveLength(1);
+    await t.press("t");
+    expect(t.screen()).toContain("@web go▌");
+    await t.press(ENTER);
+    await sleep(60);
+    await t.press("y");
+    await sleep(60);
+    await stop();
+    expect(argsOf(f, "dispatch")).toHaveLength(3);
+    expect(argsOf(f, "dispatch")[2]?.[0]).toMatchObject({ confirmed: true, text: "go" });
+  });
+
+  it("an unknown repo keeps the prompt open; an older daemon is named", async () => {
+    const f = directFake();
+    const { t, stop } = await start(f, { env: ENV });
+    await t.press("t", "@nope go");
+    await sleep(60);
+    await t.press(ENTER);
+    expect(t.screen()).toContain('no repo named "nope"');
+    expect(t.screen()).toContain("@nope go▌");
+    await t.press(ESC);
+    await stop();
+    expect(count(f, "dispatch")).toBe(0);
+    for (const r of restore.splice(0).reverse()) r();
+    const old = directFake({ repos: async () => Promise.reject(new DaemonHttpError(404, "not found", {})) });
+    const s = await start(old, { env: ENV });
+    await s.t.press("t", "@web go");
+    await sleep(60);
+    expect(s.t.screen()).toContain("this daemon is older than @repo");
+    await s.t.press(ESC);
+    await s.stop();
+  });
+
+  it("REQ-DP-16: the list shows one line per open dispatch", async () => {
+    const f = directFake({ dispatches: [{ id: 12, at: NOW, targets: [{ name: "web", state: "working" }, { name: "infra", state: "queued", reason: "trust question" }] }] });
+    const { t, stop } = await start(f, { env: ENV });
+    await sleep(60);
+    const text = t.screen();
+    await stop();
+    expect(text).toContain("d12: 1 of 2 working · infra: trust question");
   });
 });
 
@@ -1914,6 +2047,19 @@ describe("RL-56 N opens a new Claude session", () => {
       },
     };
   }
+
+  it("RL-67: N opens at the repo folder of the settings, read at each N; without one at the working folder", async () => {
+    let at: string | undefined = join(root, "gamma");
+    const { t, stop } = await startN(fakeClient(), { startFolder: startFake().fn, newRoot: () => at });
+    await t.press("N");
+    expect(t.screen()).toContain(`New Claude session in: ${join(root, "gamma")}`);
+    expect(t.screen()).toContain("inner");
+    at = undefined;
+    await t.press(ESC, "N");
+    const text = t.screen();
+    await stop();
+    expect(text).toMatch(new RegExp(`New Claude session in: ${root}\\s`));
+  });
 
   it("test_RL56_picker_open_close: N opens the picker at the working folder; N and Esc close it; it closes another panel", async () => {
     const f = fakeClient();

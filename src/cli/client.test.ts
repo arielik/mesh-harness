@@ -176,7 +176,9 @@ describe("RL-46 REQ-TP-1 DaemonClient proposal methods", () => {
       "GET /local/proposals": [200, { proposals: [{ id: "three" }] }],
       "POST /local/proposal-decide": [200, { proposal: { ...proposal, state: "maybe" } }],
     });
-    for (const call of [() => client.proposals(), () => client.proposalDecide(3, "confirm", "tui")]) {
+    // RL-67 (Rollout): one row that this mesh cannot read is counted; it does not hide the list.
+    expect(await client.proposals()).toEqual({ proposals: [], newer: 1 });
+    for (const call of [() => client.proposalDecide(3, "confirm", "tui")]) {
       const e = await call().catch((x: unknown) => x);
       expect(e).toBeInstanceOf(DaemonHttpError);
       expect((e as DaemonHttpError).status).toBe(502);

@@ -19,6 +19,7 @@ export {
   paneExists,
   panePid,
   paneSocket,
+  paneState,
   paneText,
   paneWhere,
   pasteToPane,

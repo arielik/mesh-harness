@@ -4,9 +4,9 @@
 
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { homedir, hostname } from "node:os";
-import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
-import { claudeVersion, computeHarness, readAgentFiles, run as runCommand, scanWorkflowRuns, type HeadlessRunner, type RunResult } from "../claude/index.ts";
+import { claudeVersion, computeHarness, parsePrompt, pasteBlock, pastedText, readAgentFiles, run as runCommand, scanWorkflowRuns, type HeadlessRunner, type RunResult } from "../claude/index.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
   applyHook,
@@ -78,6 +78,7 @@ import {
   type ToolName,
   type AgentEntry,
   type DaemonConfig,
+  type DispatchView,
   type HookEvent,
   type HookHeaders,
   type HookKind,
@@ -99,7 +100,7 @@ import {
   RESTART_OUTCOMES,
   RESTART_REFUSALS,
 } from "../protocol/index.ts";
-import type { DaemonStore } from "../store/index.ts";
+import { DispatchStore, type DaemonStore } from "../store/index.ts";
 import { MESSAGE_TTL_MS, planDelivery } from "./delivery.ts";
 import { commonDir, findGitDir, findRepoRoot, headCommit, remoteNameForCwd, repoForCwd } from "./git.ts";
 import { checkoutKey, initialLabels } from "./labels.ts";
@@ -150,6 +151,7 @@ import { AideHost, NOT_FOR_AIDE } from "./aide.ts";
 import { AideSupervisor, inSession } from "./aide-supervisor.ts";
 import { AidePinClient } from "./aide-pin.ts";
 import { HttpError } from "./http-error.ts";
+import { Dispatches, type StartSession } from "./dispatch.ts";
 import { act, ActReplies } from "./act.ts";
 import { CTX_READ_WINDOWS, isOutdated, readContextTokens, readRunningVersion, remoteControlOf, type InstalledClaudeCache, type VersionFs } from "./claude-versions.ts";
 import { AideProposals, NextReadError, OfflineBeforeSend } from "./aide-proposals.ts";
@@ -249,6 +251,13 @@ export interface DaemonDeps {
    * under workspaceRoots, or the daemon.json `checkouts` map (`chooseCheckout`).
    */
   findCheckout?(repo: string): string | undefined;
+  /**
+   * RL-67 REQ-DP-14: what a pane shows (with colour codes: Claude draws a suggested prompt dim) and whether it is in
+   * copy mode; undefined when it is gone. Without it nothing is checked before a paste.
+   */
+  paneState?(pane: string, server: { socketPath?: string | undefined }): Promise<{ screen: string; copyMode: boolean } | undefined>;
+  /** RL-67 REQ-DP-8: start Claude in a folder in a new tmux session, in this process (the code of `N`). */
+  startSession?: StartSession;
   /** RL-26: send one key to a tmux pane (a session's interrupt key). Without it nothing is sent. */
   sendKey?(pane: string, key: string, server: { socketPath?: string | undefined }): Promise<boolean>;
   /** RL-26: signal a session's agent process (default: `process.kill`); false when it failed. */
@@ -567,6 +576,10 @@ export class Daemon {
   readonly digests: AideDigests | undefined;
   /** RL-48: the aide pin (with the aide). */
   readonly aidePin: AidePinClient | undefined;
+  /** RL-67: the dispatches (only with the `paths` option). */
+  readonly dispatches: Dispatches | undefined;
+  /** RL-67 REQ-DP-14: why a session's next message waits (a draft, copy mode, …), as of the last try. */
+  private readonly pasteWaits = new Map<string, string>();
   /**
    * RL-1: a headless run's session: no messages reach it (no Stop reply, paste, nudge or escalation).
    * RL-44 REQ-AD-9: nor an aide session.
@@ -671,6 +684,7 @@ export class Daemon {
         onStreamHint: (type) => this.hubHint(type),
       });
     }
+    this.dispatches = opts.paths ? this.makeDispatches(opts.paths) : undefined;
     const runner = this.deps.headless;
     const runsDir = this.deps.runsDir;
     this.runs =
@@ -1007,6 +1021,35 @@ export class Daemon {
     }
   }
 
+  /** RL-67: the dispatch engine over this daemon's sessions and message queue. */
+  private makeDispatches(paths: MeshPaths): Dispatches {
+    const file = join(paths.stateDir, "dispatch.db");
+    return new Dispatches({
+      open: () => DispatchStore.open(file),
+      exists: () => existsSync(file),
+      now: () => this.deps.now(),
+      log: (l) => this.deps.log(l),
+      after: (ms, fn) => (this.deps.after ? this.deps.after(ms, fn) : void setTimeout(fn, ms).unref()),
+      sessions: () => this.sessions,
+      refused: (sid) => (this.aideSession(sid) ? "is the aide; ask it without the @" : this.quiet(sid) ? "is a headless run" : undefined),
+      aideConfig: () => (this.deps.readAideConfig ? this.deps.readAideConfig() : rawAideKey(paths.daemonConfig)),
+      git: this.checkoutGit(),
+      remoteName: remoteNameForCwd,
+      stale: () => this.staleCheckout(),
+      liveCount: () => this.liveCount(),
+      maxSessions: () => this.config.maxSessions,
+      upgradeHeld: () => this.deps.upgradeHeld?.() === true,
+      start: this.deps.startSession ? (o) => (this.deps.startSession as StartSession)(o) : undefined,
+      launch: (l) => this.launch(l),
+      queue: (sid, text) => this.store.queueMessage(sid, text, this.deps.now()),
+      message: (id) => this.store.message(id),
+      messagesLike: (sid, text, since) => this.store.messagesLike(sid, text, since),
+      deliver: (sid) => void this.deliverPending(sid).catch((e: unknown) => this.deps.log(`dispatch: ${String(e)}`)),
+      blocked: (sid) => this.pasteWaits.get(sid),
+      changed: () => this.events?.poke(),
+    });
+  }
+
   async start(port = this.config.port): Promise<void> {
     this.sessions = this.store.loadSessions();
     // RL-44: the launches of aide.db (when it exists) and the restart check of the bound one.
@@ -1069,6 +1112,8 @@ export class Daemon {
       }, 2_000);
       this.backfillTimer.unref();
     }
+    // RL-67 REQ-DP-17: the open dispatches go on. A file that does not open stops only the dispatches.
+    await this.dispatches?.load().catch((e: unknown) => this.deps.log(`dispatch.db: ${String(e)}`));
     void this.reconcile()
       // RL-45 REQ-AS-2: `start: "up"` after the first reconcile.
       .then(() => this.supervisor?.startUp())
@@ -1095,6 +1140,7 @@ export class Daemon {
     this.digests?.close();
     this.proposals?.close();
     this.aide?.close();
+    this.dispatches?.close();
   }
 
   // ---------- state ----------
@@ -2291,6 +2337,8 @@ export class Daemon {
       const s = this.sessions.find((x) => x.sid === m.sid);
       if (s?.step) this.link?.enqueue({ id: randomUUID(), at: this.deps.now(), type: "message.delivered", sid: s.sid, step: s.step, payload: { state, method: detail } });
     }
+    this.pasteWaits.delete(m.sid);
+    this.dispatches?.pump();
     this.events?.poke();
   }
 
@@ -2477,14 +2525,17 @@ export class Daemon {
     fleetPaused?: FleetPause | undefined;
     /** RL-57 D2: the installed Claude Code as the daemon last read it (absent before the first read). */
     claude?: { version: string; remoteControl: boolean } | undefined;
+    /** RL-67 REQ-DP-16: the dispatches the TUI shows (absent when none). */
+    dispatches?: DispatchView[] | undefined;
   } {
     const oldHooks = this.sessions.filter((x) => x.state !== "ended" && x.hooksVersion !== undefined && x.hooksVersion < HOOKS_VERSION).length;
     const oldPlugin = this.sessions.filter((x) => x.state !== "ended" && x.pluginVersion !== undefined && x.pluginVersion < OPENCODE_PLUGIN_VERSION).length;
     const update = this.updates.info();
     const updateOff = this.updates.enabled ? undefined : this.updates.offReason().reason;
+    const dispatches = this.dispatches?.view();
     const installed = this.deps.installedClaude?.current();
     const claude = installed ? { claude: { version: installed.version, remoteControl: installed.remoteControl } } : {};
-    const self = { version: this.version, pid: process.pid, node: process.version, nodePath: process.execPath, bootId: this.bootId, ...(updateOff ? { updateOff } : {}), ...(update ? { update } : {}), ...claude };
+    const self = { version: this.version, pid: process.pid, node: process.version, nodePath: process.execPath, bootId: this.bootId, ...(updateOff ? { updateOff } : {}), ...(update ? { update } : {}), ...claude, ...(dispatches?.length ? { dispatches } : {}) };
     if (!this.link) return { ...self, hub: "not-logged-in", mode: "none", outbox: 0, queued: 0, oldHooks, oldPlugin };
     const c = this.link.credentials();
     return {
@@ -2581,16 +2632,22 @@ export class Daemon {
     // RL-30 REQ-SKILL-4: the skill hooks never change a session's state or counters.
     if (kind === "PostToolUse" || kind === "UserPromptExpansion") {
       try {
+        if (kind === "UserPromptExpansion" && ev.commandName !== undefined) {
+          const s = this.sessions.find((x) => x.state !== "ended" && x.claudeSessionIds.includes(ev.claudeSessionId));
+          if (s) this.dispatches?.onCommand(s.sid, ev.commandName, ev.promptId);
+        }
         this.captureSkill(kind, ev);
       } catch (e) {
         this.deps.log(`skill capture failed: ${String(e)}`);
       }
       return {};
     }
+    // RL-67 REQ-DP-13: Claude wraps a long paste in a tag; what was pasted is compared and recorded.
+    const prompt = input.prompt === undefined ? undefined : pastedText(input.prompt);
     let askTyped = false;
-    if (kind === "UserPromptSubmit" && input.prompt !== undefined) {
+    if (kind === "UserPromptSubmit" && prompt !== undefined) {
       this.typed = this.typed.filter((t) => now - t.at < 120_000);
-      const i = this.typed.findIndex((t) => t.text.trim() === input.prompt?.trim());
+      const i = this.typed.findIndex((t) => t.text.trim() === prompt.trim());
       if (i >= 0) {
         ev.delivered = true;
         askTyped = this.typed[i]?.turn !== undefined;
@@ -2598,10 +2655,12 @@ export class Daemon {
       }
     }
     const sid = this.applyEvent(ev);
+    // RL-67 REQ-DP-13: the text of a dispatch reached the prompt.
+    if (kind === "UserPromptSubmit" && prompt !== undefined) this.dispatches?.onPrompt(sid, prompt, ev.promptId);
     // RL-44 REQ-AD-11: the role session's prompt opens a turn, its Stop closes it. RL-45 REQ-AS-6: a
     // prompt that a paste of an ask explains joins the ask's turn.
     const joins = kind === "UserPromptSubmit" && (askTyped || this.supervisor?.joinsPaste(sid) === true);
-    const closed = this.aide?.onHook(kind, sid, ev, input.prompt, joins);
+    const closed = this.aide?.onHook(kind, sid, ev, prompt, joins);
     // RL-45 REQ-AS-6: the role session of a supervised aide: the next ask is this Stop's reply.
     const reply = this.supervisor?.afterHook(kind, sid, ev, closed);
     if (reply) return reply;
@@ -2635,6 +2694,9 @@ export class Daemon {
       this.deps.log(`lineage read failed: ${String(e)}`);
     }
     this.store.appendHookEvent(sid, ev);
+    // RL-67: a turn of a dispatch ended; the first hook of a pane a dispatch opened gets its text queued.
+    if (ev.kind === "Stop") this.dispatches?.onStop(sid, ev);
+    this.dispatches?.pump();
     // RL-1: the session of a headless run holds the run's step at once, whatever the hub bind answers.
     if (ev.kind === "SessionStart" && this.runs) {
       const runStep = this.runs.onSessionStart(sid, ev.claudeSessionId);
@@ -2759,6 +2821,7 @@ export class Daemon {
     if (probeNow || this.runs?.waitingOnHub()) await this.link?.flush({ probeNow });
     await this.runs?.reconcile();
     if (entries === null) return;
+    this.dispatches?.pump();
     await this.deliverPending();
     // RL-45 REQ-AS-6: an ask after each reconcile.
     await this.supervisor?.deliver();
@@ -3081,6 +3144,20 @@ export class Daemon {
       this.delivering.add(sid);
       try {
         if (plan.method === "paste") {
+          // RL-67 REQ-DP-14: an unsent draft would be sent with the text; copy mode and vim NORMAL would eat it.
+          const why = await this.pasteHeld(s, m, now);
+          if (why !== undefined) {
+            if (this.pasteWaits.get(sid) !== why) {
+              this.pasteWaits.set(sid, why);
+              this.deps.log(`message ${m.id} for ${sid} waits: ${why}`);
+              this.events?.poke();
+            }
+            continue;
+          }
+          this.pasteWaits.delete(sid);
+          // The check read the pane: a hook may have changed the session meanwhile.
+          const again = planDelivery(this.sessions.find((x) => x.sid === sid), this.deps.now(), this.rules);
+          if (again.method !== "paste" || again.pane !== plan.pane) continue;
           this.typed.push({ text: m.text, at: now });
           const ok = await this.deps.paste(plan.pane, m.text, { socketPath: s.tmuxSocket });
           if (ok) {
@@ -3103,6 +3180,19 @@ export class Daemon {
         this.delivering.delete(sid);
       }
     }
+  }
+
+  /**
+   * RL-67 REQ-DP-14: why the text may not be pasted into the session now. A Claude that has just started and draws no
+   * input box yet would lose it: the first minute, such a screen waits too.
+   */
+  private async pasteHeld(s: Session, m: Message, now: number): Promise<string | undefined> {
+    if (!this.deps.paneState || s.agent === "opencode") return undefined;
+    const p = await this.deps.paneState(s.pane as string, { socketPath: s.tmuxSocket });
+    if (!p) return undefined;
+    const why = pasteBlock(p);
+    if (why !== undefined) return why;
+    return s.turns === 0 && now - m.createdAt < 60_000 && parsePrompt(p.screen).kind === "unknown" ? "Claude is starting" : undefined;
   }
 
   /**
@@ -3141,6 +3231,11 @@ export class Daemon {
       messages: this.store.recentMessages(now - SHOW_ENDED_MS),
       ...(this.aide ? { aide: this.aide.roleSids() } : {}),
     };
+  }
+
+  private dispatcher(): Dispatches {
+    if (!this.dispatches) throw new HttpError(404, "this daemon has no dispatches");
+    return this.dispatches;
   }
 
   // ---------- HTTP ----------
@@ -3218,6 +3313,9 @@ export class Daemon {
         if (!body.success) throw new HttpError(400, "expected {target, text}");
         return send(res, 200, this.say(body.data.target, body.data.text));
       }
+      // RL-67: the direct form of the `t` prompt.
+      if (path === "/local/dispatch/repos" && req.method === "GET") return send(res, 200, await this.dispatcher().repos());
+      if (path === "/local/dispatch" && req.method === "POST") return send(res, 202, await this.dispatcher().create(await readJson(req)));
       if (req.method === "POST" && path.startsWith("/local/mcp/")) {
         const name = path.slice("/local/mcp/".length);
         const aideTool = (AIDE_TOOL_NAMES as string[]).includes(name);

@@ -131,6 +131,8 @@ export interface View {
   header: string;
   status?: string | undefined;
   input?: { label: string; value: string } | undefined;
+  /** RL-67 REQ-DP-3: the line under the prompt (what Enter does in the direct form). */
+  inputHint?: string | undefined;
   color: boolean;
   /** MM-3: how many steps are offered to this machine (header badge when > 0). */
   offers?: number | undefined;
@@ -194,6 +196,8 @@ export interface View {
   debriefs?: number | undefined;
   /** RL-62 REQ-62-32: the tmux escape-time notice (20 s, in the notice slot). */
   tmuxNotice?: string | undefined;
+  /** RL-67 REQ-DP-16: the lines of the open dispatches, oldest first. */
+  dispatches?: readonly string[] | undefined;
   /** RL-62 REQ-62-12: the rows of the DEBRIEFS pane, worst first (debriefs.ts); none or empty: no pane. */
   debriefRows?: readonly DebriefItem[] | undefined;
   /** RL-62 REQ-62-13: the pane's row cap (default from the height: clamp(floor(H/5), 2, 8)). */
@@ -824,8 +828,10 @@ export function listHeadLine(v: View): string {
 export function listChrome(v: View): string[] {
   const th = themeOf(v);
   const footer: string[] = [];
-  if (v.input) footer.push(th.bold(promptLine(v.input.label, v.input.value, v.width)));
-  else if (v.confirm) footer.push(th.bold(guardFit(fit(v.confirm, v.width), v.width)));
+  if (v.input) {
+    footer.push(th.bold(promptLine(v.input.label, v.input.value, v.width)));
+    if (v.inputHint !== undefined) footer.push(th.dim(guardFit(fit(v.inputHint, v.width), v.width)));
+  } else if (v.confirm) footer.push(th.bold(guardFit(fit(v.confirm, v.width), v.width)));
   // Cut to the width: a wrapped hint line scrolls the title off the screen (RL-62 REQ-62-35: ambiguous glyphs as 2).
   else footer.push(th.dim(v.hints !== undefined ? guardFit(fit(v.hints, v.width).trimEnd(), v.width) : hintLine(listHints(v), v.width)));
   // RL-59 T3: with FOR YOU, an undelivered message is a FOR YOU row instead of this line.
@@ -999,12 +1005,17 @@ interface Notices {
   claudeNotice?: string | undefined;
   /** RL-62 REQ-62-32: the tmux escape-time notice (shown for 20 s). */
   tmuxNotice?: string | undefined;
+  /** RL-67 REQ-DP-16: the lines of the open dispatches, oldest first; the session list only. */
+  dispatches?: readonly string[] | undefined;
 }
 
 /** The notices a view shows, login first, then update, then the older-Claude one, then the aide's, then tmux's: none under NOTICE_MIN_HEIGHT rows. */
 function noticeLines(v: Notices): string[] {
   if (v.height < NOTICE_MIN_HEIGHT) return [];
-  return [v.login, v.notice, v.claudeNotice, v.aideNotice, v.tmuxNotice].filter((l): l is string => !!l);
+  // RL-67 REQ-DP-16: one line per open dispatch, the newest three.
+  const all = v.dispatches ?? [];
+  const more = all.length > 3 ? [`+${all.length - 3} older dispatches`] : [];
+  return [v.login, v.notice, v.claudeNotice, v.aideNotice, v.tmuxNotice, ...more, ...all.slice(-3)].filter((l): l is string => !!l);
 }
 
 /** The lines between a list and its hints: the notices, or one empty line. */
@@ -1298,11 +1309,17 @@ export function panelHeader(text: string, aide: { text: string; dim: boolean } |
   return `${text}${C.dim}${part}${C.reset}`;
 }
 
+/** RL-67 REQ-DP-5: the line breaks of a prompt's text, as one line shows them. */
+export function shownBreaks(value: string): string {
+  return value.replace(/\n/g, "↵ ");
+}
+
 /** A prompt line with its cursor: the end of a long value, so the line stays in the width. */
 export function promptLine(label: string, value: string, width: number): string {
-  const line = `${label}${value}▌`;
+  const text = shownBreaks(value);
+  const line = `${label}${text}▌`;
   if (textWidth(line) <= width || width <= textWidth(label) + 2) return line;
-  return `${label}${cell(`${value}▌`, width - textWidth(label), false, true)}`;
+  return `${label}${cell(`${text}▌`, width - textWidth(label), false, true)}`;
 }
 
 

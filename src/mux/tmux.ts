@@ -289,6 +289,14 @@ export async function capturePane(pane: string, o: TmuxOpts = {}, escapes = fals
   return (await tmux(o, ["capture-pane", "-p", ...(escapes ? ["-e"] : []), "-t", pane])).stdout;
 }
 
+/** RL-67 REQ-DP-14: what a pane shows, with colour codes, and whether it is in copy mode; undefined when it is gone. */
+export async function paneState(pane: string, o: TmuxOpts = {}): Promise<{ screen: string; copyMode: boolean } | undefined> {
+  const r = await tmux(o, ["display-message", "-p", "-t", pane, "#{pane_id} #{pane_in_mode}"]);
+  const [id, mode] = r.stdout.trim().split(" ");
+  if (r.code !== 0 || id !== pane) return undefined;
+  return { screen: await capturePane(pane, o, true), copyMode: mode === "1" };
+}
+
 export async function killServer(o: TmuxOpts = {}): Promise<void> {
   await tmux(o, ["kill-server"]);
 }

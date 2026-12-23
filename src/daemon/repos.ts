@@ -4,7 +4,7 @@
 // RL-52: the checkout scan and the ranked chooser are in src/core/checkouts.ts (the CLI uses them too).
 
 import type { Repo } from "../protocol/index.ts";
-import { findCheckouts } from "../core/checkouts.ts";
+import { findCheckouts, type FoundCheckout } from "../core/checkouts.ts";
 import { headCommit } from "./git.ts";
 export {
   checkoutMap,
@@ -48,6 +48,13 @@ export function repoInventory(repos: Iterable<Repo | undefined>): Repo[] {
  */
 export function scanRepos(roots: readonly string[]): Repo[] {
   return repoInventory(findCheckouts(roots).map((c) => c.repo));
+}
+
+/** RL-67: the git checkouts under the roots, each folder once (`@repo` lists them all; it does not choose one). */
+export function checkoutsUnder(roots: readonly string[]): FoundCheckout[] {
+  const byDir = new Map<string, FoundCheckout>();
+  for (const c of findCheckouts(roots)) if (!byDir.has(c.dir)) byDir.set(c.dir, c);
+  return [...byDir.values()];
 }
 
 /** RL-55 REQ-FU-6: a line that repeats is logged again after this long. */

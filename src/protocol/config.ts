@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PackTool } from "./aide-pack.ts";
+import { AIDE_ROOTS_MAX, AideRoot } from "./dispatch.ts";
 import { DURATION_RE } from "./duration.ts";
 
 /**
@@ -83,6 +84,11 @@ export const AideConfig = z.object({
    * never claims, moves or follows the pin, and releases a pin it holds.
    */
   scope: z.enum(["person", "machine"]).default("person"),
+  /**
+   * RL-67 REQ-DP-1: the folders that hold the person's repos: `@repo` in the `t` prompt finds them there, and
+   * `N` opens at the first one. Headless runs, offers and `run` do not read it. A malformed list counts as absent.
+   */
+  roots: z.array(AideRoot).max(AIDE_ROOTS_MAX).optional().catch(undefined),
 });
 export type AideConfig = z.infer<typeof AideConfig>;
 

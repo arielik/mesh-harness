@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { claudeVersion, listAgents, processRunner, run, stopBackground, stoppedPids, toolShells, wakeBackground, type Runner } from "./claude/index.ts";
-import { installService, loadConfig, parseArgs, pidAlive, reexec as realReexec, upgradeHeld, upgradeLockPath, webRootFor, type Command, type Io } from "./cli/index.ts";
+import { installService, loadConfig, parseArgs, pidAlive, reexec as realReexec, startFolderSession, upgradeHeld, upgradeLockPath, webRootFor, type Command, type Io } from "./cli/index.ts";
 import { releaseBase } from "./core/index.ts";
 import { Daemon, defaultDeps, InstalledClaudeCache, nodeLineageFs, nodeVersionFs, type DaemonDeps, type UpdateOptions } from "./daemon/index.ts";
 import { buildHubConfig, startHub, type RunningHub } from "./hub/index.ts";
@@ -17,6 +17,7 @@ import {
   newSession,
   newWindow,
   paneSocket,
+  paneState,
   paneText,
   paneWhere,
   pasteToPane,
@@ -140,6 +141,19 @@ export function upCommand(deps: UpDeps): Command {
           stopped: (pids) => stoppedPids(pids),
           paste: (pane, text, server) => pasteToPane(pane, text, server),
           paneText: (pane, server) => paneText(pane, server),
+          // RL-67 REQ-DP-14: read before a paste, so an unsent draft is not sent with it.
+          paneState: (pane, server) => paneState(pane, server),
+          // RL-67 REQ-DP-8, REQ-DP-9: the code of `N`, with the PATH of the person's terminal and the daemon's own launch record.
+          startSession: (o) =>
+            startFolderSession({
+              dir: o.dir,
+              name: o.name,
+              server: o.tmuxSocket ? { socketPath: o.tmuxSocket } : {},
+              env: { ...env, ...(o.path ? { PATH: o.path } : {}) },
+              claudeBin: env.MESH_CLAUDE_BIN || "claude",
+              config,
+              daemon: { launch: async (l) => ({ session: await o.launch(l) }) },
+            }),
           wakeBackground: (t, text) => wakeBackground(t, text),
           // RL-26: a remote stop (only when daemon.json allows it): the interrupt key, `claude stop`.
           sendKey: (pane, key, server) => sendKeyToPane(pane, key, server),

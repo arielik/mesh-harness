@@ -11,7 +11,7 @@ import { AIDE_ENV_UNSET, AIDE_STARTING_PREFIX, claudeVersion, compareVersions, M
 import { age, ASK_LIMITS, confirmLine, jsonSafe, proposalMarks } from "../core/index.ts";
 import { jumpToPane, serverFromEnv } from "../mux/index.ts";
 import { stripUnsafe, type Session } from "../protocol/index.ts";
-import { AIDE_STATE_TIMEOUT_MS, DaemonClient, DaemonConnectionLost, DaemonHttpError, DaemonTimeout, DaemonUnreachable, type AideProposal, type AideTurn } from "./client.ts";
+import { AIDE_STATE_TIMEOUT_MS, DaemonClient, DaemonConnectionLost, DaemonHttpError, DaemonTimeout, DaemonUnreachable, newerProposalsText, type AideProposal, type AideTurn } from "./client.ts";
 import type { Command } from "./commands.ts";
 import { loadConfig, NotSetUp, type CliEnv } from "./context.ts";
 import { NOT_RUNNING } from "./status-commands.ts";
@@ -554,6 +554,7 @@ export async function proposalsCommand(args: readonly string[], c: CliEnv): Prom
       c.io.out(jsonSafe(JSON.stringify(r, null, 2)));
       return 0;
     }
+    if (r.newer) c.io.err(newerProposalsText(r.newer));
     if (r.proposals.length === 0) {
       c.io.out(all ? "No proposals." : "No open proposals.");
       return 0;

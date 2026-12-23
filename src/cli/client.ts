@@ -5,7 +5,7 @@ import { attentionOf, READ_TIMEOUT_MS } from "./daemon-read.ts";
 import { HelloEvent, LOCAL_EVENT_TYPES, type LocalEvent } from "../protocol/local-events.ts";
 import type { ActivityFeedView, PreviewView } from "../protocol/views.ts";
 import type { ActRefusal, ActReply, Attention, AttentionAct } from "../protocol/index.ts";
-import { KEY_HEADER, Proposal, SayResponse, type RunActivityView, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult, type TurnOrigin, type RestartCode } from "../protocol/index.ts";
+import { KEY_HEADER, Proposal, SayResponse, type RunActivityView, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult, type TurnOrigin, type RestartCode, type DispatchRepos, type DispatchRequest, type DispatchTargetView, type DispatchView } from "../protocol/index.ts";
 
 // RL-60: the error classes live with the request code (daemon-call.ts, no zod); every caller keeps importing them from here.
 export { DaemonConnectionLost, DaemonHttpError, DaemonTimeout, DaemonUnreachable } from "./daemon-call.ts";
@@ -109,6 +109,16 @@ export class DaemonClient {
 
   async reconcile(): Promise<SessionsResponse> {
     return SessionsResponse.parse(await this.call("POST", "/local/reconcile"));
+  }
+
+  /** RL-67 REQ-DP-3: the checkouts under `aide.roots`. A daemon before RL-67 answers 404. */
+  async dispatchRepos(): Promise<DispatchRepos> {
+    return (await this.call("GET", "/local/dispatch/repos", undefined, 20_000)) as DispatchRepos;
+  }
+
+  /** RL-67 REQ-DP-7: one text to 1 to 8 targets; answers when the rows are written. 409 `dispatch-confirm`: ask, then send `confirmed`. */
+  async dispatch(req: DispatchRequest): Promise<{ id: number; targets: DispatchTargetView[] }> {
+    return (await this.call("POST", "/local/dispatch", req, 30_000)) as { id: number; targets: DispatchTargetView[] };
   }
 
   async say(target: string, text: string) {
@@ -315,7 +325,7 @@ export class DaemonClient {
   // ----- RL-46 (docs/specs/RL-46.md REQ-TP-1): the proposal routes (REQ-PR-5, REQ-PR-8). -----
 
   /** `GET /local/proposals`: the open ones (default), or with `all` the newest 50. */
-  async proposals(state: "open" | "all" = "open"): Promise<{ proposals: AideProposal[] }> {
+  async proposals(state: "open" | "all" = "open"): Promise<{ proposals: AideProposal[]; newer?: number | undefined }> {
     return this.parsed(AideProposals, await this.call("GET", `/local/proposals?state=${state}`), "/local/proposals");
   }
 
@@ -390,7 +400,18 @@ export type ActResult = (ActReply & { ok: true }) | (ActRefusal & { ok: false; s
 /** RL-46 REQ-TP-1: a proposal as the routes give it (the `Proposal` of REQ-PR-1; unknown keys are left out). */
 export const AideProposal = Proposal;
 export type AideProposal = z.infer<typeof AideProposal>;
-const AideProposals = z.object({ proposals: z.array(AideProposal) });
+/**
+ * RL-67 (Rollout): the rows this mesh can read. A row it cannot (an action of a newer daemon) is counted in `newer`
+ * and does not hide the others.
+ */
+const AideProposals = z.object({ proposals: z.array(z.unknown()) }).transform((r) => {
+  const read = r.proposals.map((p) => AideProposal.safeParse(p));
+  const proposals = read.flatMap((p) => (p.success ? [p.data] : []));
+  const newer = read.length - proposals.length;
+  return { proposals, ...(newer > 0 ? { newer } : {}) };
+});
+/** RL-67: what the lists say about the rows they leave out. */
+export const newerProposalsText = (n: number): string => `${n} proposal${n === 1 ? " needs" : "s need"} a newer mesh (mesh upgrade)`;
 const AideProposalReply = z.object({ proposal: AideProposal });
 
 /** RL-45 REQ-TU-1: the state names of `GET /local/aide` (REQ-AS-9). */
@@ -549,6 +570,8 @@ export interface DaemonStatus {
    * its `--help` lists `--remote-control` (missing from older daemons and before the first read).
    */
   claude?: { version: string; remoteControl: boolean };
+  /** RL-67 REQ-DP-16: the open dispatches (absent when none, and from older daemons). */
+  dispatches?: DispatchView[];
 }
 
 // ---------- RL-59 WP3: the event stream client ----------

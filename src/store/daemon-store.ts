@@ -178,6 +178,11 @@ export class DaemonStore {
     return this.message(lastId) as Message;
   }
 
+  /** RL-67 REQ-DP-17: the messages with this text queued for a session since `since`, oldest first. */
+  messagesLike(sid: string, text: string, since: number): Message[] {
+    return this.db.all<MessageRow>("SELECT * FROM message WHERE sid = ? AND text = ? AND created_at >= ? ORDER BY id", sid, text, since).map(toMessage);
+  }
+
   /**
    * Whether hub message `m` (id, session, text) from `hub` was already queued. Ids are per hub, so
    * only the same hub's same message counts. A row from before ids were namespaced (no hub) counts

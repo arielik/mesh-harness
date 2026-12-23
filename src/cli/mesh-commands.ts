@@ -32,7 +32,7 @@ import {
 import { installPlugin, opencodeSupported, opencodeVersion, pluginStatus, uninstallPlugin, type PluginOptions } from "../opencode/index.ts";
 import { bindReturnKey, hasSession, newSession, newWindow, paneSocket, serverFromEnv, tmuxVersion, type TmuxServer } from "../mux/index.ts";
 import { MESH_AIDE_TEXT } from "../core/aide-text.ts";
-import { aideConfigReason, aideFolderInState, aideKeyText, AideConfig, compareSemver, HOOKS_VERSION, MESH_DEBRIEF_SKILL, MESH_SKILL, MIN_OPENCODE_VERSION, OPENCODE_PLUGIN_VERSION, parseAccept, parseLabels, ShareLevel, type DaemonConfig, type NotifyMode, type GoalDetail, type MessageResult, type Session, type Step } from "../protocol/index.ts";
+import { aideConfigReason, aideFolderInState, aideKeyText, AideConfig, aideRoots, AIDE_ROOTS_MAX, compareSemver, HOOKS_VERSION, MESH_DEBRIEF_SKILL, MESH_SKILL, MIN_OPENCODE_VERSION, OPENCODE_PLUGIN_VERSION, parseAccept, parseLabels, ShareLevel, type DaemonConfig, type NotifyMode, type GoalDetail, type MessageResult, type Session, type Step } from "../protocol/index.ts";
 import { aideRow, proposalRows } from "./aide-commands.ts";
 import { DaemonClient } from "./client.ts";
 import { lsCommand } from "./ls-command.ts";
@@ -93,7 +93,7 @@ const SHARE_LINES: Record<ShareLevel, string> = {
   all: "Sessions without a step will be reported to the hub as metadata (state, repo, name, times; no paths or text). Restart the daemon to apply.",
 };
 
-type AideEdit = { aide: Record<string, unknown>; on?: boolean; digest?: number | "off"; scope?: "person" | "machine" };
+type AideEdit = { aide: Record<string, unknown>; on?: boolean; digest?: number | "off"; scope?: "person" | "machine"; roots?: string[] };
 
 /** RL-47 REQ-DG-1: `--aide-digest off|on|N`; `on` is 15 minutes (Q6). Undefined: not a valid value. */
 function digestArg(v: string | undefined): number | "off" | undefined {
@@ -109,8 +109,8 @@ function digestArg(v: string | undefined): number | "off" | undefined {
  * of daemon.json (other keys stay). Undefined: no such flag. A refusal writes nothing.
  */
 function aideFlags(a: ReturnType<typeof parseArgs>, c: CliEnv): AideEdit | { error: string; code: number } | undefined {
-  if (!a.has("aide") && !a.has("aide-dir") && !a.has("aide-model") && !a.has("aide-digest") && !a.has("aide-scope")) return undefined;
-  const usage = { error: "usage: mesh setup --aide on|off [--aide-dir DIR] [--aide-model M] [--aide-digest off|on|N] [--aide-scope person|machine]", code: 2 };
+  if (!a.has("aide") && !a.has("aide-dir") && !a.has("aide-model") && !a.has("aide-digest") && !a.has("aide-scope") && !a.has("aide-roots")) return undefined;
+  const usage = { error: "usage: mesh setup --aide on|off [--aide-dir DIR] [--aide-model M] [--aide-digest off|on|N] [--aide-scope person|machine] [--aide-roots DIR,…]", code: 2 };
   const onOff = a.has("aide") ? a.str("aide") : undefined;
   if (a.has("aide") && onOff !== "on" && onOff !== "off") return usage;
   if (a.has("aide-dir") && a.str("aide-dir") === undefined) return usage;
@@ -122,6 +122,17 @@ function aideFlags(a: ReturnType<typeof parseArgs>, c: CliEnv): AideEdit | { err
   const scopeArg = a.has("aide-scope") ? a.str("aide-scope") : undefined;
   if (a.has("aide-scope") && scopeArg !== "person" && scopeArg !== "machine") return { error: "--aide-scope is person or machine", code: 2 };
   const scope = scopeArg as "person" | "machine" | undefined;
+  // RL-67 REQ-DP-1: `--aide-roots` changes only `roots`; "" removes it.
+  let roots: string[] | undefined;
+  if (a.has("aide-roots")) {
+    const list = a.str("aide-roots");
+    if (list === undefined) return usage;
+    const home = c.env.HOME ?? homedir();
+    roots = [...new Set(list.split(",").map((d) => d.trim()).filter((d) => d !== "").map((d) => (d === "~" || d.startsWith("~/") ? join(home, d.slice(1)) : resolve(c.cwd, d))))];
+    if (roots.length > AIDE_ROOTS_MAX) return { error: `--aide-roots takes at most ${AIDE_ROOTS_MAX} folders`, code: 2 };
+    const missing = roots.find((d) => !existsSync(d));
+    if (missing !== undefined) return { error: `the folder ${missing} does not exist`, code: 1 };
+  }
   const raw = existsSync(c.paths.daemonConfig) ? rawAideKey(c.paths.daemonConfig) : undefined;
   if (raw !== undefined) {
     const reason = aideConfigReason(raw);
@@ -145,9 +156,18 @@ function aideFlags(a: ReturnType<typeof parseArgs>, c: CliEnv): AideEdit | { err
   }
   if (digest !== undefined) aide.digest = digest;
   if (scope !== undefined) aide.scope = scope;
+  if (roots?.length) aide.roots = roots;
+  else if (roots) delete aide.roots;
   const reason = aideConfigReason(aide);
   if (reason !== undefined) return { error: aideKeyText(reason), code: 1 };
-  return { aide, ...(onOff !== undefined ? { on: onOff === "on" } : {}), ...(digest !== undefined ? { digest } : {}), ...(scope !== undefined ? { scope } : {}) };
+  return { aide, ...(onOff !== undefined ? { on: onOff === "on" } : {}), ...(digest !== undefined ? { digest } : {}), ...(scope !== undefined ? { scope } : {}), ...(roots ? { roots } : {}) };
+}
+
+/** RL-67: what `mesh setup --aide-roots` prints. */
+function rootsLines(e: AideEdit): string[] {
+  if (!e.roots) return [];
+  if (e.roots.length === 0) return ["No repo folder: @repo in the t prompt of mesh finds no repo, and N opens where mesh was started."];
+  return [`Repo folders: ${e.roots.join(", ")}. In mesh, t then "@repo your text" starts work in a repo there, and N opens at ${e.roots[0]}. Headless runs still use only workspaceRoots.`];
 }
 
 /** RL-47 REQ-DG-1: what `mesh setup --aide-digest` prints. */
@@ -218,7 +238,7 @@ export function setupCommand(c: CliEnv): Command {
     name: "setup",
     summary: "install mesh into Claude Code, or OpenCode with --agent opencode|all (--uninstall to remove)",
     async run(args) {
-      const a = parseArgs(args, ["port", "notify", "agent", "share-sessions", "share", "accept", "assignments", "max-sessions", "remote-stop", "team-offers", "update-check", "tui-tmux", "remote-control", "aide", "aide-dir", "aide-model", "aide-digest", "aide-scope"]);
+      const a = parseArgs(args, ["port", "notify", "agent", "share-sessions", "share", "accept", "assignments", "max-sessions", "remote-stop", "team-offers", "update-check", "tui-tmux", "remote-control", "aide", "aide-dir", "aide-model", "aide-digest", "aide-scope", "aide-roots"]);
       const notifyArg = a.str("notify");
       if (notifyArg !== undefined && !["desktop", "terminal", "both", "off"].includes(notifyArg)) {
         c.io.err("--notify must be desktop, terminal, both or off");
@@ -359,7 +379,7 @@ export function setupCommand(c: CliEnv): Command {
       }
       saveConfig(c.paths, config);
       const snapLine = setupSnapshot(c);
-      if (aideEdit) for (const l of [...(await aideLines(aideEdit, c, runner)), ...digestLines(aideEdit), ...scopeLines(aideEdit)]) c.io.out(l);
+      if (aideEdit) for (const l of [...(await aideLines(aideEdit, c, runner)), ...digestLines(aideEdit), ...scopeLines(aideEdit), ...rootsLines(aideEdit)]) c.io.out(l);
       const shareLine = shareArg !== undefined || fresh ? SHARE_LINES[config.shareSessions] : "";
       const acceptLine = !acceptArg
         ? ""
@@ -528,6 +548,10 @@ export function doctorCommand(c: CliEnv): Command {
       const aideReason = rawAide === undefined ? undefined : aideConfigReason(rawAide);
       if (aideReason !== undefined) warn(`aide: ${aideKeyText(aideReason)}`);
       else if (rawAide !== undefined) {
+        // RL-67 REQ-DP-1: a malformed `roots` counts as absent; say so here.
+        const roots = aideRoots(rawAide);
+        if (roots.length === 0 && (rawAide as { roots?: unknown }).roots !== undefined) warn("aide: roots is not a list of absolute folders; @repo finds no repo (mesh setup --aide-roots)");
+        for (const d of roots) if (!existsSync(expandRoot(d, c.env.HOME ?? homedir()))) warn(`aide: the repo folder ${d} does not exist`);
         const cwd = AideConfig.parse(rawAide).cwd;
         if (cwd !== undefined) {
           if (!isAbsolute(cwd)) warn(`aide: folder ${cwd} is not an absolute path`);
@@ -803,6 +827,8 @@ export function tuiCommand(c: CliEnv): Command {
         layout,
         home: c.env.HOME,
         cwd: c.cwd,
+        // RL-67: `N` opens at the first repo folder; read at each `N`, so a `mesh setup` counts at once.
+        newRoot: () => aideRoots(rawAideKey(c.paths.daemonConfig)).map((d) => expandRoot(d, c.env.HOME ?? homedir())).find((d) => existsSync(d)),
         initialStatus,
         // RL-59 WP1: a one-time hint when tmux holds Esc too long (shown once, recorded in tui.json).
         escapeHint: () => escapeTimeHint({ configDir: c.paths.configDir, runner: c.runner ?? runProgram, inTmux: Boolean(c.env.TMUX) }),
@@ -1071,7 +1097,7 @@ export function statusCommand(c: CliEnv): Command {
  * dispatch prints this text for --help or -h.
  */
 const HELP_TEXT: Record<string, string> = {
-  setup: "usage: mesh setup [--port N] [--notify desktop|terminal|both|off] [--share-sessions steps|me|all] [--accept rules|off] [--assignments deliver|launch|off] [--max-sessions N|off] [--remote-stop on|off] [--team-offers on|off] [--update-check on|off] [--tui-tmux on|off] [--remote-control on|off] [--aide on|off] [--aide-dir DIR] [--aide-model M] [--aide-digest off|on|N] [--aide-scope person|machine] [--agent claude|opencode|all] [--no-mcp] [--uninstall]",
+  setup: "usage: mesh setup [--port N] [--notify desktop|terminal|both|off] [--share-sessions steps|me|all] [--accept rules|off] [--assignments deliver|launch|off] [--max-sessions N|off] [--remote-stop on|off] [--team-offers on|off] [--update-check on|off] [--tui-tmux on|off] [--remote-control on|off] [--aide on|off] [--aide-dir DIR] [--aide-model M] [--aide-digest off|on|N] [--aide-scope person|machine] [--aide-roots DIR,…] [--agent claude|opencode|all] [--no-mcp] [--uninstall]",
   doctor: "usage: mesh doctor     check the installation (config, Claude Code, hooks, MCP, skill, daemon)",
   skill: "usage: mesh skill      print the mesh skill for Claude Code (mesh setup installs it)",
   status: "usage: mesh status     the daemon and hub: team, Solo, or offline and working locally",
@@ -1131,6 +1157,11 @@ function withHelp(commands: Command[]): Command[] {
     const help = HELP_TEXT[cmd.name];
     return cmd.help === undefined && help !== undefined ? { ...cmd, help } : cmd;
   });
+}
+
+/** RL-67: `~` and `~/x` of an `aide.roots` folder. */
+function expandRoot(d: string, home: string): string {
+  return d === "~" || d.startsWith("~/") ? join(home, d.slice(1)) : d;
 }
 
 /** RL-44 REQ-AD-4: the raw `aide` value of daemon.json (undefined: no file, no key or no JSON). */

@@ -171,6 +171,8 @@ daemon closes the window; the next question starts it again.
   the pending standing instructions and the last turns. In the panel, Enter on the top line goes to
   the aide's window; Enter on a pending instruction asks you to keep or reject it. The header shows
   `aide: working` while a turn runs, and the notice `aide answered (T)` shows when an answer comes.
+- A text that starts with `@` and a repo name does not go to the aide: it
+  [starts work in that repo](howto.md#send-work-to-a-repo). This works with the aide off, too.
 - From a shell: `mesh aide ask <question>` queues the question. With `--wait`, it waits for the
   answer and prints it (`--timeout S`, default 120 s).
 - `mesh aide log` prints the last turns with the questions and the answers (`--json` for scripts).
