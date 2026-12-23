@@ -2,12 +2,12 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { MeshPaths, ReleaseManifest, UpdateInfo } from "../protocol/index.ts";
 import { DaemonHttpError, type DaemonStatus } from "./client.ts";
 import { newConfig, type CliEnv } from "./context.ts";
-import { install, installInfo, processSpawn, restartOnly, takeUpgradeLock, upgradeCommand, type SpawnOptions, type SpawnResult, type UpgradeDeps } from "./upgrade.ts";
+import { findNode, install, installInfo, processSpawn, restartOnly, takeUpgradeLock, upgradeCommand, type SpawnOptions, type SpawnResult, type UpgradeDeps } from "./upgrade.ts";
 import { upgradeLockPath } from "./upgrade-lock.ts";
 
 const dirs: string[] = [];
@@ -391,6 +391,65 @@ describe("upgrade engine (RL-33)", () => {
     expect(r.code).toBe(1);
     expect(r.message).toContain("mesh 0.1.52 needs Node ^22.13.0 || >=24; the daemon runs v22.12.0");
     expect(w.npmCalls()).toHaveLength(0);
+  });
+
+  it("relaunches on an nvm Node that fits when this Node is too old, with the same flags and the lock free", async () => {
+    const w = world({ daemon: { version: "0.1.51", node: "v24.22.2" }, manifests: { "0.1.52": manifestOf("0.1.52", { engines: "^22.13.0 || >=24" }) } });
+    const nvm = join(w.root, "home", ".nvm", "versions", "node");
+    for (const v of ["v18.20.0", "v22.14.0", "v24.22.2"]) {
+      mkdirSync(join(nvm, v, "bin"), { recursive: true });
+      writeFileSync(join(nvm, v, "bin", "node"), "");
+    }
+    const runs: { argv: readonly string[]; env: Record<string, string | undefined>; locked: boolean }[] = [];
+    const deps = {
+      ...w.deps,
+      nodeVersion: "v18.19.1",
+      env: { ...w.deps.env, HOME: join(w.root, "home") },
+      relaunch: async (argv: readonly string[], env: Record<string, string | undefined>) => {
+        runs.push({ argv, env, locked: existsSync(upgradeLockPath(w.stateDir)) });
+        return 0;
+      },
+    };
+    const r = await install({ force: true, noSetup: true }, deps);
+    expect(r.code).toBe(0);
+    const node = join(nvm, "v24.22.2", "bin", "node");
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.argv).toEqual([node, deps.self[1], "upgrade", "--force", "--no-setup"]);
+    expect(runs[0]?.env.PATH?.split(":")[0]).toBe(join(nvm, "v24.22.2", "bin"));
+    expect(runs[0]?.env.MESH_UPGRADE_RELAUNCHED).toBe("1");
+    expect(runs[0]?.locked).toBe(false);
+    expect(w.npmCalls()).toHaveLength(0);
+    expect(w.text()).toContain("this mesh runs Node v18.19.1");
+  });
+
+  it("does not relaunch twice, and names the Node to use when it cannot relaunch", async () => {
+    const w = world({ daemon: { version: "0.1.51", node: "v24.22.2" }, manifests: { "0.1.52": manifestOf("0.1.52", { engines: "^22.13.0 || >=24" }) } });
+    const nvm = join(w.root, "nvm", "versions", "node", "v24.1.0", "bin");
+    mkdirSync(nvm, { recursive: true });
+    writeFileSync(join(nvm, "node"), "");
+    let relaunched = 0;
+    const deps = { ...w.deps, nodeVersion: "v18.19.1", env: { ...w.deps.env, NVM_DIR: join(w.root, "nvm"), MESH_UPGRADE_RELAUNCHED: "1" }, relaunch: async () => ++relaunched };
+    const r = await install({}, deps);
+    expect(r.code).toBe(1);
+    expect(relaunched).toBe(0);
+    expect(r.message).toContain("this mesh runs v18.19.1. Nothing was changed. Run it on Node v24.1.0: PATH=");
+  });
+
+  it("findNode takes the daemon's own Node first, else the newest nvm one that fits", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "mesh-findnode-")));
+    dirs.push(root);
+    const own = join(root, "own", "node");
+    mkdirSync(dirname(own), { recursive: true });
+    writeFileSync(own, "");
+    for (const v of ["v22.12.0", "v22.20.0", "v24.3.0"]) {
+      mkdirSync(join(root, ".nvm", "versions", "node", v, "bin"), { recursive: true });
+      writeFileSync(join(root, ".nvm", "versions", "node", v, "bin", "node"), "");
+    }
+    const engines = "^22.13.0 || >=24";
+    expect(findNode(engines, { HOME: root }, { node: "v24.22.2", nodePath: own })).toEqual({ path: own, version: "v24.22.2" });
+    expect(findNode(engines, { HOME: root }, { node: "v20.1.0", nodePath: own })?.version).toBe("v24.3.0");
+    expect(findNode(engines, { HOME: root })?.version).toBe("v24.3.0");
+    expect(findNode(">=26", { HOME: root })).toBeUndefined();
   });
 
   it("test_AC11_lock", async () => {

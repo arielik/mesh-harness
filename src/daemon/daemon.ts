@@ -2452,6 +2452,8 @@ export class Daemon {
     version: string;
     pid: number;
     node: string;
+    /** Its Node binary: `mesh upgrade` started on a Node too old for a release runs again on this one. */
+    nodePath: string;
     update?: UpdateInfo | undefined;
     /** New at every start (an in-place restart too), so `mesh upgrade` sees the restart on the same version and pid. */
     bootId: string;
@@ -2482,7 +2484,7 @@ export class Daemon {
     const updateOff = this.updates.enabled ? undefined : this.updates.offReason().reason;
     const installed = this.deps.installedClaude?.current();
     const claude = installed ? { claude: { version: installed.version, remoteControl: installed.remoteControl } } : {};
-    const self = { version: this.version, pid: process.pid, node: process.version, bootId: this.bootId, ...(updateOff ? { updateOff } : {}), ...(update ? { update } : {}), ...claude };
+    const self = { version: this.version, pid: process.pid, node: process.version, nodePath: process.execPath, bootId: this.bootId, ...(updateOff ? { updateOff } : {}), ...(update ? { update } : {}), ...claude };
     if (!this.link) return { ...self, hub: "not-logged-in", mode: "none", outbox: 0, queued: 0, oldHooks, oldPlugin };
     const c = this.link.credentials();
     return {

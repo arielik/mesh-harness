@@ -536,6 +536,8 @@ export interface DaemonStatus {
   version?: string;
   pid?: number;
   node?: string;
+  /** The daemon's Node binary (`process.execPath`; missing from daemons older than 0.1.94): `mesh upgrade` can run on it. */
+  nodePath?: string;
   /** RL-33: new at every start of the daemon (in place or not), so a restart shows even on the same version and pid. */
   bootId?: string;
   /** RL-33: why the daemon makes no release checks, when it makes none. */

@@ -26,6 +26,7 @@ import { parseArgs, type CliEnv, type Io } from "./context.ts";
 import { loadCredentials } from "./hub-client.ts";
 import { LAUNCHD_LABEL } from "./service.ts";
 import { holdOutput } from "./pipes.ts";
+import { reexec } from "./reexec.ts";
 import { lockLive, pidAlive, readUpgradeLock, UPGRADE_LOCK_STALE_MS, upgradeLockPath, type UpgradeLock } from "./upgrade-lock.ts";
 
 export type Env = Record<string, string | undefined>;
@@ -307,6 +308,62 @@ export interface UpgradeDeps {
   pid?: number;
   alive?(pid: number): boolean;
   signals?: SignalSource;
+  /**
+   * Run `argv` (`[node, script, ...args]`) in place of this mesh, with the terminal, and give back its
+   * exit code: how an upgrade started on a Node too old for the release runs again on one that fits.
+   * Absent: no such run (the upgrade fails with the command to type).
+   */
+  relaunch?(argv: readonly string[], env: Env): Promise<number>;
+}
+
+/** Set on the upgrade a too-old Node started again (see `relaunch`): it never relaunches again. */
+export const RELAUNCHED_ENV = "MESH_UPGRADE_RELAUNCHED";
+
+/** A Node on this machine: its binary and its version (`v24.1.0`). */
+export interface NodeFound {
+  path: string;
+  version: string;
+}
+
+/**
+ * A Node that satisfies `engines`, for an upgrade this Node cannot run: the daemon's own Node first
+ * (its status names it from 0.1.94), else the newest nvm one (`$NVM_DIR`, `~/.nvm`). Undefined when
+ * none fits.
+ */
+export function findNode(engines: string, env: Env, status?: { node?: string | undefined; nodePath?: string | undefined }): NodeFound | undefined {
+  const fits = (n: NodeFound) => nodeSatisfies(engines, n.version) === true && existsSync(n.path);
+  if (status?.nodePath && status.node) {
+    const own = { path: status.nodePath, version: status.node };
+    if (fits(own)) return own;
+  }
+  const roots = new Set<string>();
+  if (env.NVM_DIR) roots.add(join(env.NVM_DIR, "versions", "node"));
+  if (env.HOME) roots.add(join(env.HOME, ".nvm", "versions", "node"));
+  const found: NodeFound[] = [];
+  for (const root of roots) {
+    let names: string[];
+    try {
+      names = readdirSync(root);
+    } catch {
+      continue;
+    }
+    for (const v of names) {
+      const n = { path: join(root, v, "bin", "node"), version: v };
+      if (fits(n)) found.push(n);
+    }
+  }
+  const bare = (v: string) => v.replace(/^v/, "");
+  return found.sort((a, b) => compareSemver(bare(b.version), bare(a.version)) ?? 0)[0];
+}
+
+/** The command-line flags of `mesh upgrade` for these options (the relaunch runs the same upgrade). */
+function upgradeArgs(opts: InstallOptions): string[] {
+  return [
+    ...(opts.force ? ["--force"] : []),
+    ...(opts.packageFile !== undefined ? ["--package", resolve(opts.packageFile)] : []),
+    ...(opts.noSetup ? ["--no-setup"] : []),
+    ...(opts.noRestart ? ["--no-restart"] : []),
+  ];
 }
 
 export interface InstallOptions {
@@ -335,6 +392,8 @@ export interface UpgradeResult {
   restarted?: boolean;
   /** Open sessions on older hooks after the restart (the daemon's `oldHooks`). */
   oldHooks?: number;
+  /** This Node is too old for the release, and this one fits: run the upgrade again with it (internal). */
+  relaunch?: NodeFound & { needs: string; mine: string };
 }
 
 /** The real deps for a CLI process; `client` only when daemon.json exists. */
@@ -357,6 +416,7 @@ export function processUpgradeDeps(c: { io: Io; paths: MeshPaths; env: Env; self
     version: c.version,
     client,
     signals: process,
+    relaunch: (argv, env) => reexec(argv, env),
   };
 }
 
@@ -530,11 +590,20 @@ export async function install(opts: InstallOptions, d: UpgradeDeps): Promise<Upg
   if (opts.packageFile !== undefined && !existsSync(opts.packageFile)) return done(run, fail(1, `${opts.packageFile}: no such file`));
   const taken = run.take("plan");
   if (!taken.ok) return done(run, fail(1, taken.message));
+  let r: UpgradeResult;
   try {
-    return done(run, await installLocked(run, info, info.prefix, npm, opts, taken.recovered));
+    r = await installLocked(run, info, info.prefix, npm, opts, taken.recovered);
+    if (!r.relaunch) return done(run, r);
   } finally {
     run.release();
   }
+  // The lock is free again: the relaunched upgrade takes it itself.
+  const n = r.relaunch;
+  if (!n || !d.relaunch) return done(run, r);
+  run.say(`this mesh runs Node ${n.mine}; the release needs ${n.needs}: running the upgrade again on ${n.path} (${n.version})`);
+  const env: Env = { ...d.env, PATH: [dirname(n.path), d.env.PATH].filter(Boolean).join(delimiter), [RELAUNCHED_ENV]: "1" };
+  const code = await d.relaunch([n.path, d.self[1] as string, "upgrade", ...upgradeArgs(opts)], env);
+  return { code: code === 0 ? 0 : code === 2 ? 2 : code === 3 ? 3 : 1, message: code === 0 ? "upgraded on another Node" : `the upgrade on ${n.path} ended with exit code ${code}` };
 }
 
 /** `mesh upgrade --restart` and the TUI's "daemon behind": restart the daemon on what is installed, then refresh the setup. Every install kind. */
@@ -627,13 +696,15 @@ async function installLocked(run: Run, info: InstallInfo, prefix: string, npm: s
     return fail(2, `mesh ${target} is older than the installed ${installed}; mesh does not downgrade (use the installer with MESH_VERSION, and expect to restore the daemon database)`);
   }
   if (engines) {
-    const nodes: [string, string | undefined][] = [
-      ["this mesh", d.nodeVersion ?? process.version],
-      ["the daemon", status?.node],
-    ];
-    for (const [who, v] of nodes) {
-      if (v && nodeSatisfies(engines, v) === false) return fail(1, `mesh ${target} needs Node ${engines}; ${who} runs ${v}. Nothing was changed`);
+    const mine = d.nodeVersion ?? process.version;
+    if (nodeSatisfies(engines, mine) === false) {
+      const other = findNode(engines, d.env, status);
+      // The TUI owns the terminal, and a relaunched upgrade never relaunches again.
+      if (other && d.relaunch && !opts.fromTui && d.env[RELAUNCHED_ENV] !== "1") return { code: 1, message: "", relaunch: { ...other, needs: engines, mine } };
+      const hint = other ? ` Run it on Node ${other.version}: PATH=${dirname(other.path)}${delimiter}$PATH mesh upgrade` : "";
+      return fail(1, `mesh ${target} needs Node ${engines}; this mesh runs ${mine}. Nothing was changed.${hint}`);
     }
+    if (status?.node && nodeSatisfies(engines, status.node) === false) return fail(1, `mesh ${target} needs Node ${engines}; the daemon runs ${status.node}. Nothing was changed`);
   }
   run.say(cmp === 0 ? `Reinstalling mesh ${target} in ${prefix}` : `Upgrading mesh ${installed} → ${target} in ${prefix}`);
 
