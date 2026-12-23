@@ -99,7 +99,7 @@ describe("RL-68 spot checks decided without a session", { timeout: 120_000 }, ()
     for (const agent of [{ key: CHECK, hash: V }, { key: "" }, undefined]) expect(code(await send({ agent }))).toStrictEqual([403, "not-an-agent"]);
     // A step that runs the checked agent, whatever host or hash it reports.
     const own = await assign(k, X, CHECK.split("/")[1]);
-    for (const key of [CHECK, `git.example.com/team/${CHECK}`]) {
+    for (const key of [CHECK, `git.example.com/team/${CHECK}`, CHECK.replace(/^./, (c) => c.toUpperCase())]) {
       const r = await k.r.call(k.c.ann, "POST", `/v1/steps/${own}/spot-decisions`, { review: X, agent: { key, hash: sha("a new version") }, verdicts: [{ sample: 1, verdict: "agree", reason: "r" }] });
       expect(code(r)).toStrictEqual([409, "self-check"]);
     }
