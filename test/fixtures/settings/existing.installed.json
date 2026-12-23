@@ -130,5 +130,10 @@
     "allow": [
       "Bash(git log *)"
     ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "mesh_sl=$(cat); case \"$mesh_sl\" in *'\"rate_limits\"'*) printf '%s' \"$mesh_sl\" | curl -s -m 1 -o /dev/null --data-binary @- -H 'Content-Type: application/json' -H 'X-Mesh-Key: 0123456789abcdef0123456789abcdef' http://127.0.0.1:27777/mesh/statusline >/dev/null 2>&1;; esac; :",
+    "padding": 0
   }
 }

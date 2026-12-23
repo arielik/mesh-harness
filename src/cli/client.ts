@@ -5,7 +5,7 @@ import { attentionOf, READ_TIMEOUT_MS } from "./daemon-read.ts";
 import { HelloEvent, LOCAL_EVENT_TYPES, type LocalEvent } from "../protocol/local-events.ts";
 import type { ActivityFeedView, PreviewView } from "../protocol/views.ts";
 import type { ActRefusal, ActReply, Attention, AttentionAct } from "../protocol/index.ts";
-import { KEY_HEADER, Proposal, SayResponse, type RunActivityView, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult, type TurnOrigin, type RestartCode, type DispatchRepos, type DispatchRequest, type DispatchTargetView, type DispatchView } from "../protocol/index.ts";
+import { KEY_HEADER, Proposal, SayResponse, type RunActivityView, type RunFile, type UpdateCheckOffReason, type UpdateInfo, Session, SessionsResponse, type DaemonConfig, type FleetPause, type FleetView, type LaunchRequest, type OfferView, type Step, type DebriefList, type PulseList, type RevertResult, type TurnOrigin, type RestartCode, type DispatchRepos, type DispatchRequest, type DispatchTargetView, type DispatchView, type AccountUsage } from "../protocol/index.ts";
 
 // RL-60: the error classes live with the request code (daemon-call.ts, no zod); every caller keeps importing them from here.
 export { DaemonConnectionLost, DaemonHttpError, DaemonTimeout, DaemonUnreachable } from "./daemon-call.ts";
@@ -572,6 +572,8 @@ export interface DaemonStatus {
   claude?: { version: string; remoteControl: boolean };
   /** RL-67 REQ-DP-16: the open dispatches (absent when none, and from older daemons). */
   dispatches?: DispatchView[];
+  /** The account's plan usage from the last status line that gave it (missing from older daemons and before the first). */
+  usage?: AccountUsage;
 }
 
 // ---------- RL-59 WP3: the event stream client ----------

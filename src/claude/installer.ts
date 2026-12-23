@@ -7,10 +7,13 @@ import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node
 import { dirname } from "node:path";
 import { HOOK_KINDS, HOOK_SLUGS, HOOKS_VERSION, writeFileAtomic, type HookKind } from "../protocol/index.ts";
 import { compareVersions } from "./version.ts";
+import { STATUSLINE_ROUTE } from "../protocol/usage.ts";
 
 export interface HookTarget {
   port: number;
   key: string;
+  /** Wrap the status line to get the account usage (absent: on). */
+  statusLine?: boolean | undefined;
 }
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
@@ -72,6 +75,7 @@ function isMeshHandler(h: Json): boolean {
 /** Remove mesh handlers; drop groups, events and the hooks object when they become empty. */
 export function uninstallFrom(settings: Obj): Obj {
   const out = structuredClone(settings);
+  unwrapStatusLine(out);
   if (!isObj(out.hooks)) return out;
   const hooks = out.hooks;
   for (const [event, groups] of Object.entries(hooks)) {
@@ -89,8 +93,68 @@ export function uninstallFrom(settings: Obj): Obj {
   return out;
 }
 
+// ---------- status line ----------
+//
+// Claude Code runs the status-line command with a JSON on stdin; on a subscription login that JSON
+// has `rate_limits` (the numbers /usage shows). mesh replaces the command with a wrapper that posts
+// the JSON to the daemon when it has `rate_limits`, then runs the user's own command (kept inside the
+// wrapper, so uninstall gives it back) with the same stdin. Its other keys (padding, …) stay.
+
+const SL_OPEN = `printf '%s' "$mesh_sl" | {\n`;
+const SL_CLOSE = "\n}";
+
+export function statusLineUrl(t: HookTarget): string {
+  return `http://127.0.0.1:${t.port}${STATUSLINE_ROUTE}`;
+}
+
+/** The wrapper command around `own` (the user's status-line command; undefined: none, print nothing). */
+export function statusLineCommand(t: HookTarget, own: string | undefined): string {
+  const post = [
+    "mesh_sl=$(cat);",
+    `case "$mesh_sl" in *'"rate_limits"'*) printf '%s' "$mesh_sl" | curl -s -m 1 -o /dev/null --data-binary @- -H 'Content-Type: application/json' -H 'X-Mesh-Key: ${t.key}' ${statusLineUrl(t)} >/dev/null 2>&1;; esac`,
+  ].join(" ");
+  return own === undefined ? `${post}; :` : `${post}; ${SL_OPEN}${own}${SL_CLOSE}`;
+}
+
+function isMeshStatusLine(v: Json | undefined): v is Obj & { command: string } {
+  return isObj(v) && typeof v.command === "string" && v.command.includes(STATUSLINE_ROUTE);
+}
+
+/** The user's own command inside a mesh wrapper (undefined: the wrapper has none). */
+export function ownStatusLine(command: string): string | undefined {
+  const i = command.indexOf(SL_OPEN);
+  if (i < 0 || !command.endsWith(SL_CLOSE)) return undefined;
+  return command.slice(i + SL_OPEN.length, command.length - SL_CLOSE.length);
+}
+
+function unwrapStatusLine(out: Obj): void {
+  const sl = out.statusLine;
+  if (!isMeshStatusLine(sl)) return;
+  const own = ownStatusLine(sl.command);
+  if (own === undefined) delete out.statusLine;
+  else out.statusLine = { ...sl, command: own };
+}
+
+function wrapStatusLine(out: Obj, t: HookTarget): void {
+  const sl = out.statusLine;
+  if (sl === undefined) out.statusLine = { type: "command", command: statusLineCommand(t, undefined), padding: 0 };
+  // Only a command status line can be wrapped; another kind stays as it is.
+  else if (isObj(sl) && sl.type === "command" && typeof sl.command === "string") out.statusLine = { ...sl, command: statusLineCommand(t, sl.command) };
+}
+
+/** current: mesh's wrapper for this port and key; stale: another one; absent: none; foreign: a status line mesh cannot wrap. */
+export type StatusLineState = "current" | "stale" | "absent" | "foreign";
+
+export function statusLineState(settings: Obj, t: HookTarget): StatusLineState {
+  const sl = settings.statusLine;
+  if (isMeshStatusLine(sl)) return sl.command === statusLineCommand(t, ownStatusLine(sl.command)) ? "current" : "stale";
+  if (sl === undefined || (isObj(sl) && sl.type === "command" && typeof sl.command === "string")) return "absent";
+  return "foreign";
+}
+
 export function installInto(settings: Obj, t: HookTarget, claudeVersion?: string): Obj {
   const out = uninstallFrom(settings);
+  if (t.statusLine !== false) wrapStatusLine(out, t);
   const hooks: Obj = isObj(out.hooks) ? out.hooks : {};
   for (const kind of expectedHookKinds(claudeVersion)) {
     const existing = hooks[kind];
@@ -107,6 +171,8 @@ export interface HookStatus {
   stale: HookKind[];
   /** Oldest hook-command version among the installed mesh hooks (1 = written before versioning). */
   version?: number;
+  /** The status-line wrapper that gives the daemon the account usage. */
+  statusLine: StatusLineState;
 }
 
 /** The hook-command version a mesh handler was written with (1 when it carries none). */
@@ -121,7 +187,7 @@ export function handlerVersion(h: Json): number {
 }
 
 export function inspect(settings: Obj, t: HookTarget): HookStatus {
-  const status: HookStatus = { installed: [], stale: [] };
+  const status: HookStatus = { installed: [], stale: [], statusLine: statusLineState(settings, t) };
   const hooks = isObj(settings.hooks) ? settings.hooks : {};
   for (const kind of HOOK_KINDS) {
     const groups = hooks[kind];
@@ -162,18 +228,19 @@ const format = (j: Obj) => `${JSON.stringify(j, null, 2)}\n`;
  * Install hooks into a settings file. Keeps a backup of the original for an exact uninstall.
  * `kinds`: the hook kinds written (RL-30: by Claude Code version, all of them when undefined).
  */
-export function installSettingsFile(path: string, t: HookTarget, claudeVersion?: string): { changed: boolean; kinds: HookKind[] } {
+export function installSettingsFile(path: string, t: HookTarget, claudeVersion?: string): { changed: boolean; kinds: HookKind[]; statusLine: StatusLineState } {
   const { text, json } = readSettings(path);
   const kinds = expectedHookKinds(claudeVersion);
   const next = installInto(json, t, claudeVersion);
-  if (text !== undefined && JSON.stringify(next) === JSON.stringify(json)) return { changed: false, kinds };
+  const statusLine = statusLineState(next, t);
+  if (text !== undefined && JSON.stringify(next) === JSON.stringify(json)) return { changed: false, kinds, statusLine };
   mkdirSync(dirname(path), { recursive: true });
   if (!existsSync(backupPath(path)) && !existsSync(absentPath(path))) {
     if (text === undefined) writeFileSync(absentPath(path), "");
     else writeFileSync(backupPath(path), text);
   }
   writeAtomic(path, format(next));
-  return { changed: true, kinds };
+  return { changed: true, kinds, statusLine };
 }
 
 /** Remove mesh hooks from a settings file, restoring the original bytes when possible. */

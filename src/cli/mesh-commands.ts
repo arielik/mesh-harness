@@ -11,6 +11,7 @@ import {
   compareVersions,
   expectedHookKinds,
   inspectSettingsFile,
+  type StatusLineState,
   installMcp,
   installSkill,
   skillStatus,
@@ -238,7 +239,7 @@ export function setupCommand(c: CliEnv): Command {
     name: "setup",
     summary: "install mesh into Claude Code, or OpenCode with --agent opencode|all (--uninstall to remove)",
     async run(args) {
-      const a = parseArgs(args, ["port", "notify", "agent", "share-sessions", "share", "accept", "assignments", "max-sessions", "remote-stop", "team-offers", "update-check", "tui-tmux", "remote-control", "aide", "aide-dir", "aide-model", "aide-digest", "aide-scope", "aide-roots"]);
+      const a = parseArgs(args, ["port", "notify", "agent", "share-sessions", "share", "accept", "assignments", "max-sessions", "remote-stop", "team-offers", "update-check", "tui-tmux", "remote-control", "statusline", "aide", "aide-dir", "aide-model", "aide-digest", "aide-scope", "aide-roots"]);
       const notifyArg = a.str("notify");
       if (notifyArg !== undefined && !["desktop", "terminal", "both", "off"].includes(notifyArg)) {
         c.io.err("--notify must be desktop, terminal, both or off");
@@ -293,8 +294,10 @@ export function setupCommand(c: CliEnv): Command {
       const tuiTmuxArg = onOff("tui-tmux");
       // RL-57 D7: whether new Claude sessions mesh starts get --remote-control (default on).
       const remoteControlArg = onOff("remote-control");
-      if (remoteStopArg === "bad" || teamOffersArg === "bad" || updateCheckArg === "bad" || tuiTmuxArg === "bad" || remoteControlArg === "bad") {
-        const flag = remoteStopArg === "bad" ? "remote-stop" : teamOffersArg === "bad" ? "team-offers" : updateCheckArg === "bad" ? "update-check" : tuiTmuxArg === "bad" ? "tui-tmux" : "remote-control";
+      // Whether mesh wraps the Claude Code status line to get the account usage (default on).
+      const statusLineArg = onOff("statusline");
+      if (remoteStopArg === "bad" || teamOffersArg === "bad" || updateCheckArg === "bad" || tuiTmuxArg === "bad" || remoteControlArg === "bad" || statusLineArg === "bad") {
+        const flag = remoteStopArg === "bad" ? "remote-stop" : teamOffersArg === "bad" ? "team-offers" : updateCheckArg === "bad" ? "update-check" : tuiTmuxArg === "bad" ? "tui-tmux" : remoteControlArg === "bad" ? "remote-control" : "statusline";
         c.io.err(`--${flag} must be on or off`);
         return 2;
       }
@@ -366,6 +369,7 @@ export function setupCommand(c: CliEnv): Command {
       if (updateCheckArg !== undefined) config = { ...config, updateCheck: updateCheckArg };
       if (tuiTmuxArg !== undefined) config = { ...config, tuiTmux: tuiTmuxArg };
       if (remoteControlArg !== undefined) config = { ...config, claudeRemoteControl: remoteControlArg };
+      if (statusLineArg !== undefined) config = { ...config, statusLine: statusLineArg };
       if (maxArg === "off") {
         const { maxSessions: _, ...rest } = config;
         config = rest;
@@ -460,6 +464,7 @@ export function setupCommand(c: CliEnv): Command {
           maxLine,
           ...consentLines,
           r.changed ? `Installed ${r.kinds.length} hooks (v${HOOKS_VERSION}) into ${c.paths.claudeSettings}.` : `Hooks (v${HOOKS_VERSION}) already installed in ${c.paths.claudeSettings}.`,
+          STATUS_LINE_LINES[r.statusLine](config.statusLine !== false),
           claudeV === undefined ? `Claude Code version not detected: installed UserPromptExpansion, which needs Claude Code ${PROMPT_EXPANSION_SINCE} or later.` : "",
           "skipped" in mcp ? "Skipped the MCP server and the skill (--no-mcp)." : mcp.ok ? "Registered the mesh MCP server." : `Could not register the MCP server: ${"error" in mcp ? mcp.error : ""}`,
           skill?.foreign
@@ -488,6 +493,14 @@ export function setupCommand(c: CliEnv): Command {
     },
   };
 }
+
+/** What `mesh setup` says about the status line, by its state after the install and whether it is wanted. */
+const STATUS_LINE_LINES: Record<StatusLineState, (wanted: boolean) => string> = {
+  current: () => "The status line sends the account usage (5-hour and 7-day, as /usage shows) to the daemon; your own status line still runs. Off: mesh setup --statusline off.",
+  stale: () => "",
+  absent: (wanted) => (wanted ? "" : "The status line is yours alone: the daemon gets no account usage (mesh setup --statusline on)."),
+  foreign: () => "Your status line is not a command, so mesh cannot wrap it: the daemon gets no account usage.",
+};
 
 export function skillCommand(c: CliEnv): Command {
   return {
@@ -584,6 +597,12 @@ export function doctorCommand(c: CliEnv): Command {
           const dsk = skillStatus(c.paths.claudeDebriefSkill, MESH_DEBRIEF_SKILL);
           if (dsk === "current") ok(`mesh-debrief skill ${c.paths.claudeDebriefSkill}`);
           else warn(`mesh-debrief skill ${dsk === "missing" ? "not installed" : "out of date"}; run: mesh setup`);
+          // The status-line wrapper gives the daemon the account usage (mesh setup --statusline).
+          if (config.statusLine === false) {
+            if (st.statusLine === "current" || st.statusLine === "stale") warn("the mesh status line is still installed but --statusline is off; run: mesh setup");
+          } else if (st.statusLine === "current") ok("status line: the daemon gets the account usage");
+          else if (st.statusLine === "foreign") warn("status line: not a command, so mesh cannot wrap it; the daemon gets no account usage");
+          else warn(`status line ${st.statusLine === "stale" ? "out of date" : "not installed"} (the daemon gets no account usage); run: mesh setup`);
           if (claudeMdInstalled(c.paths.claudeMd)) warn(`old mesh block in ${c.paths.claudeMd} (the skill replaces it); run: mesh setup`);
         }
         // OpenCode: checked when mesh's plugin is there, or OpenCode is installed.
@@ -1097,7 +1116,7 @@ export function statusCommand(c: CliEnv): Command {
  * dispatch prints this text for --help or -h.
  */
 const HELP_TEXT: Record<string, string> = {
-  setup: "usage: mesh setup [--port N] [--notify desktop|terminal|both|off] [--share-sessions steps|me|all] [--accept rules|off] [--assignments deliver|launch|off] [--max-sessions N|off] [--remote-stop on|off] [--team-offers on|off] [--update-check on|off] [--tui-tmux on|off] [--remote-control on|off] [--aide on|off] [--aide-dir DIR] [--aide-model M] [--aide-digest off|on|N] [--aide-scope person|machine] [--aide-roots DIR,…] [--agent claude|opencode|all] [--no-mcp] [--uninstall]",
+  setup: "usage: mesh setup [--port N] [--notify desktop|terminal|both|off] [--share-sessions steps|me|all] [--accept rules|off] [--assignments deliver|launch|off] [--max-sessions N|off] [--remote-stop on|off] [--team-offers on|off] [--update-check on|off] [--tui-tmux on|off] [--remote-control on|off] [--statusline on|off] [--aide on|off] [--aide-dir DIR] [--aide-model M] [--aide-digest off|on|N] [--aide-scope person|machine] [--aide-roots DIR,…] [--agent claude|opencode|all] [--no-mcp] [--uninstall]",
   doctor: "usage: mesh doctor     check the installation (config, Claude Code, hooks, MCP, skill, daemon)",
   skill: "usage: mesh skill      print the mesh skill for Claude Code (mesh setup installs it)",
   status: "usage: mesh status     the daemon and hub: team, Solo, or offline and working locally",

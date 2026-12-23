@@ -204,3 +204,27 @@ export function stopReply(message: string | undefined): object {
   if (message === undefined) return {};
   return { hookSpecificOutput: { hookEventName: "Stop", additionalContext: message } };
 }
+
+// ---------- status line ----------
+
+/** One limit window as Claude Code gives it: the percent used and the reset time (Unix seconds). */
+const StatusLineWindow = z.looseObject({
+  used_percentage: z.number().min(0),
+  resets_at: z.number().int().positive(),
+});
+
+/**
+ * The part of the status-line input mesh reads. Claude Code 2.1.357 gives `rate_limits` on a
+ * subscription login, from its first request to the API on; a window the plan does not have is absent.
+ */
+export const StatusLineInput = z.looseObject({
+  session_id: z.string().optional(),
+  rate_limits: z
+    .looseObject({
+      five_hour: StatusLineWindow.optional().catch(undefined),
+      seven_day: StatusLineWindow.optional().catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
+});
+export type StatusLineInput = z.infer<typeof StatusLineInput>;

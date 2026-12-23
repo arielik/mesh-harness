@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 import { remoteControlWanted } from "../../claude/index.ts";
 import { jumpToPane, paneWhere, run as runCommand, serverFromEnv, type Runner } from "../../mux/index.ts";
 import { attentionKey, dispatchLine, HOOKS_VERSION, parseLabels, type DispatchRequest, type Attention, type AttentionAct, type InstalledClaude, type RestartRefusal, type RunFile, type DebriefSummary, type DecidedView, type FleetView, type OfferView, type PulseList, type Session, type SessionsResponse } from "../../protocol/index.ts";
+import { usageText } from "../../protocol/usage.ts";
 import { DaemonHttpError, DaemonTimeout, newerProposalsText, updateCheckOffReason, type AideNotes, type AideProposal, type AideTurn, type AideView, type DaemonClient, type DaemonStatus, type EventsHandle, type EventsOptions, type EventsState } from "../client.ts";
 import { SeenStore, unreadSids } from "../../core/seen.ts";
 import { NOTHING_WAITS, waiting, type ForYouInput, type WaitingEntry } from "../../core/waiting.ts";
@@ -110,7 +111,13 @@ export function killable(s: Pick<Session, "state" | "suspended" | "pid"> | undef
 }
 
 /** The hub's state for the TUI header: Solo, offline (working locally), or nothing when all is well. */
-export function hubLabel(st: DaemonStatus): string {
+export function hubLabel(st: DaemonStatus, now = Date.now()): string {
+  // The account's plan usage leads, so it shows in every hub state.
+  const u = usageText(st.usage, now);
+  return (u ? ` · ${u}` : "") + hubState(st);
+}
+
+function hubState(st: DaemonStatus): string {
   if (st.mode === "solo") return " · solo (local hub)";
   if (st.hub === "offline") {
     const since = st.offlineSince ? ` since ${new Date(st.offlineSince).toISOString().slice(11, 16)} UTC` : "";

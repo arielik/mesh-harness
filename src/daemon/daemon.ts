@@ -159,6 +159,8 @@ import { AideDigests } from "./aide-digest.ts";
 import { run as runTmux, type Runner } from "../mux/exec.ts";
 import { ActivityFeed, Preview, type ActivityFeedView, type PreviewView } from "./views.ts";
 import type { LiveView } from "../protocol/index.ts";
+import { StatusLineInput } from "../protocol/hooks.ts";
+import { STATUSLINE_ROUTE, sameUsage, usageFromStatusLine, type AccountUsage } from "../protocol/usage.ts";
 import { EventStream, type EventStreamOptions } from "./events.ts";
 import { HEAD_BYTES, HEAD_RECORDS, parseTranscriptHead, readHints, resolveParent, runningSubagents, SUBAGENT_MAX_MS, type LineageFs, type TranscriptHead } from "./lineage.ts";
 import type { Invalidation } from "../protocol/local-events.ts";
@@ -2527,6 +2529,8 @@ export class Daemon {
     claude?: { version: string; remoteControl: boolean } | undefined;
     /** RL-67 REQ-DP-16: the dispatches the TUI shows (absent when none). */
     dispatches?: DispatchView[] | undefined;
+    /** The account's plan usage from the last status line that gave it (absent before the first). */
+    usage?: AccountUsage | undefined;
   } {
     const oldHooks = this.sessions.filter((x) => x.state !== "ended" && x.hooksVersion !== undefined && x.hooksVersion < HOOKS_VERSION).length;
     const oldPlugin = this.sessions.filter((x) => x.state !== "ended" && x.pluginVersion !== undefined && x.pluginVersion < OPENCODE_PLUGIN_VERSION).length;
@@ -2535,7 +2539,7 @@ export class Daemon {
     const dispatches = this.dispatches?.view();
     const installed = this.deps.installedClaude?.current();
     const claude = installed ? { claude: { version: installed.version, remoteControl: installed.remoteControl } } : {};
-    const self = { version: this.version, pid: process.pid, node: process.version, nodePath: process.execPath, bootId: this.bootId, ...(updateOff ? { updateOff } : {}), ...(update ? { update } : {}), ...claude, ...(dispatches?.length ? { dispatches } : {}) };
+    const self = { version: this.version, pid: process.pid, node: process.version, nodePath: process.execPath, bootId: this.bootId, ...(updateOff ? { updateOff } : {}), ...(update ? { update } : {}), ...claude, ...(dispatches?.length ? { dispatches } : {}), ...(this.usage ? { usage: this.usage } : {}) };
     if (!this.link) return { ...self, hub: "not-logged-in", mode: "none", outbox: 0, queued: 0, oldHooks, oldPlugin };
     const c = this.link.credentials();
     return {
@@ -2560,6 +2564,19 @@ export class Daemon {
    * said, an older hub; treated as not paused). While it is set no queued headless run starts.
    */
   private fleetPaused: FleetPause | null | undefined;
+
+  /** The account usage from the last status line that gave it (in memory only: the next status line gives it again). */
+  private usage: AccountUsage | undefined;
+
+  /** A status line's input: keep its usage; event clients get a status only when the numbers change. */
+  private handleStatusLine(input: StatusLineInput): { ok: true } {
+    const u = usageFromStatusLine(input, this.deps.now());
+    if (u && !sameUsage(u, this.usage)) {
+      this.usage = u;
+      this.events?.poke();
+    }
+    return { ok: true };
+  }
 
   /** RL-24: keep the reply's pause; notify once per change (not for the first reply after start). */
   private applyFleetPause(p: FleetPause | null): void {
@@ -3249,6 +3266,12 @@ export class Daemon {
       if (req.method === "GET" && path === "/local/events") {
         if (!this.events) throw new HttpError(503, "the daemon is not started");
         return this.events.attach(req, res);
+      }
+      // Before afterChange: a status line posts often, and pokes only when the usage changes.
+      if (req.method === "POST" && path === STATUSLINE_ROUTE) {
+        const parsed = StatusLineInput.safeParse(await readJson(req));
+        if (!parsed.success) throw new HttpError(400, "invalid status-line input");
+        return send(res, 200, this.handleStatusLine(parsed.data));
       }
       if (req.method !== "GET") this.afterChange(res, path);
       // ---------- end RL-59 WP3 ----------
