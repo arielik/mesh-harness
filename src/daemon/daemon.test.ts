@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fakeCheckout, fakeWorktree } from "../../test/helpers/git-tree.ts";
 import { HOOKS_VERSION, type AgentEntry, type DaemonConfig } from "../protocol/index.ts";
+import type { AccountUsage } from "../protocol/usage.ts";
 import { DaemonStore } from "../store/index.ts";
 import { Daemon, defaultDeps, transcriptGuess, type DaemonDeps } from "./daemon.ts";
 
@@ -37,6 +38,8 @@ interface Fakes {
   stopped?: Record<number, boolean>;
   /** RL-39: signals sent, and which pids are alive (absent: alive). */
   signals?: [number, string][];
+  /** What the usage poll gets (absent: no answer). */
+  usage?: AccountUsage;
   alive?: Record<number, boolean>;
 }
 
@@ -77,6 +80,7 @@ async function boot(existing?: DaemonStore) {
     },
     alive: (pid) => f.alive?.[pid] ?? true,
     killGraceMs: 50,
+    planUsage: async () => f.usage,
     stopped: (pids) => new Map(pids.flatMap((p) => (f.stopped?.[p] !== undefined ? [[p, f.stopped[p] as boolean] as const] : []))),
     log: (l) => void f.logs.push(l),
   });
@@ -835,5 +839,35 @@ describe("account usage from the status line", () => {
     await http("POST", "/mesh/statusline", { session_id: SID });
     expect((await http("GET", "/local/status")).json.usage).toBeUndefined();
     expect((await http("POST", "/mesh/statusline", input(1), { "x-mesh-key": "nope" })).status).toBe(401);
+  });
+
+  const shown = async () => ((await http("GET", "/local/status")).json.usage as AccountUsage | undefined)?.sevenDay?.usedPercent;
+  const line = (sid: string, pct: number) => http("POST", "/mesh/statusline", { ...input(pct), session_id: sid });
+
+  it("does not take the old numbers of idle sessions", async () => {
+    await line("busy", 5);
+    await line("idle", 94);
+    await line("idle", 94);
+    expect(await shown()).toBe(5);
+    await line("busy", 6);
+    expect(await shown()).toBe(6);
+  });
+
+  it("the poll wins over status lines, until it has given nothing for 15 minutes", async () => {
+    await line("a", 94);
+    f.usage = { sevenDay: { usedPercent: 0, resetsAt: 1798466400_000 }, at: f.now };
+    await daemon.pollUsage();
+    await line("a", 95);
+    expect(await shown()).toBe(0);
+    f.now += 5 * 60_000;
+    f.usage = { ...f.usage, at: f.now };
+    await daemon.pollUsage();
+    expect((await http("GET", "/local/status")).json.usage.at).toBe(f.now);
+    delete f.usage;
+    f.now += 15 * 60_000;
+    await daemon.pollUsage();
+    expect(await shown()).toBe(0);
+    await line("a", 96);
+    expect(await shown()).toBe(96);
   });
 });

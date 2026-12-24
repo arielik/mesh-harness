@@ -572,7 +572,7 @@ export interface DaemonStatus {
   claude?: { version: string; remoteControl: boolean };
   /** RL-67 REQ-DP-16: the open dispatches (absent when none, and from older daemons). */
   dispatches?: DispatchView[];
-  /** The account's plan usage from the last status line that gave it (missing from older daemons and before the first). */
+  /** The account's plan usage (missing from older daemons and before the first answer). */
   usage?: AccountUsage;
 }
 

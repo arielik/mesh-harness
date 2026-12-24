@@ -160,7 +160,7 @@ import { run as runTmux, type Runner } from "../mux/exec.ts";
 import { ActivityFeed, Preview, type ActivityFeedView, type PreviewView } from "./views.ts";
 import type { LiveView } from "../protocol/index.ts";
 import { StatusLineInput } from "../protocol/hooks.ts";
-import { STATUSLINE_ROUTE, sameUsage, usageFromStatusLine, type AccountUsage } from "../protocol/usage.ts";
+import { STATUSLINE_ROUTE, USAGE_POLL_MS, sameUsage, usageFromStatusLine, type AccountUsage } from "../protocol/usage.ts";
 import { EventStream, type EventStreamOptions } from "./events.ts";
 import { HEAD_BYTES, HEAD_RECORDS, parseTranscriptHead, readHints, resolveParent, runningSubagents, SUBAGENT_MAX_MS, type LineageFs, type TranscriptHead } from "./lineage.ts";
 import type { Invalidation } from "../protocol/local-events.ts";
@@ -197,6 +197,8 @@ export interface DaemonDeps {
   claudeSessionsDir?: string;
   /** RL-57 D2: the installed Claude Code, cached (src/up.ts: `MESH_CLAUDE_BIN`, else `claude`, on the daemon's PATH). */
   installedClaude?: Pick<InstalledClaudeCache, "current" | "due" | "refresh" | "noteRunning">;
+  /** The account's plan usage, asked of Claude Code (undefined: it did not give it). Without it only status lines give it. */
+  planUsage?(): Promise<AccountUsage | undefined>;
   /** Claude Code's own records of a subagent, and of workflow runs since a time (backfill). */
   readAgent?(transcriptPath: string, agentId: string): ReturnType<typeof readAgentFiles>;
   scanRuns?(since: number): AgentRun[];
@@ -1097,6 +1099,8 @@ export class Daemon {
     // RL-26: kept headless offers whose offer ended are removed (at start, then hourly).
     every(this.intervals.reconcileMs > 0 ? KEPT_SWEEP_MS : 0, () => this.sweepKeptOffers());
     void this.sweepKeptOffers().catch(() => undefined);
+    every(USAGE_POLL_MS, () => this.pollUsage());
+    void this.pollUsage();
     // RL-33: the release check (first one 60 s from now, or when a fresh cache turns an hour old).
     this.updates.start();
     if (this.link) {
@@ -2529,7 +2533,7 @@ export class Daemon {
     claude?: { version: string; remoteControl: boolean } | undefined;
     /** RL-67 REQ-DP-16: the dispatches the TUI shows (absent when none). */
     dispatches?: DispatchView[] | undefined;
-    /** The account's plan usage from the last status line that gave it (absent before the first). */
+    /** The account's plan usage (absent before the first answer). */
     usage?: AccountUsage | undefined;
   } {
     const oldHooks = this.sessions.filter((x) => x.state !== "ended" && x.hooksVersion !== undefined && x.hooksVersion < HOOKS_VERSION).length;
@@ -2565,16 +2569,42 @@ export class Daemon {
    */
   private fleetPaused: FleetPause | null | undefined;
 
-  /** The account usage from the last status line that gave it (in memory only: the next status line gives it again). */
+  /** The account usage (in memory only: the poll at the next start gives it again). */
   private usage: AccountUsage | undefined;
+  /** When the last poll gave a usage. */
+  private usagePolledAt: number | undefined;
+  /** The usage each session's status line gave last, by session id. */
+  private readonly lineUsage = new Map<string, AccountUsage>();
 
-  /** A status line's input: keep its usage; event clients get a status only when the numbers change. */
+  /** Ask Claude Code for the usage (every USAGE_POLL_MS). No answer: the last one stays, with its time. */
+  async pollUsage(): Promise<void> {
+    if (!this.deps.planUsage || this.config.statusLine === false) return;
+    const u = await this.deps.planUsage().catch((e: unknown) => void this.deps.log(`usage: ${String(e)}`));
+    if (!u) return;
+    this.usagePolledAt = this.deps.now();
+    this.setUsage(u);
+  }
+
+  /** Event clients get a status only when the numbers change. */
+  private setUsage(u: AccountUsage): void {
+    const changed = !sameUsage(u, this.usage);
+    this.usage = u;
+    if (changed) this.events?.poke();
+  }
+
+  /**
+   * A status line's input, used only while the poll gives nothing. It has the numbers of that
+   * session's last API reply and an idle session sends the same old ones again and again, so after
+   * the first usage only numbers that changed within their own session count.
+   */
   private handleStatusLine(input: StatusLineInput): { ok: true } {
     const u = usageFromStatusLine(input, this.deps.now());
-    if (u && !sameUsage(u, this.usage)) {
-      this.usage = u;
-      this.events?.poke();
-    }
+    if (!u) return { ok: true };
+    const sid = input.session_id ?? "";
+    const before = this.lineUsage.get(sid);
+    this.lineUsage.set(sid, u);
+    if (this.usagePolledAt !== undefined && this.deps.now() - this.usagePolledAt < 3 * USAGE_POLL_MS) return { ok: true };
+    if (!this.usage || (before && !sameUsage(u, before))) this.setUsage(u);
     return { ok: true };
   }
 

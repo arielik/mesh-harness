@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { claudeVersion, listAgents, processRunner, run, stopBackground, stoppedPids, toolShells, wakeBackground, type Runner } from "./claude/index.ts";
+import { claudeVersion, listAgents, processRunner, readPlanUsage, run, stopBackground, stoppedPids, toolShells, wakeBackground, type Runner } from "./claude/index.ts";
 import { installService, loadConfig, parseArgs, pidAlive, reexec as realReexec, startFolderSession, upgradeHeld, upgradeLockPath, webRootFor, type Command, type Io } from "./cli/index.ts";
 import { releaseBase } from "./core/index.ts";
 import { Daemon, defaultDeps, InstalledClaudeCache, nodeLineageFs, nodeVersionFs, type DaemonDeps, type UpdateOptions } from "./daemon/index.ts";
@@ -199,6 +199,8 @@ export function upCommand(deps: UpDeps): Command {
           lineage: nodeLineageFs(),
           claudeSessionsDir: join(p.claudeConfigDir, "sessions"),
           installedClaude: new InstalledClaudeCache({ runner: run, bin: env.MESH_CLAUDE_BIN || "claude" }),
+          // The plan usage, from the state folder: it has no project settings.
+          planUsage: () => readPlanUsage(run, env.MESH_CLAUDE_BIN || "claude", p.stateDir, Date.now),
           // RL-45 REQ-AS-11: the supervised aide's tmux window, on the daemon's default tmux server.
           ...aideTmuxDeps(run),
           aideEndGraceMs: 5_000,

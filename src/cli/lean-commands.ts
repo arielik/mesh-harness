@@ -103,7 +103,7 @@ export function printStatus(c: Pick<CliEnv, "io" | "env" | "version">, st: Daemo
   if (st.hub === "offline") c.io.out(`hub offline${st.offlineSince ? ` since ${new Date(st.offlineSince).toISOString().slice(11, 16)} UTC` : ""}: working locally; ${st.outbox} event(s) and ${st.queued ?? 0} call(s) are sent when it is back`);
   else if (st.hub === "auth-failed") c.io.out("the hub refused our login; run: mesh login");
   else if (st.outbox || st.queued) c.io.out(`${st.outbox} event(s) and ${st.queued ?? 0} call(s) waiting to sync`);
-  // The account's plan usage, from the Claude Code status line (mesh setup --statusline).
+  // The account's plan usage (off: mesh setup --statusline off).
   const usage = usageText(st.usage, Date.now());
   if (usage) c.io.out(`usage: ${usage} (as of ${new Date(st.usage?.at ?? 0).toISOString().slice(11, 16)} UTC)`);
   // RL-24: the fleet pause of the hub's last sync reply.

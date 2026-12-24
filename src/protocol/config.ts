@@ -186,9 +186,9 @@ export const DaemonConfig = z.object({
   /** RL-54: push the live activity of this machine's headless runs to the hub (the hub sees the fact); absent means true. */
   runActivity: z.boolean().optional(),
   /**
-   * mesh setup wraps the Claude Code status line so that the daemon gets the account's plan usage
-   * (5-hour and 7-day windows, as `/usage` shows them). The status line the user had still runs
-   * and prints. Absent means true. Local only. `mesh setup --statusline on|off`.
+   * The daemon gets the account's plan usage (5-hour and 7-day windows, as `/usage` shows them): it
+   * asks Claude Code every 5 minutes, and mesh setup wraps the Claude Code status line as the
+   * fallback. The status line the user had still runs and prints. Absent means true. Local only. `mesh setup --statusline on|off`.
    */
   statusLine: z.boolean().optional(),
 });

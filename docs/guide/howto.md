@@ -277,12 +277,17 @@ mesh setup --remote-control off        # always (daemon.json: "claudeRemoteContr
 
 **Account usage** (0.1.96 and later). The list's header and `mesh status` show the plan usage of your
 Claude account, as `/usage` shows it: `5h 23% · 7d 51%` (a window your plan does not have, or one that
-has reset since, is left out). mesh gets the numbers from the Claude Code status line: `mesh setup`
-puts a small wrapper around your `statusLine` command in `~/.claude/settings.json`. The wrapper sends
-the status-line input to the daemon when it has `rate_limits`, then runs your own command with the
-same input, so your status line looks as before. Claude Code gives `rate_limits` only on a
-subscription login, so the numbers come once a session has talked to the API, and they are as new as
-the last status line of any session. `mesh setup --uninstall` gives your status line back.
+has reset since, is left out). From 0.1.98 the daemon asks Claude Code every 5 minutes, and when it starts, with
+`claude -p "/usage"`: a local command that uses no tokens. `mesh status` shows the time of the
+answer (`as of 11:20 UTC`). When Claude Code gives no answer the last numbers stay, with their time.
+
+The fallback is the Claude Code status line, used when there was no answer for 15 minutes: `mesh
+setup` puts a small wrapper around your `statusLine` command in `~/.claude/settings.json`. The
+wrapper sends the status-line input to the daemon when it has `rate_limits`, then runs your own
+command with the same input, so your status line looks as before. These numbers are from the last
+API reply of one session, so an idle session's are old; the daemon takes only numbers that changed in
+their own session. Both work only on a subscription login. `mesh setup --uninstall` gives your status
+line back.
 
 ```bash
 mesh setup --statusline off     # your status line alone, no usage (daemon.json: "statusLine": false); on turns it back on
