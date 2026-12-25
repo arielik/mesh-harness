@@ -264,7 +264,8 @@ describe("status-line wrapper (account usage)", () => {
       };
       const t = { ...T, port };
       const input = JSON.stringify({ session_id: "s1", rate_limits: { seven_day: { used_percentage: 51, resets_at: 1798466400 } } });
-      expect(await run(statusLineCommand(t, "wc -c # a comment"), input)).toBe(`${input.length}\n`);
+      // macOS `wc` pads the number with spaces.
+      expect((await run(statusLineCommand(t, "wc -c # a comment"), input)).trim()).toBe(String(input.length));
       expect(got).toEqual([{ key: T.key, body: input }]);
       expect(await run(statusLineCommand(t, "cat"), '{"session_id":"s1"}')).toBe('{"session_id":"s1"}');
       expect(await run(statusLineCommand(t, undefined), input)).toBe("");
