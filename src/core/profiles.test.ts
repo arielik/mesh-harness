@@ -30,7 +30,7 @@ const RO_ALLOW = [
   "Bash(rg *)",
   "Bash(find *)",
 ];
-const SEARCH_DENY = ["Bash(find *-exec*)", "Bash(find *-ok*)", "Bash(find *-delete*)", "Bash(find *-fprint*)", "Bash(find *-fls*)", "Bash(rg *--pre*)"];
+const SEARCH_DENY = ["Bash(find *-exec*)", "Bash(find *-ok*)", "Bash(find *-delete*)", "Bash(find *-fprint*)", "Bash(find *-fls*)", "Bash(rg *--pre*)", "Bash(rg *--hostname-bin*)"];
 const RO_DENY = ["Bash(git * --output*)", "Bash(git -c *)", "Bash(git * --ext-diff*)", ...SEARCH_DENY, "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"];
 const PVB_ALLOW = [...RO_ALLOW, "Edit", "Write", "Bash(git add *)", "Bash(git commit *)"];
 const PVB_DENY = ["Bash(git * --output*)", "Bash(git -c *)", "Bash(git * --ext-diff*)", ...SEARCH_DENY, "Bash(git push *)", "NotebookEdit", "WebFetch", "WebSearch"];
@@ -61,7 +61,7 @@ describe("AC-05 built-in profiles", () => {
       const { allow, deny } = (C.builtinProfile(name) as { settings: { permissions: { allow: string[]; deny: string[] } } }).settings.permissions;
       const allowed = (cmd: string) => allow.some((r) => matches(r, cmd)) && !deny.some((r) => matches(r, cmd));
       for (const cmd of ["grep -rn foo src", "rg -n foo", "find . -name '*.ts'", "find src -type f"]) expect(allowed(cmd), `${name}: ${cmd}`).toBe(true);
-      for (const cmd of ["find . -name x -delete", "find . -exec rm {} ;", "find . -execdir sh ;", "find . -ok rm {} ;", "find . -fprint out", "find . -fls out", "rg --pre cat foo", "rg foo --pre=sh"]) {
+      for (const cmd of ["find . -name x -delete", "find . -exec rm {} ;", "find . -execdir sh ;", "find . -ok rm {} ;", "find . -fprint out", "find . -fls out", "rg --pre cat foo", "rg foo --pre=sh", "rg --hostname-bin ./x foo", "rg foo --hostname-bin=./x"]) {
         expect(allowed(cmd), `${name}: ${cmd}`).toBe(false);
       }
     }
@@ -77,6 +77,15 @@ describe("AC-05 built-in profiles", () => {
 });
 
 describe("AC-05 compileProfile and profileSha256", () => {
+  it("test_run_floor_adds_missing_denies", () => {
+    // A stored profile was compiled by an older hub: its deny list lacks the rules added since.
+    const old = { permissions: { allow: ["Bash(rg *)"], deny: RO_DENY.filter((r) => !r.includes("--hostname-bin")) }, env: { A: "1" } };
+    const got = C.withRunFloor(old);
+    expect(got).toStrictEqual({ permissions: { allow: old.permissions.allow, deny: [...old.permissions.deny, "Bash(rg *--hostname-bin*)"] }, env: { A: "1" } });
+    expect(C.withRunFloor(got)).toBe(got);
+    for (const p of C.BUILTIN_PROFILES as { settings: unknown }[]) expect(C.withRunFloor(p.settings)).toBe(p.settings);
+  });
+
   it("test_AC05_compile", () => {
     const r = C.compileProfile({ extends: "read-only+checks", checks: ["pnpm test"], allow: ["Read"], deny: ["Bash(curl *)"] });
     expect(r).toStrictEqual({ base: "read-only+checks", settings: { permissions: { allow: [...RO_ALLOW, "Bash(pnpm test)"], deny: [...RO_DENY, "Bash(curl *)"] } } });

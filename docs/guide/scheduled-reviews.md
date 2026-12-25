@@ -1016,7 +1016,7 @@ a registered `read-only+checks` profile).
 the run without those tools: some builds leave them out of `claude -p` unless a tool list names
 them (the run's `system/init` event in `stream.jsonl` lists what it had). Either name them in the
 agent's front matter (`tools: Read, Grep, Glob`), or let the agent search through Bash: the built-in
-profiles allow `grep`, `rg` and `find` (not `find -exec`/`-delete`, `rg --pre` or output
+profiles allow `grep`, `rg` and `find` (not `find -exec`/`-delete`, `rg --pre`, `rg --hostname-bin` or output
 redirection), and a headless brief tells the run so.
 
 ### The repo is not offered, or a slot is `missed (no_machine)`

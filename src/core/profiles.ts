@@ -23,8 +23,8 @@ const READ_ONLY_ALLOW = [
   "Bash(find *)",
 ];
 const GIT_DENY = ["Bash(git * --output*)", "Bash(git -c *)", "Bash(git * --ext-diff*)"];
-/** find actions that run commands or write files, and rg's preprocessor (it runs a command per file). */
-const SEARCH_DENY = ["Bash(find *-exec*)", "Bash(find *-ok*)", "Bash(find *-delete*)", "Bash(find *-fprint*)", "Bash(find *-fls*)", "Bash(rg *--pre*)"];
+/** find actions that run commands or write files, and the two rg options that start a program. */
+const SEARCH_DENY = ["Bash(find *-exec*)", "Bash(find *-ok*)", "Bash(find *-delete*)", "Bash(find *-fprint*)", "Bash(find *-fls*)", "Bash(rg *--pre*)", "Bash(rg *--hostname-bin*)"];
 const READ_ONLY_DENY = [...GIT_DENY, ...SEARCH_DENY, "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"];
 
 const readOnly = (): ProfileSettings => ({ permissions: { allow: [...MESH_TOOL_RULES, ...READ_ONLY_ALLOW], deny: [...READ_ONLY_DENY] } });
@@ -76,6 +76,18 @@ export function compileProfile(file: ProfileFile): { base: ProfileSnapshot["base
       ...(env ? { env } : {}),
     },
   };
+}
+
+/**
+ * The settings a run starts with: the git and search denies of this version, added to a profile that
+ * lacks them. The hub stores a registered profile as compiled when it was saved, and a pulse or goal
+ * keeps its own copy, so a deny rule added to the built-ins later reaches those runs only here.
+ * Returns the same object when nothing is missing.
+ */
+export function withRunFloor(settings: ProfileSettings): ProfileSettings {
+  const { allow, deny } = settings.permissions;
+  const missing = [...GIT_DENY, ...SEARCH_DENY].filter((r) => !deny.includes(r));
+  return missing.length ? { ...settings, permissions: { allow, deny: [...deny, ...missing] } } : settings;
 }
 
 /** The most variables a profile sets, and the longest value. */

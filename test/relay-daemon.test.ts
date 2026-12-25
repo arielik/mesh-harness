@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AUDITOR, git, GHP, MESH_TOOL_RULES, PROMPT, Relay, sleep, until, alivePid, type PlanIn } from "./helpers/relay-kit.ts";
 import type { Json, Person } from "./helpers/world.ts";
 import { processRunner, type HeadlessRunner } from "../src/claude/index.ts";
+import { profileSha256 } from "../src/core/index.ts";
 
 let r: Relay;
 afterEach(async () => {
@@ -320,6 +321,24 @@ describe("AC-22 run directory", { timeout: 40_000 }, () => {
     const mcp = JSON.parse(readFileSync(join(dir, "mcp.json"), "utf8"));
     expect(Object.keys(mcp.mcpServers)).toStrictEqual(["mesh"]);
     expect(mcp).toStrictEqual({ mcpServers: { mesh: { command: process.execPath, args: [join(import.meta.dirname, "..", "dist", "main.mjs"), "mcp"] } } });
+  });
+
+  // A profile stored by an older hub lacks the deny rules added since; the run gets them, its hash stays.
+  it("test_AC22_run_floor_on_stored_profile", async () => {
+    const k = await dcast();
+    const rule = "Bash(rg *--hostname-bin*)";
+    const saved = await r.call(k.ann, "POST", "/v1/profiles", { name: "stored", text: "extends: read-only+checks\nchecks:\n  - pnpm test\n" });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(201);
+    const old = structuredClone(saved.json.settings);
+    old.permissions.deny = old.permissions.deny.filter((d: string) => d !== rule);
+    const { store } = r.w.hub.svc;
+    const stored = (await store.getProfile("stored"))!;
+    await store.saveProfile({ ...stored, settings: old, sha256: profileSha256(stored.base, old) });
+    const { msg, dir } = await running(k, { id: "stored", mode: "headless", profile: "stored" });
+    expect(msg.data.profile.settings.permissions.deny).not.toContain(rule);
+    const settings = JSON.parse(readFileSync(join(dir, "profile.json"), "utf8"));
+    expect(settings.permissions.deny).toContain(rule);
+    expect(settings.permissions.allow).toStrictEqual(msg.data.profile.settings.permissions.allow);
   });
 
   it("test_AC22_agents_tools", async () => {

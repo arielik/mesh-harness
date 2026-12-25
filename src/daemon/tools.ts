@@ -154,7 +154,7 @@ export function brief(ctx: StepContext): string {
   if (p?.mode === "headless") {
     lines.push(
       "",
-      "Search: if the Grep or Glob tool is not available, search with Bash: grep -rn, rg or find -name (your profile allows them; find -exec/-delete, rg --pre and output redirection are refused).",
+      "Search: if the Grep or Glob tool is not available, search with Bash: grep -rn, rg or find -name (your profile allows them; find -exec/-delete, rg --pre/--hostname-bin and output redirection are refused).",
     );
   }
   if (p?.mode === "debrief" && p.inputs?.includes("spot-check")) {

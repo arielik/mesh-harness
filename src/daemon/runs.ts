@@ -12,7 +12,7 @@ import { basename, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { HeadlessRunner } from "../claude/index.ts";
 import { installPushGuard } from "./push-guard.ts";
-import { activityFromStream, agentFileHash, builtinProfile, HEADLESS_ENV_UNSET, headlessArgv, headlessPrompt, parseAgentFile, profileRunEnv, profileSha256, redactSecrets, renderTail, runApiFailure, stepSlug, telemetryFromStream, usageLimitOf } from "../core/index.ts";
+import { activityFromStream, agentFileHash, builtinProfile, HEADLESS_ENV_UNSET, headlessArgv, headlessPrompt, parseAgentFile, profileRunEnv, profileSha256, redactSecrets, renderTail, runApiFailure, stepSlug, telemetryFromStream, usageLimitOf, withRunFloor } from "../core/index.ts";
 import {
   AgentDef,
   MESH_TOOL_RULES,
@@ -712,6 +712,8 @@ export class HeadlessRuns {
       const got = profileRunEnv(settings);
       if ("error" in got) return this.notStarted(next, `the run's profile is refused: ${got.error}`);
       profileEnv = got.env;
+      const floored = withRunFloor(settings);
+      if (floored !== settings) writeFileAtomic(this.file(run, "profile.json"), JSON.stringify(floored));
     } catch (e) {
       return this.notStarted(next, `the run's profile.json is not valid: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`);
     }
