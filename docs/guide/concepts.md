@@ -676,7 +676,7 @@ themselves.
 `{"preset": {"name", "text", "sha256"}, "params": {…}}` (as `POST /v1/pulses` takes them, plus an
 optional `checkedAgents`) runs the preset checks of a pulse create against the hub's state now and
 writes nothing: no pulse, pin, event or idempotency record. It is a `POST` only because a preset
-text runs up to 20 000 characters; it needs the scope `goals:read` (no `X-Mesh-On-Behalf-Of`). A
+text runs up to 60 000 characters; it needs the scope `goals:read` (no `X-Mesh-On-Behalf-Of`). A
 `sha256` that is not the SHA-256 of the UTF-8 text, or a malformed body, is a 400 as on create. Else
 it answers 200 `{ok, problems, warnings, steps?, agents?}`: `problems` holds exactly the texts a
 create would refuse with (its 422 `details` in the same order, then one line per refused sink topic,
