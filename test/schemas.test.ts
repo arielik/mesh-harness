@@ -907,6 +907,19 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
     }
     // RL-68 adds the spot-check read and the two verdict paths and nothing else.
     for (const x of ["spot-check", "spot-verdicts", "spot-decisions"]) delete paths[`/v1/steps/{id}/${x}`];
+    // 0.1.100 raises the preset text of a pulse, a preset check and a goal from 20 000 to 60 000 characters.
+    let raised = 0;
+    const presetText = (v: unknown): void => {
+      if (!v || typeof v !== "object") return;
+      const o = v as Record<string, unknown>;
+      if (o.maxLength === 60_000) {
+        o.maxLength = 20_000;
+        raised++;
+      }
+      for (const x of Object.values(o)) presetText(x);
+    };
+    presetText(doc);
+    expect(raised).toBe(6);
     const { createHash } = await import("node:crypto");
     expect(createHash("sha256").update(JSON.stringify(doc)).digest("hex")).toBe(BEFORE);
   });
