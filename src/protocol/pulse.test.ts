@@ -70,7 +70,8 @@ describe("AC-01 schemas", () => {
     ok({ params: params20 });
     ok({ params: { repo: "r", v: "x".repeat(300) } });
     ok({ preset: snap(`a${"b".repeat(59)}`, "x\n") });
-    ok({ preset: snap("p", "y".repeat(20000)) });
+    ok({ preset: snap("p", "y".repeat(60_000)) });
+    expect(PulseCreate.safeParse({ ...MIN_BODY, preset: snap("p", "y".repeat(60_001)) }).success).toBe(false);
   });
 
   it("test_AC01_update", () => {

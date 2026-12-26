@@ -2591,7 +2591,7 @@
                       "text": {
                         "type": "string",
                         "minLength": 1,
-                        "maxLength": 20000
+                        "maxLength": 60000
                       }
                     },
                     "required": [
@@ -2690,7 +2690,7 @@
                       "text": {
                         "type": "string",
                         "minLength": 1,
-                        "maxLength": 20000
+                        "maxLength": 60000
                       },
                       "sha256": {
                         "type": "string",
@@ -2866,7 +2866,7 @@
                       "text": {
                         "type": "string",
                         "minLength": 1,
-                        "maxLength": 20000
+                        "maxLength": 60000
                       },
                       "sha256": {
                         "type": "string",
@@ -3125,7 +3125,7 @@
                       "text": {
                         "type": "string",
                         "minLength": 1,
-                        "maxLength": 20000
+                        "maxLength": 60000
                       },
                       "sha256": {
                         "type": "string",
@@ -6713,7 +6713,7 @@
                       "text": {
                         "type": "string",
                         "minLength": 1,
-                        "maxLength": 20000
+                        "maxLength": 60000
                       },
                       "sha256": {
                         "type": "string",
@@ -7619,7 +7619,7 @@
                       "text": {
                         "type": "string",
                         "minLength": 1,
-                        "maxLength": 20000
+                        "maxLength": 60000
                       }
                     },
                     "required": [

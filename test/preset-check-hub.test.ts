@@ -219,7 +219,7 @@ describe("RL-20 AC-05/AC-06 sha256 and bodies", () => {
     for (const b of [
       {},
       { preset: { name: "solo", sha256: solo.sha256 }, params: { repo: REPO } },
-      { preset: snap("solo", "x".repeat(20_001)), params: { repo: REPO } },
+      { preset: snap("solo", "x".repeat(60_001)), params: { repo: REPO } },
       { preset: solo, params: { ...params21, repo: REPO } },
       { preset: solo, params: { Repo: REPO } },
       { preset: solo, params: { repo: REPO }, when: WHEN },
@@ -229,8 +229,8 @@ describe("RL-20 AC-05/AC-06 sha256 and bodies", () => {
       expect(res.json.error).toBe("invalid request");
       expect(Array.isArray(res.json.details)).toBe(true);
     }
-    const pad = SOLO + "#" + "x".repeat(20_000 - SOLO.length - 2) + "\n";
-    expect(pad.length).toBe(20_000);
+    const pad = SOLO + "#" + "x".repeat(60_000 - SOLO.length - 2) + "\n";
+    expect(pad.length).toBe(60_000);
     expect((await checkOk({ preset: snap("solo", pad), params: { repo: REPO } })).ok).toBe(true);
   });
 });

@@ -25,11 +25,14 @@ export const PulseWhen = z.union([
 ]);
 export type PulseWhen = z.infer<typeof PulseWhen>;
 
+/** Characters of a preset text, in a pulse, a preset check or a goal from a preset. */
+export const PRESET_TEXT_MAX = 60_000;
+
 /** The preset text a pulse runs, as it was sent (R-6). */
 export const PresetSnapshot = z
   .object({
     name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/),
-    text: z.string().min(1).max(20_000),
+    text: z.string().min(1).max(PRESET_TEXT_MAX),
     sha256: z.string().regex(/^[0-9a-f]{64}$/),
     source: z.object({ repo: z.string().min(1).max(300), commit: z.string().min(1).max(64) }).strict().optional(),
   })

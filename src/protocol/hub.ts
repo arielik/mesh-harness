@@ -6,7 +6,7 @@ import { AcState, ArtifactKind, Commit, ArtifactMediaType, Failure, Findings, Go
 import { AcceptPolicy, ShareLevel } from "./config.ts";
 import { Repo, Session, StateDay } from "./session.ts";
 import { AgentReport } from "./roster.ts";
-import { PresetSnapshot, PulseParams, SlotReason, SlotState } from "./pulse.ts";
+import { PRESET_TEXT_MAX, PresetSnapshot, PulseParams, SlotReason, SlotState } from "./pulse.ts";
 import {
   Disposition,
   Escalations,
@@ -216,7 +216,7 @@ export const NewGoal = z.object({
   repos: z.array(z.string()).max(20).optional(),
   refs: z.record(z.string().max(40), z.string().max(200)).optional(),
   reworks: z.array(z.string().max(100)).max(20).optional(),
-  preset: z.object({ name: z.string().min(1).max(60), text: z.string().min(1).max(20_000) }).optional(),
+  preset: z.object({ name: z.string().min(1).max(60), text: z.string().min(1).max(PRESET_TEXT_MAX) }).optional(),
   priority: z.number().int().min(0).max(9).default(3),
   /** Topics to tag the goal with; each must already exist (`all` is implicit). */
   topics: z.array(z.string().max(40)).max(20).optional(),
