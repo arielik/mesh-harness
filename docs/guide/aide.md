@@ -249,7 +249,7 @@ sources the aide read (`after reading: ...`), and where the question came from (
 p12` (it shows the same line and asks `Confirm p12? [y/N]`), and `mesh proposal reject p12
 [--reason R]`. There is no `--yes`: the confirm always asks you in a terminal.
 
-**Limits and expiry.** At most 10 proposals are open, at most 20 are made in an hour, and at most 5
+**Limits and expiry.** At most 30 proposals are open, at most 60 are made in an hour, and at most 30
 in one turn of the aide. A proposal expires 30 minutes after the aide made it
 (`kill`: 10 minutes). A new proposal for the same target replaces an open one.
 

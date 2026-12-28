@@ -36,8 +36,8 @@ describe("RL-46 AC-22 docs", () => {
     expect(s).toMatch(/Enter|⏎/);
     expect(s).toMatch(/no `--yes`|`--yes`[^.]*(not|no)/i);
     expect(s).toContain("aide proposed <n> (T)");
-    expect(s).toMatch(/\b10\b[^.]*open/);
-    expect(s).toMatch(/\b20\b[^.]*hour/);
+    expect(s).toMatch(/\b30\b[^.]*open/);
+    expect(s).toMatch(/\b60\b[^.]*hour/);
     expect(s).toMatch(/30 minutes/);
     expect(s).toMatch(/10 minutes/);
   });

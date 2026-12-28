@@ -37,9 +37,10 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const EXPIRES_MS = 30 * MIN;
 const KILL_EXPIRES_MS = 10 * MIN;
-const OPEN_MAX = 10;
-const HOUR_MAX = 20;
-const TURN_MAX = 5;
+/** REQ-PR-8. One turn may propose a `say` to every session, so a turn has room for 30. */
+const OPEN_MAX = 30;
+const HOUR_MAX = 60;
+const TURN_MAX = 30;
 const CHECK_MS = 5_000;
 const HOLD_MS = 60_000;
 const LIST_ALL = 50;

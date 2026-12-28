@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { plainText, VtScreen } from "../../../test/helpers/vt-screen.ts";
 import { DaemonTimeout, type DaemonClient } from "../client.ts";
 import type { Session } from "../../protocol/index.ts";
+import { aideLayout } from "./render.ts";
 import { runTui } from "./tui.ts";
 
 const NOW = Date.now();
@@ -402,4 +403,22 @@ describe("RL-46 AC-6 REQ-TP-4 the notice (needs RL-45)", () => {
     await stop();
     expect(text).toContain("aide proposed 2 (T)");
   }, 20_000);
+});
+
+describe("the panel with more proposals than rows", () => {
+  const open = Array.from({ length: 30 }, (_, i) => proposal({ id: i + 1, line: `Say to s${i + 1}` })) as never[];
+  const at = (cursor: number, height: number) =>
+    aideLayout({ width: 100, height, header: "mesh", now: NOW, color: false, turns: [], cursor, scroll: 0, proposals: open }).lines;
+
+  it("shows the selected proposal at every cursor position", () => {
+    for (const height of [12, 24, 40]) {
+      for (let c = 1; c <= 30; c++) {
+        const lines = at(c, height);
+        expect(lines).toHaveLength(height);
+        expect(lines.filter((l) => l.startsWith("› ")), `height ${height}, cursor ${c}`).toEqual([expect.stringContaining(`› p${c} `)]);
+      }
+    }
+    expect(at(30, 24).join("\n")).toMatch(/PROPOSALS \(30\) · \d+ to 30 shown/);
+    expect(at(1, 60).join("\n")).not.toContain("shown");
+  });
 });

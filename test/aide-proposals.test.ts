@@ -432,48 +432,51 @@ describe("RL-46 AC-3 refused targets", { timeout: 120_000 }, () => {
 // ---------------------------------------------------------------------------------------------
 
 describe("RL-46 AC-8 limits, duplicates and expiry", { timeout: 120_000 }, () => {
-  it("test_AC8_ten_open", async () => {
+  it("test_AC8_thirty_open", async () => {
     x = await Pr.start();
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 30; i++) {
       await x.session(3100 + i, `s${i}`);
-      if (i % 5 === 0) await x.newTurn();
+      if (i % 15 === 0) await x.newTurn();
       await x.proposeOk("label", { session: `s${i}`, labels: ["a"] });
     }
-    await x.session(3110, "s10");
+    await x.session(3130, "s30");
     await x.newTurn();
-    const r = await x.propose("label", { session: "s10", labels: ["a"] });
-    expect([r.isError, r.text]).toEqual([true, "proposal-limit: 10 proposals are open; your person must decide some first"]);
-    expect(await x.list("open")).toHaveLength(10);
+    const r = await x.propose("label", { session: "s30", labels: ["a"] });
+    expect([r.isError, r.text]).toEqual([true, "proposal-limit: 30 proposals are open; your person must decide some first"]);
+    expect(await x.list("open")).toHaveLength(30);
   });
 
-  it("test_AC8_twenty_in_an_hour", async () => {
+  it("test_AC8_sixty_in_an_hour", async () => {
     x = await Pr.start();
-    for (let i = 0; i < 20; i++) await x.session(3100 + i, `s${i}`);
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 60; i++) await x.session(3100 + i, `s${i}`);
+    for (let i = 0; i < 60; i++) {
       if (i % 5 === 0) await x.newTurn();
       const id = await x.proposeOk("label", { session: `s${i}`, labels: ["a"] });
-      // Most are rejected, so the open limit is not what refuses the twenty-first.
+      // Most are rejected, so the open limit is not what refuses the next one.
       if (i % 4 !== 3) expect((await x.decide(id, "reject")).status).toBe(200);
-      x.w.clock += MIN;
+      x.w.clock += MIN / 2;
     }
     await x.newTurn();
     const r = await x.propose("autopilot", { session: "s0", level: "off" });
-    expect([r.isError, r.text]).toEqual([true, "proposal-limit: 20 proposals in the last hour"]);
+    expect([r.isError, r.text]).toEqual([true, "proposal-limit: 60 proposals in the last hour"]);
     // An hour after the first, the window has room again.
-    x.w.clock += 41 * MIN;
+    x.w.clock += 31 * MIN;
     await x.newTurn();
     await x.proposeOk("autopilot", { session: "s0", level: "off" });
   });
 
-  it("test_AC8_five_in_one_turn", async () => {
+  it("test_AC8_thirty_in_one_turn", async () => {
     x = await Pr.start();
-    for (let i = 0; i < 6; i++) await x.session(3100 + i, `s${i}`);
+    for (let i = 0; i < 31; i++) await x.session(3100 + i, `s${i}`);
     await x.newTurn();
-    for (let i = 0; i < 5; i++) await x.proposeOk("label", { session: `s${i}`, labels: ["a"] });
-    const r = await x.propose("label", { session: "s5", labels: ["a"] });
-    expect([r.isError, r.text]).toEqual([true, "proposal-limit: 5 proposals in this turn"]);
+    let id = 0;
+    for (let i = 0; i < 30; i++) id = await x.proposeOk("label", { session: `s${i}`, labels: ["a"] });
+    // One is rejected, so the open limit is not what refuses the next one.
+    expect((await x.decide(id, "reject")).status).toBe(200);
+    const r = await x.propose("label", { session: "s30", labels: ["a"] });
+    expect([r.isError, r.text]).toEqual([true, "proposal-limit: 30 proposals in this turn"]);
     await x.newTurn();
-    await x.proposeOk("label", { session: "s5", labels: ["a"] });
+    await x.proposeOk("label", { session: "s30", labels: ["a"] });
   });
 
   it("test_AC8_duplicate_by_name_and_by_sid", async () => {

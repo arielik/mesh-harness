@@ -1535,6 +1535,9 @@ function stateLines(v: AideFrame, prefix: string): string[] {
   return [`${prefix}${aideStateBase(v.aide, v.notes)}`, `  ${digests}`];
 }
 
+/** The lines kept for the turn text when the proposals do not all fit. */
+const PROPOSAL_TURN_LINES = 4;
+
 /** REQ-TU-3: the panel's lines and the largest scroll the turn text allows. */
 export function aideLayout(v: AideFrame): { lines: string[]; maxScroll: number } {
   const paint = (code: string, t: string) => (v.color ? `${code}${t}${C.reset}` : t);
@@ -1546,14 +1549,19 @@ export function aideLayout(v: AideFrame): { lines: string[]; maxScroll: number }
     head.push(`PENDING INSTRUCTIONS (${pending.length})`);
     pending.forEach((e, i) => head.push(cut(`${sel(i + 1)}i${e.id} ${e.op === "forget" ? `forget i${e.target ?? "?"}` : "instruct"} ${cleanLine(e.text)}`)));
   }
-  const proposals = v.proposals ?? [];
-  if (proposals.length) {
-    head.push(`PROPOSALS (${proposals.length})`);
-    proposals.forEach((p, i) => head.push(proposalRow(p, sel(pending.length + 1 + i), v.width)));
-  }
-  head.push("TURNS");
   const confirm = v.proposalConfirm ? [...v.proposalConfirm] : v.confirm ? confirmLines(v.confirm, v.width, v.confirmId, v.height) : undefined;
   const footer = [...noticeLines(v), ...(v.status ? [cut(v.status)] : []), ...(confirm ? confirm.map((l) => paint(C.bold, l)) : [paint(C.dim, cut(AIDE_FOOTER))])];
+  const proposals = v.proposals ?? [];
+  if (proposals.length) {
+    // A list that does not fit shows the rows around the cursor, so the selected one is always on screen.
+    const fit = Math.max(1, v.height - footer.length - head.length - 2);
+    const rows = proposals.length <= fit ? proposals.length : Math.max(1, fit - PROPOSAL_TURN_LINES);
+    const at = Math.max(0, v.cursor - pending.length - 1);
+    const first = Math.min(Math.max(0, at - rows + 1), proposals.length - rows);
+    head.push(cut(`PROPOSALS (${proposals.length})${rows < proposals.length ? ` · ${first + 1} to ${first + rows} shown` : ""}`));
+    proposals.slice(first, first + rows).forEach((p, i) => head.push(proposalRow(p, sel(pending.length + 1 + first + i), v.width)));
+  }
+  head.push("TURNS");
   const room = Math.max(0, v.height - footer.length - head.length);
   const body = turnLines(v.turns, v.width, v.now);
   const maxScroll = Math.max(0, body.length - room);
