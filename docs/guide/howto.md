@@ -129,6 +129,8 @@ The hint line drops the keys that do not fit, never `? keys` and `q quit`.
   turns that ended before count as read.
 
 - **⏎** jumps to the session's tmux pane. Inside tmux, `prefix + m` brings you back to the list.
+  A Claude in a `sudo -i` or `su -` shell reports no pane, because that shell drops `TMUX`; the jump then
+  finds the pane from Claude's parent processes. mesh still does not type into such a session (paste, restart).
   A headless run of this machine has no pane: ⏎ opens its read-only watch view (`q` goes back;
   `mesh watch <step>` from a shell, see [watch a headless run](concepts.md#watch-a-headless-run)).
 - **`prefix + J`** (or `mesh jump --next` from a shell) goes to the pane of the next session that

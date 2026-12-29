@@ -12,7 +12,7 @@ import type { Attention, Session } from "../protocol/index.ts";
 import type { DaemonClient } from "./client.ts";
 import { type CliEnv, parseArgs } from "./cli-env.ts";
 import { attachCommand } from "../claude/background.ts";
-import { jump, type AttachDeps } from "./jump-pane.ts";
+import { jump, withPanes, type AttachDeps } from "./jump-pane.ts";
 import { cleanLine, whoOf } from "./tui/text.ts";
 
 export const JUMP_USAGE = "usage: mesh jump <session> | mesh jump --next [--from PANE] [--client NAME]";
@@ -88,7 +88,8 @@ export async function jumpNext(c: CliEnv, args: readonly string[], deps: JumpNex
     return say(false, `could not read the sessions: ${e instanceof Error ? e.message : String(e)}`);
   }
   // Only sessions on this tmux server (or of unknown server) can be jumped to from here.
-  const reachable = sessions.filter((s) => s.state !== "ended" && !(server?.socketPath && s.tmuxSocket && s.tmuxSocket !== server.socketPath));
+  const onServer = sessions.filter((s) => s.state !== "ended" && !(server?.socketPath && s.tmuxSocket && s.tmuxSocket !== server.socketPath));
+  const reachable = server ? await withPanes(onServer, t) : onServer;
   // RL-59 T2: the unread tier comes from the seen file; until the TUI set its baseline in it (no file,
   // or one only `mesh jump` wrote, RL-59 F1 N6) it is left out, so old stops do not all count as unread.
   const stateDir = deps.stateDir ?? (c.paths as { stateDir?: string } | undefined)?.stateDir;

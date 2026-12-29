@@ -18,6 +18,7 @@ export {
   paneCurrentCommand,
   paneExists,
   panePid,
+  panesByPid,
   paneSocket,
   paneState,
   paneText,

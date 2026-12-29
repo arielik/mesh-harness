@@ -3,7 +3,8 @@
 
 import { spawn } from "node:child_process";
 import { attachCommand } from "../claude/background.ts";
-import { jumpToPane, serverFromEnv, type Runner } from "../mux/index.ts";
+import { ancestors, type AncestryDeps } from "../claude/proc-ancestry.ts";
+import { jumpToPane, panesByPid, serverFromEnv, type Runner, type TmuxOpts } from "../mux/index.ts";
 import type { Session } from "../protocol/index.ts";
 import { cleanLine } from "./tui/text.ts";
 
@@ -55,10 +56,31 @@ export interface AttachDeps {
 }
 
 /**
+ * The sessions, with the pane of each live interactive one that reported none, when a parent process of
+ * its Claude is a pane's own process on this tmux server. A shell started with `sudo -i` or `su -` in a
+ * pane drops TMUX and TMUX_PANE, so the hooks of a Claude in it report no pane. For a jump only: the pane
+ * is not stored, because a restart or a paste must not type into a pane that only the parents point to.
+ */
+export async function withPanes(sessions: readonly Session[], o: TmuxOpts, deps: AncestryDeps = {}): Promise<Session[]> {
+  const lost = (s: Session) => !s.pane && s.pid !== undefined && s.kind === "interactive" && s.state !== "ended" && !s.suspended;
+  if (!sessions.some(lost)) return [...sessions];
+  const panes = await panesByPid(o);
+  if (panes.size === 0) return [...sessions];
+  return Promise.all(
+    sessions.map(async (s) => {
+      if (!lost(s)) return s;
+      const pid = s.pid as number;
+      const owner = [pid, ...(await ancestors(pid, deps))].find((p) => panes.has(p));
+      return owner === undefined ? s : { ...s, pane: panes.get(owner) as string, ...(o.socketPath ? { tmuxSocket: o.socketPath } : {}) };
+    }),
+  );
+}
+
+/**
  * Bring a session to the front: switch tmux to its pane, or attach a background session. `runner`:
  * the tmux runner (tests; RL-49 REQ-TS-6).
  */
-export async function jump(s: Session, env: Record<string, string | undefined>, beforeAttach?: () => void, afterAttach?: () => void, runner?: Runner, attach: AttachDeps = {}): Promise<JumpResult> {
+export async function jump(s: Session, env: Record<string, string | undefined>, beforeAttach?: () => void, afterAttach?: () => void, runner?: Runner, attach: AttachDeps = {}, ancestry: AncestryDeps = {}): Promise<JumpResult> {
   if (s.kind === "background" && s.bgId) {
     beforeAttach?.();
     const [cmd, ...args] = attachCommand(s.bgId);
@@ -75,8 +97,9 @@ export async function jump(s: Session, env: Record<string, string | undefined>, 
   }
   // RL-37: the pane of a suspended session shows the program in the shell's foreground now.
   if (s.suspended && s.state !== "ended") return { ok: false, message: suspendedText(s) };
-  if (!s.pane) return { ok: false, message: "this session isn't in tmux; switch to its terminal yourself" };
   const mine = serverFromEnv(env.TMUX);
+  if (!s.pane && mine) s = (await withPanes([s], { ...mine, ...(runner ? { runner } : {}) }, ancestry))[0] ?? s;
+  if (!s.pane) return { ok: false, message: "this session isn't in tmux; switch to its terminal yourself" };
   if (!mine) {
     const server = s.tmuxSocket ? `-S ${s.tmuxSocket} ` : "";
     return { ok: false, message: `not inside tmux; run: tmux ${server}attach \\; switch-client -t ${s.pane}` };

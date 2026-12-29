@@ -246,6 +246,18 @@ export async function panePid(pane: string, o: TmuxOpts = {}): Promise<number | 
   return Number.isInteger(n) && n > 0 ? n : undefined;
 }
 
+/** The pane of each pane process on the server (`list-panes -a`): `#{pane_pid}` → pane id. Empty on a tmux error. */
+export async function panesByPid(o: TmuxOpts = {}): Promise<Map<number, string>> {
+  const r = await tmux(o, ["list-panes", "-a", "-F", "#{pane_pid} #{pane_id}"]);
+  const out = new Map<number, string>();
+  if (r.code !== 0) return out;
+  for (const line of r.stdout.split("\n")) {
+    const m = /^(\d+) (%\d+)\s*$/.exec(line);
+    if (m) out.set(Number(m[1]), m[2] as string);
+  }
+  return out;
+}
+
 /** RL-57: the name of the pane's foreground program (`#{pane_current_command}`, e.g. `bash`), or undefined. */
 export async function paneCurrentCommand(pane: string, o: TmuxOpts = {}): Promise<string | undefined> {
   return paneFormat(pane, "#{pane_current_command}", o);
