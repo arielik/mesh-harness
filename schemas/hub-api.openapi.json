@@ -1145,6 +1145,9 @@
                         },
                         "ctxPath": {
                           "type": "string"
+                        },
+                        "modelAt": {
+                          "type": "number"
                         }
                       },
                       "required": [

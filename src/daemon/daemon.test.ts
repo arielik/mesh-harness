@@ -424,6 +424,21 @@ describe("sessions that started before mesh setup", () => {
     expect((await sessions())[0]).toMatchObject({ ctxTokens: 92_500, ctxPath: path });
   });
 
+  it("shows the model of the last call after a /model switch", async () => {
+    await post("session-start", { ...fixture("interactive.SessionStart.startup"), model: "claude-sonnet-5-5" });
+    const path = (await sessions())[0].transcriptPath as string;
+    const msg = (model: string, at: number) => JSON.stringify({ type: "assistant", timestamp: new Date(at).toISOString(), message: { model, usage: { input_tokens: 1000 } } });
+    // Written before the SessionStart (a resume): the hook's model stays.
+    f.tails = { [path]: `${msg("claude-haiku-5-5", f.now - 60_000)}\n` };
+    f.mtimes[path] = f.now - 60_000;
+    daemon.checkTranscripts();
+    expect((await sessions())[0].model).toBe("claude-sonnet-5-5");
+    f.tails[path] = `${msg("claude-opus-5-6", f.now + 1000)}\n`;
+    f.mtimes[path] = f.now + 1000;
+    daemon.checkTranscripts();
+    expect((await sessions())[0].model).toBe("claude-opus-5-6");
+  });
+
   it("RL-62 REQ-62-30: keeps CTX past 300 non-message lines, resets it on /clear (a new transcript)", async () => {
     await post("session-start", fixture("interactive.SessionStart.startup"));
     const sid = (await sessions())[0].sid;

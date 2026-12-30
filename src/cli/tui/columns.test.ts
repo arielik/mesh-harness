@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Session } from "../../protocol/index.ts";
-import { cell, COLUMN_KEYS, COLUMNS, rcCell, textWidth, DEFAULT_COLUMNS, DEFAULT_COLUMNS_0182, fitColumns, HIDE_EMPTY_MS, loadColumns, openPicker, parseColumns, pickerColumns, pickerKey, saveColumns, shownColumns, tokens, tuiConfigPath, type ColumnKey, type EmptyMemo } from "./columns.ts";
+import { cell, COLUMN_KEYS, COLUMNS, rcCell, textWidth, DEFAULT_COLUMNS, DEFAULT_COLUMNS_0182, DEFAULT_COLUMNS_01102, fitColumns, HIDE_EMPTY_MS, loadColumns, openPicker, parseColumns, pickerColumns, pickerKey, saveColumns, shownColumns, tokens, tuiConfigPath, type ColumnKey, type EmptyMemo } from "./columns.ts";
 import { render, table } from "./render.ts";
 
 const NOW = 10_000_000;
@@ -32,7 +32,7 @@ afterEach(() => {
 
 describe("columns", () => {
   it("defaults to name, repo, status, ctx, claude, sub, age", () => {
-    expect(DEFAULT_COLUMNS).toStrictEqual(["name", "repo", "status", "ctx", "claude", "sub", "age"]);
+    expect(DEFAULT_COLUMNS).toStrictEqual(["name", "repo", "status", "ctx", "model", "claude", "sub", "age"]);
   });
 
   it("shows Remote Control as on, off or unknown", () => {
@@ -79,8 +79,8 @@ describe("columns", () => {
 
   it("renders a row of fixed-width cells with a header", () => {
     const lines = render({ sessions: [s({ name: "planner", ctxTokens: 92_400, model: "claude-opus-5-5", claudeVersion: "2.1.352", claudeOutdated: true })], messages: [], now: NOW, width: 100, height: 10, header: "H", color: false });
-    expect(lines[2]).toBe("    NAME        REPO              STATUS                                        CTX  CLAUDE      AGE");
-    expect(lines[4]).toBe("  ○ planner     sdn-architectur…  done: Docs updated.                           46%  2.1.352↑     1m");
+    expect(lines[2]).toBe("    NAME        REPO              STATUS                            CTX  MODEL       CLAUDE      AGE");
+    expect(lines[4]).toBe("  ○ planner     sdn-architectur…  done: Docs updated.               46%  opus-5-5    2.1.352↑     1m");
   });
 
   it("shows the session label in NAME when REPO is hidden, and keeps hidden marks in STATUS", () => {
@@ -94,7 +94,12 @@ describe("columns", () => {
       color: false,
       columns: ["name", "model", "status", "age"],
     });
-    expect(lines[4]).toBe("  ○ sdn-archi…  —               chain [docs] done: Docs updated.              1m");
+    expect(lines[4]).toBe("  ○ sdn-archi…  —           chain [docs] done: Docs updated.                  1m");
+  });
+
+  it("MODEL drops the claude- prefix and a date suffix", () => {
+    const m = (model?: string) => COLUMNS.model.cell(s({ model }), { now: NOW, pending: 0, detail: "" });
+    expect([m("claude-opus-5-6"), m("claude-haiku-4-5-20251001"), m()]).toStrictEqual(["opus-5-6", "haiku-4-5", "—"]);
   });
 
   it("prints a plain table for mesh ls --columns", () => {
@@ -179,6 +184,9 @@ describe("RL-62 SUB column (REQ-62-27)", () => {
     const d = mkdtempSync(join(tmpdir(), "mesh-cols-"));
     dirs.push(d);
     writeFileSync(tuiConfigPath(d), JSON.stringify({ columns: [...DEFAULT_COLUMNS_0182], other: 1 }));
+    expect(loadColumns(d)).toStrictEqual([...DEFAULT_COLUMNS]);
+    // So does the default before MODEL joined it.
+    writeFileSync(tuiConfigPath(d), JSON.stringify({ columns: [...DEFAULT_COLUMNS_01102] }));
     expect(loadColumns(d)).toStrictEqual([...DEFAULT_COLUMNS]);
     // Any other saved list stays as it is.
     writeFileSync(tuiConfigPath(d), JSON.stringify({ columns: ["name", "repo", "status", "ctx", "age"] }));

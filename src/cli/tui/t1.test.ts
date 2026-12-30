@@ -423,7 +423,7 @@ describe("RL-59 T1 settings", () => {
     const p = { cursor: 0 };
     const lines = renderSettings(p, DEFAULT_SETTINGS, { width: 100, height: 20, header: "mesh", color: false, layoutNote: "note" });
     expect(lines).toHaveLength(20);
-    expect(lines.join("\n")).toMatch(/› Columns +name,repo,status,ctx,claude,sub/);
+    expect(lines.join("\n")).toMatch(/› Columns +name,repo,status,ctx,model,clau/);
     // RL-62 REQ-62-36: Preview (off), Debriefs (pane), Sub-sessions (open).
     expect(lines.join("\n")).toMatch(/ {2}Preview +off /);
     expect(lines.join("\n")).toMatch(/ {2}Debriefs +pane /);

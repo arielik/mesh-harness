@@ -68,7 +68,8 @@ one) as a percent of its context window (0.1.80 and later; yellow from 70 %, red
 window is the `Ctx size` setting (0.1.90 and later; 500k by default), or 1M once the session has gone
 past it; `auto` gives the rule of 0.1.80: 200k, or 1M past 200k. Set the window of one model in
 `~/.config/mesh/tui.json` (`"ctxWindow": { "claude-opus-4-7": 1000000 }`), which wins over
-`Ctx size`, or show tokens with the `ctx` setting. STEP (not shown by default) is the mesh step the session holds,
+`Ctx size`, or show tokens with the `ctx` setting. MODEL is the model of the session's last call (`opus-5-6`), so it
+follows a `/model` switch after the next answer (within about 30 s). STEP (not shown by default) is the mesh step the session holds,
 `—` for a session that holds none. When the terminal is narrow, columns drop from the right; NAME,
 STATUS and AGE stay. When the list is taller than the window it scrolls with the cursor; `↑ N more
 lines` and `↓ N more lines` say what is out of view. The cursor row is marked `›` and tinted.
@@ -240,7 +241,8 @@ mesh autopilot payments-api chain
 The columns: `name`, `repo`, `dir` (the folder, cut at the start), `step`, `labels`, `status`, `ctx`,
 `age`, `model`, `effort`, `mode` (permission mode), `turns`, `prompts` (prompts you typed), `up`
 (time since it started), `instate` (time in its current state), `auto`, `msg` (messages that wait),
-`shells`, `kind`, `agent`, `claude`, `rc`, `pid` and `sid`. The default is `name,repo,status,ctx,claude,age`.
+`shells`, `kind`, `agent`, `claude`, `rc`, `pid` and `sid`. The default is
+`name,repo,status,ctx,model,claude,sub,age` (`sub` shows only while a session has running child sessions).
 `--columns` wins over the saved choice. What a hidden column would show (a waiting message,
 autopilot `chain`, `bg`, labels) goes at the start of STATUS.
 

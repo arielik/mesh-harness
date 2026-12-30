@@ -223,6 +223,8 @@ export const Session = z.object({
    * `transcriptPath` equals it. Local to the daemon.
    */
   ctxPath: z.string().optional(),
+  /** When a hook last named `model`; an older transcript message does not replace it. Local to the daemon. */
+  modelAt: z.number().optional(),
 });
 export type Session = z.infer<typeof Session>;
 

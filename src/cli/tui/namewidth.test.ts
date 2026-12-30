@@ -135,11 +135,11 @@ describe("RL-59 NAME width", () => {
   });
 
   it("test_RL59_name_width_detail_list_at_200_columns", () => {
-    // Detail at 200 columns: the list is 119 columns wide (80 for the panel), so STATUS has 61 and NAME grows by 1.
+    // Detail at 200 columns: the list is 119 columns wide (80 for the panel), so STATUS has less than 60 and NAME stays 10.
     const d = composeLayout({ view: view(200, [LONG, "docs"], { forYou, selected: "s002" }), layout: "detail", forYou });
     const list = d.regions.find((r) => r.name === "list")?.lines ?? [];
     const head = headerOf(list);
-    expect(head.indexOf("REPO")).toBe(INDENT + 11 + 2);
+    expect(head.indexOf("REPO")).toBe(INDENT + 10 + 2);
     expect((list.find((l) => l.includes("G14")) ?? "").indexOf("plan v2")).toBe(INDENT + 8 + 2);
   });
 });

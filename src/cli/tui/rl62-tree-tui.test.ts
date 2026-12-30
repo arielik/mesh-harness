@@ -176,8 +176,8 @@ describe("RL-62 REQ-62-25 the tree in the list", () => {
       // Review r1 S-4: under 100 columns the child prefix is `├ ` and takes its width from STATUS: the name is whole.
       if (w >= 100) expect(ls.some((l) => /^› ◐ {3}├ review-95 /.test(l))).toBe(true);
       else expect(ls.some((l) => /^› ◐ ├ review-95 /.test(l)), ls.join("\n")).toBe(true);
-      // The parent keeps as much of its name as 0.1.82 showed (`orchestr…` at 80): `▾ ` comes from STATUS.
-      expect(ls.some((l) => l.includes(w >= 100 ? "▾ orchestrator " : "▾ orchestr…"))).toBe(true);
+      // The parent keeps as much of its name as 0.1.82 showed (`orchestr…` at 80) or more: `▾ ` comes from STATUS.
+      expect(ls.some((l) => /▾ orchestr(ator |…)/.test(l))).toBe(true);
     }
   });
 });

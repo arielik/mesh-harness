@@ -192,7 +192,10 @@ export function applyHook(sessions: Session[], ev: HookEvent, ctx: Ctx): Result 
   // (`/clear` writes a new file) or a SessionStart after `/clear` starts again at "—".
   if (s.ctxPath !== undefined && s.transcriptPath !== undefined && s.transcriptPath !== s.ctxPath) clearCtx(s);
   if (ev.kind === "SessionStart" && ev.source === "clear") clearCtx(s);
-  if (ev.model !== undefined) s.model = ev.model;
+  if (ev.model !== undefined) {
+    s.model = ev.model;
+    s.modelAt = ev.at;
+  }
   if (ev.effort !== undefined) s.effort = ev.effort;
   if (ev.permissionMode !== undefined) s.permissionMode = ev.permissionMode;
   if (ev.autopilot !== undefined && s.autopilot === undefined) s.autopilot = ev.autopilot;
@@ -515,9 +518,11 @@ function clearCtx(s: Session): void {
  * read it (`ctx`), the context the session uses now (`ctxTokens`, from the transcript's end, with
  * `ctxPath`, the transcript it came from). RL-62 REQ-62-30: a read that found no usage record keeps
  * the last value while `ctx.path` is still `ctxPath` (a long run of non-message records); from
- * another path (a new transcript after `/clear`) it removes it.
+ * another path (a new transcript after `/clear`) it removes it. `ctx.model`, the model of that last
+ * call, replaces `model` (a `/model` switch sends no hook), unless a hook named a model after it
+ * (a resume with another model). A hook's `[1m]` suffix, which transcripts leave out, stays.
  */
-export function applyTranscriptMtime(sessions: Session[], sid: string, mtime: number, ctx?: { tokens: number | undefined; path?: string | undefined }): Result {
+export function applyTranscriptMtime(sessions: Session[], sid: string, mtime: number, ctx?: { tokens: number | undefined; path?: string | undefined; model?: string | undefined; at?: number | undefined }): Result {
   const i = sessions.findIndex((s) => s.sid === sid);
   const cur = sessions[i];
   if (i < 0 || !cur) return { sessions, changed: [] };
@@ -528,8 +533,10 @@ export function applyTranscriptMtime(sessions: Session[], sid: string, mtime: nu
       if (ctx.path !== undefined) s.ctxPath = ctx.path;
       else delete s.ctxPath;
     } else if (ctx.path === undefined || s.ctxPath !== ctx.path) clearCtx(s);
+    const older = s.modelAt !== undefined && (ctx.at === undefined || ctx.at < s.modelAt);
+    if (ctx.model !== undefined && !older && ctx.model !== s.model?.replace(/\[[^\]]*\]$/, "")) s.model = ctx.model;
   }
-  if (s.transcriptMtime === cur.transcriptMtime && s.ctxTokens === cur.ctxTokens && s.ctxPath === cur.ctxPath) return { sessions, changed: [] };
+  if (s.model === cur.model && s.transcriptMtime === cur.transcriptMtime && s.ctxTokens === cur.ctxTokens && s.ctxPath === cur.ctxPath) return { sessions, changed: [] };
   return { sessions: put(sessions, s, i), changed: [sid] };
 }
 

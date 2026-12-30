@@ -2893,7 +2893,7 @@ export class Daemon {
     }
   }
 
-  /** Sessions whose transcript end this daemon read at least once (the CTX column). */
+  /** Sessions whose transcript end this daemon read at least once (the CTX and MODEL columns). */
   private readonly ctxTried = new Set<string>();
 
   checkTranscripts(): void {
@@ -2905,8 +2905,8 @@ export class Daemon {
       if (!path) continue;
       const m = this.deps.mtime(path);
       if (m === undefined) continue;
-      // The CTX column: read the transcript's end when it changed, and once per session after a start.
-      const read = m !== s.transcriptMtime || (s.ctxTokens === undefined && !this.ctxTried.has(s.sid));
+      // The CTX and MODEL columns: read the transcript's end when it changed, and once per session after a start.
+      const read = m !== s.transcriptMtime || !this.ctxTried.has(s.sid);
       if (read) this.ctxTried.add(s.sid);
       const tail = this.deps.tail;
       // RL-62 REQ-62-30: a value read from this transcript stays when its end has no usage record
@@ -2914,7 +2914,7 @@ export class Daemon {
       // value (a start, a new transcript) read back up to 4 MB. Once per mtime.
       const kept = s.ctxTokens !== undefined && s.ctxPath === path;
       const ctx = read && tail ? readContextTokens(path, tail, kept ? CTX_READ_WINDOWS.slice(0, 2) : CTX_READ_WINDOWS) : undefined;
-      this.commit(applyTranscriptMtime(this.sessions, s.sid, m, ctx?.read ? { tokens: ctx.tokens, path } : undefined));
+      this.commit(applyTranscriptMtime(this.sessions, s.sid, m, ctx?.read ? { tokens: ctx.tokens, path, model: ctx.model, at: ctx.at } : undefined));
     }
   }
 

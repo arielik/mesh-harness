@@ -295,6 +295,27 @@ describe("RL-62 REQ-62-30: CTX per transcript", () => {
   });
 });
 
+describe("the model of the last call", () => {
+  const T1 = "/h/.claude/projects/-work-repo/c1.jsonl";
+  const read = (sessions: Session[], model: string, at: number) => applyTranscriptMtime(sessions, "sid-1", at, { tokens: 1000, path: T1, model, at });
+
+  it("follows a /model switch, which sends no hook", () => {
+    const sessions = run([hook("SessionStart", 10, { transcriptPath: T1, model: "claude-sonnet-5-5" })]);
+    expect(only(read(sessions, "claude-opus-5-6", 20).sessions).model).toBe("claude-opus-5-6");
+  });
+
+  it("does not take back the model from before a resume", () => {
+    const sessions = run([hook("SessionStart", 30, { source: "resume", transcriptPath: T1, model: "claude-opus-5-6" })]);
+    expect(only(read(sessions, "claude-sonnet-5-5", 20).sessions).model).toBe("claude-opus-5-6");
+  });
+
+  it("keeps the [1m] suffix of the same model", () => {
+    const sessions = run([hook("SessionStart", 10, { transcriptPath: T1, model: "claude-opus-5-6[1m]" })]);
+    expect(only(read(sessions, "claude-opus-5-6", 20).sessions).model).toBe("claude-opus-5-6[1m]");
+    expect(only(read(sessions, "claude-sonnet-5-5", 20).sessions).model).toBe("claude-sonnet-5-5");
+  });
+});
+
 describe("running shells", () => {
   it("a turn that ends with a command still running stays working", () => {
     const s = only(run([hook("UserPromptSubmit", 1), hook("Stop", 2, { shells: 1, lastAssistantMessage: "Build started." })]));

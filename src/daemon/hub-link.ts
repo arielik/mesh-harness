@@ -123,7 +123,7 @@ export function syncedSessions(all: readonly Session[], share: ShareLevel): Sess
   // Task subagents and the CTX path stay on the machine (plan §6).
   const steps = all
     .filter((s) => s.step !== undefined)
-    .map(({ stateTime: _local, claudeVersion: _v, claudeOutdated: _o, remoteControl: _rc, parent: _p, parentVia: _pv, subagents: _sa, lineageHints: _lh, ctxPath: _cp, ...s }) => s);
+    .map(({ stateTime: _local, claudeVersion: _v, claudeOutdated: _o, remoteControl: _rc, parent: _p, parentVia: _pv, subagents: _sa, lineageHints: _lh, ctxPath: _cp, modelAt: _ma, ...s }) => s);
   if (share === "steps") return steps.slice(0, SYNC_SESSIONS_MAX);
   const rest = all
     .filter((s) => s.step === undefined)

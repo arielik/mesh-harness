@@ -859,8 +859,9 @@ describe("RL-45 AC-25 the hub API document gains only Session.role", () => {
       expect(role?.enum).toEqual(["aide"]);
       expect((s.required as string[] | undefined) ?? []).not.toContain("role");
       delete (s.properties as Record<string, unknown>).role;
-      // RL-62 WP-P adds the optional, daemon-local `parent`, `parentVia`, `subagents`, `lineageHints` and `ctxPath`.
-      for (const k of ["parent", "parentVia", "subagents", "lineageHints", "ctxPath"]) {
+      // RL-62 WP-P adds the optional, daemon-local `parent`, `parentVia`, `subagents`, `lineageHints` and `ctxPath`;
+      // the MODEL column adds the daemon-local `modelAt`.
+      for (const k of ["parent", "parentVia", "subagents", "lineageHints", "ctxPath", "modelAt"]) {
         expect((s.properties as Record<string, unknown>)[k], `Session.${k}`).toBeDefined();
         expect((s.required as string[] | undefined) ?? []).not.toContain(k);
         delete (s.properties as Record<string, unknown>)[k];

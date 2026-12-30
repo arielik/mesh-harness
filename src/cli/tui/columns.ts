@@ -38,7 +38,10 @@ export const COLUMN_KEYS = [
 export type ColumnKey = (typeof COLUMN_KEYS)[number];
 
 /** The columns of a plain `mesh` (RL-62: SUB before AGE; it hides itself while no row has a value). */
-export const DEFAULT_COLUMNS: readonly ColumnKey[] = ["name", "repo", "status", "ctx", "claude", "sub", "age"];
+export const DEFAULT_COLUMNS: readonly ColumnKey[] = ["name", "repo", "status", "ctx", "model", "claude", "sub", "age"];
+
+/** The default before MODEL joined it (0.1.83 to 0.1.102); a saved list equal to it is upgraded too. */
+export const DEFAULT_COLUMNS_01102: readonly ColumnKey[] = ["name", "repo", "status", "ctx", "claude", "sub", "age"];
 
 /** RL-62 REQ-62-27: the 0.1.82 default; a saved list equal to it is upgraded to DEFAULT_COLUMNS. */
 export const DEFAULT_COLUMNS_0182: readonly ColumnKey[] = ["name", "repo", "status", "ctx", "claude", "age"];
@@ -126,7 +129,7 @@ export const COLUMNS: Readonly<Record<ColumnKey, Column>> = {
     cell: (s, c) => (c.ctx === "percent" ? percentCell(ctxPercent(s, c.ctxWindow)) : tokens(s.ctxTokens)),
   },
   age: { key: "age", header: "AGE", width: 4, right: true, about: "time since its last activity", cell: () => "" },
-  model: { key: "model", header: "MODEL", width: 14, about: "the model", cell: (s) => (s.model ? s.model.replace(/^claude-/, "") : "—") },
+  model: { key: "model", header: "MODEL", width: 10, about: "the model of its last call", cell: (s) => (s.model ? s.model.replace(/^claude-/, "").replace(/-\d{8}$/, "") : "—") },
   effort: { key: "effort", header: "EFFORT", width: 6, about: "the effort of its last turn", cell: (s) => s.effort ?? "—" },
   mode: { key: "mode", header: "MODE", width: 10, about: "the permission mode", cell: (s) => s.permissionMode ?? "—" },
   turns: { key: "turns", header: "TURNS", width: 5, right: true, about: "turns it ran", cell: (s) => String(s.turns) },
@@ -357,8 +360,8 @@ export function loadColumns(configDir: string): ColumnKey[] | undefined {
     const known = j.columns.filter((x: string) => (COLUMN_KEYS as readonly string[]).includes(x.trim().toLowerCase()));
     if (known.length === 0) return undefined;
     const keys = parseColumns(known.join(","));
-    // RL-62 REQ-62-27: the 0.1.82 default, saved as is, becomes today's default.
-    return keys.join(",") === DEFAULT_COLUMNS_0182.join(",") ? [...DEFAULT_COLUMNS] : keys;
+    // RL-62 REQ-62-27: an earlier default, saved as is, becomes today's default.
+    return [DEFAULT_COLUMNS_0182, DEFAULT_COLUMNS_01102].some((d) => keys.join(",") === d.join(",")) ? [...DEFAULT_COLUMNS] : keys;
   } catch {
     return undefined;
   }

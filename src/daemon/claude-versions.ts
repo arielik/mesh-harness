@@ -4,7 +4,7 @@
 import { closeSync, fstatSync, openSync, readFileSync, readlinkSync, readSync } from "node:fs";
 import { basename, join } from "node:path";
 import { claudeVersion, compareVersions, helpListsRemoteControl, type Runner } from "../claude/index.ts";
-import { contextTokens } from "../core/context-usage.ts";
+import { lastCall } from "../core/context-usage.ts";
 import type { InstalledClaude } from "../protocol/index.ts";
 
 /** D1: how much of the transcript's end is read for its last `version`. */
@@ -17,7 +17,7 @@ export const TRANSCRIPT_TAIL_BYTES = 64 * 1024;
 export const CTX_READ_WINDOWS: readonly number[] = [64 * 1024, 512 * 1024, 4 * 1024 * 1024];
 
 /**
- * RL-62 REQ-62-30: the context in use (`contextTokens`) from the end of the transcript at `path`.
+ * RL-62 REQ-62-30: the context in use and its model (`lastCall`) from the end of the transcript at `path`.
  * Reads the first window of `windows`, then each larger one while no main-chain usage record shows
  * up and the file is longer than what was read. `read: false` when the file could not be read at all.
  */
@@ -25,14 +25,14 @@ export function readContextTokens(
   path: string,
   tail: (path: string, bytes: number) => string | undefined,
   windows: readonly number[] = CTX_READ_WINDOWS,
-): { read: boolean; tokens: number | undefined } {
+): { read: boolean; tokens: number | undefined; model?: string; at?: number } {
   let read = false;
   for (const bytes of windows) {
     const text = tail(path, bytes);
     if (text === undefined) break;
     read = true;
-    const tokens = contextTokens(text);
-    if (tokens !== undefined) return { read, tokens };
+    const call = lastCall(text);
+    if (call) return { read, ...call };
     // The whole file was read (a cut first character decodes to U+FFFD and only grows the length).
     if (Buffer.byteLength(text, "utf8") < bytes) break;
   }

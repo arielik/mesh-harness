@@ -110,7 +110,7 @@ describe("RL-62 F1: FOR YOU as its own section, sticky column header", () => {
     expect(head).toBe(2);
     expect(l[head + 1]).toMatch(/^ {2}↑ \d+ more lines?$/);
     expect(l.filter((x) => x.includes("NAME") && x.includes("STATUS"))).toHaveLength(1);
-    expect(l.join("\n")).toContain("etl-backfill");
+    expect(l.join("\n")).toContain("etl-backf…");
     // Scrolled back to FOR YOU: the header is in its place again, never over FOR YOU rows.
     const back = frame(view(120, 16, { selected: "plan:G14", debriefRows: [], top: f.top }));
     expect(at(back, "NAME")).toBeGreaterThan(at(back, "G14") > -1 ? at(back, "G14") : -1);
