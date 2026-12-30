@@ -2,14 +2,14 @@
 //
 //   node scripts/release-manifest.ts <dir>
 //
-// Reads the version and engines.node from package.json, HOOKS_VERSION and the hub's schema version
-// from the source, hashes <dir>/mesh-harness-<version>.tgz (written by `pnpm pack`) and writes
+// Reads the version and engines.node from package.json, HOOKS_VERSION, MIN_HUB_VERSION and the hub's schema
+// version from the source, hashes <dir>/mesh-harness-<version>.tgz (written by `pnpm pack`) and writes
 // <dir>/mesh-harness.json. The release workflow uploads it with the package and SHA256SUMS.
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HOOKS_VERSION, RELEASE_MANIFEST_FILE, ReleaseManifest } from "../src/protocol/index.ts";
+import { HOOKS_VERSION, MIN_HUB_VERSION, RELEASE_MANIFEST_FILE, ReleaseManifest } from "../src/protocol/index.ts";
 import { HubStore } from "../src/store/hub-store.ts";
 
 interface PackageJson {
@@ -27,6 +27,7 @@ export function releaseManifest(dir: string, pkg: PackageJson, now = new Date())
     sha256,
     hooksVersion: HOOKS_VERSION,
     schema: HubStore.SCHEMA_VERSION,
+    minHub: MIN_HUB_VERSION,
     ...(pkg.engines?.node ? { engines: pkg.engines.node } : {}),
     publishedAt: now.toISOString(),
   });

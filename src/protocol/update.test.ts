@@ -43,7 +43,7 @@ describe("RL-33 AC-01 versions and the release manifest", () => {
     expect(isPrerelease("dev")).toBe(false);
 
     // The manifest: a good one parses, unknown keys are dropped.
-    expect(ReleaseManifest.parse({ ...manifest, minHub: "0.1.50", engines: "^22.13.0 || >=24" })).toStrictEqual({ ...manifest, engines: "^22.13.0 || >=24" });
+    expect(ReleaseManifest.parse({ ...manifest, minHub: "0.1.50", later: 1, engines: "^22.13.0 || >=24" })).toStrictEqual({ ...manifest, minHub: "0.1.50", engines: "^22.13.0 || >=24" });
     // Control first, then the refusals.
     expect(ReleaseManifest.safeParse(manifest).success).toBe(true);
     for (const pkg of ["../mesh-harness-0.1.52.tgz", "dir/mesh-harness-0.1.52.tgz", "https://example.com/mesh-harness-0.1.52.tgz", "mesh-harness-0.1.52.tgz?x=1", "other-0.1.52.tgz", "mesh-harness-0.1.52.tar.gz"])
@@ -76,7 +76,7 @@ describe("RL-33 AC-01 versions and the release manifest", () => {
     const schema = jsonSchemas()["release-manifest"] as { $id: string; required: string[]; properties: Record<string, unknown> };
     expect(schema.$id).toBe("https://mesh.local/schemas/release-manifest.json");
     expect(schema.required).toEqual(expect.arrayContaining(["version", "package", "sha256", "hooksVersion"]));
-    expect(Object.keys(schema.properties)).toEqual(["version", "package", "sha256", "hooksVersion", "schema", "engines", "publishedAt"]);
+    expect(Object.keys(schema.properties)).toEqual(["version", "package", "sha256", "hooksVersion", "schema", "minHub", "engines", "publishedAt"]);
     const committed = readFileSync(join(import.meta.dirname, "..", "..", "schemas", "release-manifest.json"), "utf8");
     expect(`${JSON.stringify(schema, null, 2)}\n`).toBe(committed);
   });

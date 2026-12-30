@@ -662,6 +662,18 @@ describe("upgrade engine (RL-33)", () => {
     expect(n.calls.find((c) => c.args[1] === "setup")).toBeUndefined();
   });
 
+  it("a release that names an older minHub does not wait for the hub", async () => {
+    const m = { latest: { ...manifestOf("0.1.52"), minHub: "0.1.50" } };
+    const daemon = { version: "0.1.51", mode: "team", hubUrl: "https://hub.invalid" } as const;
+    const w = world({ daemon, manifests: m, hubVersion: "0.1.50" });
+    const r = await install({}, w.deps);
+    expect(r.code, r.message).toBe(0);
+    expect(w.onDisk()).toBe("0.1.52");
+    const old = world({ daemon, manifests: m, hubVersion: "0.1.49" });
+    expect((await install({}, old.deps)).message).toBe("mesh 0.1.52 waits for your hub (0.1.49). Upgrade the hub first, or run: mesh upgrade --force");
+    expect(old.npmCalls()).toHaveLength(0);
+  });
+
   it("test_AC19_interrupts_and_recovery", async () => {
     const w = world({ daemon: { version: "0.1.51" } });
     let seen: number[] = [];

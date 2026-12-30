@@ -6,7 +6,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { HOOKS_VERSION, ReleaseManifest } from "../src/protocol/index.ts";
+import { HOOKS_VERSION, MIN_HUB_VERSION, ReleaseManifest } from "../src/protocol/index.ts";
 import { releaseManifest } from "../scripts/release-manifest.ts";
 import { addRelease, fixtureTarball, isolatedNpmEnv, NODE_BIN, serveRelease, sha256 as sha, tempDirs } from "./helpers/release-kit.ts";
 
@@ -26,7 +26,7 @@ describe("release manifest (RL-33 AC-16)", () => {
     writeFileSync(join(out, `mesh-harness-${pkg.version}.tgz`), tgz);
     execFileSync(process.execPath, [join(ROOT, "scripts", "release-manifest.ts"), out], { stdio: "pipe" });
     const m = ReleaseManifest.parse(JSON.parse(readFileSync(join(out, "mesh-harness.json"), "utf8")));
-    expect(m).toMatchObject({ version: pkg.version, package: `mesh-harness-${pkg.version}.tgz`, sha256: sha(tgz), hooksVersion: HOOKS_VERSION, engines: pkg.engines.node });
+    expect(m).toMatchObject({ version: pkg.version, package: `mesh-harness-${pkg.version}.tgz`, sha256: sha(tgz), hooksVersion: HOOKS_VERSION, minHub: MIN_HUB_VERSION, engines: pkg.engines.node });
     expect(m.schema).toBeGreaterThan(0);
     expect(releaseManifest(out, { version: pkg.version }, new Date("2026-01-02T03:04:05Z"))).toMatchObject({ publishedAt: "2026-01-02T03:04:05.000Z" });
     expect(releaseManifest(out, { version: pkg.version })).not.toHaveProperty("engines");

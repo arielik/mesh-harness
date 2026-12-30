@@ -25,6 +25,12 @@ describe("AC-02 decideUpdate and the engines check", () => {
     expect(decideUpdate({ current: "0.1.50", latest: "0.1.52", mode: "team", hubVersion: "0.1.51" })).toStrictEqual({ held: "hub" });
     expect(decideUpdate({ current: "0.1.50", latest: "0.1.52", mode: "team" })).toStrictEqual({ held: "hub" });
     expect(decideUpdate({ current: "0.1.50", latest: "0.1.52", mode: "team", hubVersion: "dev" })).toStrictEqual({ held: "hub" });
+    // minHub: the hub needs only that version; an older or unknown one still holds.
+    const min = { current: "0.1.50", latest: "0.1.52", minHub: "0.1.49", mode: "team" } as const;
+    expect(decideUpdate({ ...min, hubVersion: "0.1.49" })).toStrictEqual({ target: "0.1.52" });
+    expect(decideUpdate({ ...min, hubVersion: "0.1.51" })).toStrictEqual({ target: "0.1.52" });
+    expect(decideUpdate({ ...min, hubVersion: "0.1.48" })).toStrictEqual({ held: "hub" });
+    expect(decideUpdate(min)).toStrictEqual({ held: "hub" });
     // a pre-release latest is never offered; a newer local build gets nothing; equal gets nothing.
     expect(decideUpdate({ current: "0.1.50", latest: "0.1.52-rc.1", mode: "solo" })).toBeUndefined();
     expect(decideUpdate({ current: "0.1.53", latest: "0.1.52", mode: "solo" })).toBeUndefined();

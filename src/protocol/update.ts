@@ -10,6 +10,14 @@ export const RELEASE_MANIFEST_FILE = "mesh-harness.json";
 /** The repository whose GitHub releases are checked when neither `MESH_RELEASE_URL` nor `MESH_REPO` is set. */
 export const DEFAULT_RELEASE_REPO = "arielik/mesh-harness";
 
+/**
+ * The oldest hub this release's daemon and CLI work with: the release manifest's `minHub`. A daemon on a
+ * team hub is offered the release only once its hub runs this version. Raise it to the release's own
+ * version when the daemon or CLI needs something new of the hub (test/min-hub.test.ts asks when the hub
+ * API changes); leave it for a release that needs nothing new.
+ */
+export const MIN_HUB_VERSION = "0.1.100";
+
 export { compareSemver, isPrerelease, parseSemver, SEMVER, type Semver } from "./semver.ts";
 
 /**
@@ -29,6 +37,7 @@ export const ReleaseManifest = z.object({
     .describe("SHA-256 of that file, lower-case hex"),
   hooksVersion: z.number().int().describe("HOOKS_VERSION of that release"),
   schema: z.number().int().optional().describe("the hub database schema version of that release, for information"),
+  minHub: z.string().regex(SEMVER).optional().catch(undefined).describe("the oldest hub that release works with, e.g. 0.1.100; absent (before 0.1.104): the release's own version"),
   engines: z.string().optional().describe("package.json engines.node of that release, e.g. ^22.13.0 || >=24"),
   publishedAt: z.string().optional().describe("when the release was made (ISO 8601)"),
 });
@@ -42,7 +51,7 @@ export const UpdateInfo = z.object({
   latest: z.string(),
   /** What an upgrade installs now; absent when held. */
   target: z.string().optional(),
-  /** Why there is no target: the team hub runs an older version (or its version is unknown). */
+  /** Why there is no target: the team hub is older than the release needs (or its version is unknown). */
   held: z.enum(["hub"]).optional(),
   hubVersion: z.string().optional(),
   /** HOOKS_VERSION of the target. */

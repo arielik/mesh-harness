@@ -31,6 +31,11 @@
       "minimum": -9007199254740991,
       "maximum": 9007199254740991
     },
+    "minHub": {
+      "description": "the oldest hub that release works with, e.g. 0.1.100; absent (before 0.1.104): the release's own version",
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\\+([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?$"
+    },
     "engines": {
       "description": "package.json engines.node of that release, e.g. ^22.13.0 || >=24",
       "type": "string"

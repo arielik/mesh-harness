@@ -162,7 +162,7 @@ export class UpdateChecker {
     if (isPrerelease(m.version) || compareSemver(m.version, this.version) !== 1) return undefined;
     const link = this.deps.link();
     // A result checked in another mode has no hub version; a team daemon then holds it until the next check.
-    const d = decideUpdate({ current: this.version, latest: m.version, hubVersion: c.hubVersion, mode: link.mode });
+    const d = decideUpdate({ current: this.version, latest: m.version, minHub: m.minHub, hubVersion: c.hubVersion, mode: link.mode });
     if (!d) return undefined;
     return {
       current: this.version,

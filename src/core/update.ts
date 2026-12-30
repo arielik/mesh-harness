@@ -126,13 +126,14 @@ export type UpdateDecision = { target: string; held?: undefined } | { target?: u
  * Whether `latest` is offered to a mesh running `current` (REQ-UPD-4, -5). Nothing when `latest` is
  * not strictly newer by semver precedence, is a pre-release, or either does not parse (so a newer
  * local build never sees a downgrade). In mode `team` the latest release is the target only when the
- * hub already runs it or newer; an older or unknown hub holds it. `solo` and `none` have no gate.
+ * hub runs `minHub` (the oldest hub the release works with; without it the release's own version) or
+ * newer; an older or unknown hub holds it. `solo` and `none` have no gate.
  */
-export function decideUpdate(o: { current: string; latest: string; hubVersion?: string | undefined; mode: "team" | "solo" | "none" }): UpdateDecision | undefined {
+export function decideUpdate(o: { current: string; latest: string; minHub?: string | undefined; hubVersion?: string | undefined; mode: "team" | "solo" | "none" }): UpdateDecision | undefined {
   if (isPrerelease(o.latest)) return undefined;
   if (compareSemver(o.latest, o.current) !== 1) return undefined;
   if (o.mode !== "team") return { target: o.latest };
-  const vsHub = o.hubVersion === undefined ? undefined : compareSemver(o.latest, o.hubVersion);
+  const vsHub = o.hubVersion === undefined ? undefined : compareSemver(o.minHub ?? o.latest, o.hubVersion);
   return vsHub === -1 || vsHub === 0 ? { target: o.latest } : { held: "hub" };
 }
 

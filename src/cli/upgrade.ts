@@ -815,7 +815,7 @@ async function pickTarget(run: Run, o: { installed: string; status: DaemonStatus
   const fresh = await hubGate(run, o.status);
   // The hub did not answer: the daemon's last hub version, not "version unknown".
   const gate = fresh.hubVersion === undefined && cachedHeld?.hubVersion !== undefined ? { ...fresh, hubVersion: cachedHeld.hubVersion } : fresh;
-  const decision = decideUpdate({ current: o.installed, latest: latest.version, hubVersion: gate.hubVersion, mode: gate.mode });
+  const decision = decideUpdate({ current: o.installed, latest: latest.version, minHub: latest.minHub, hubVersion: gate.hubVersion, mode: gate.mode });
   if (decision?.target) return { target: decision.target };
   if (decision?.held) {
     if (!o.force) return { held: { latest: latest.version, hubVersion: gate.hubVersion } };
@@ -1019,7 +1019,7 @@ export async function checkForUpdate(d: UpgradeDeps): Promise<CheckOutcome> {
       checkedAt = d.now();
       const gate = await hubGate(run, status);
       if (gate.mode === "team") hubVersion = gate.hubVersion;
-      const dec = decideUpdate({ current, latest, hubVersion: gate.hubVersion, mode: gate.mode });
+      const dec = decideUpdate({ current, latest, minHub: m.minHub, hubVersion: gate.hubVersion, mode: gate.mode });
       target = dec?.target;
       held = dec?.held;
     } catch (e) {
